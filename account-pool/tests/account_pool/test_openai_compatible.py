@@ -434,6 +434,10 @@ def test_manager_model_preview_and_provider_presets_use_existing_configuration(
             *((base,) if "/api/coding/paas/v4" in base else ()),
             console,
             f"{go}/",
+            "https://ark.cn-beijing.volces.com/api/coding/v3",
+            "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+            "https://api.kimi.com/coding/v1",
+            "https://coding.dashscope.aliyuncs.com/v1",
             "https://custom.example/v1",
         )
     )
@@ -480,6 +484,9 @@ def test_manager_model_preview_and_provider_presets_use_existing_configuration(
     assert entries["opencode"]["card_count"] == 2
     assert entries["opencode"]["supplier"] == SupplierKind.OPENAI_COMPATIBLE
     assert entries["openai_compatible"]["card_count"] == 1
+    for family in ("byteplus_coding", "volcengine_coding", "kimi_code", "bailian_coding"):
+        assert entries[family]["available"] and entries[family]["card_count"] == 1
+        assert entries[family]["supplier"] == SupplierKind.OPENAI_COMPATIBLE
     assert tuple(repository.records.values()) == records
 
 

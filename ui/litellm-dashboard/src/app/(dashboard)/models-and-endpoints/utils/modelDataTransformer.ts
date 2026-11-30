@@ -63,7 +63,9 @@ export const transformModelData = (rawModelData: any, getProviderFromModel: (mod
       );
     }
 
-    transformedData[i].provider = provider;
+    transformedData[i].provider = model_info?.managed_by === "account_pool"
+      ? (model_info.account_pool_price_reference?.split("/", 1)[0] ?? "")
+      : provider;
     transformedData[i].input_cost = formatPerMillion(input_cost);
     transformedData[i].output_cost = formatPerMillion(output_cost);
     if (catalog && litellm_model_name && model_info?.managed_by === "account_pool") {

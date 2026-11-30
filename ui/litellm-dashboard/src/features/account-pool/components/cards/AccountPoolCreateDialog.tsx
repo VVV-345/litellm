@@ -27,23 +27,19 @@ import { cancelAccountPoolOAuthSession } from "../../api/AccountPoolManagementAp
 import { useAccountPoolProxyOptions } from "../../hooks/useAccountPoolProxyOptions";
 import { AccountPoolAuthorizationPanel } from "../credentials/AccountPoolAuthorizationPanel";
 import { AccountPoolOpenAICompatibleForm } from "./AccountPoolOpenAICompatibleForm";
-import type {
-  AccountPoolAuthorization,
-  AccountPoolCreationSupplier,
-  AccountPoolEnvironment,
+import {
+  isCompatiblePreset,
+  type AccountPoolAuthorization,
+  type AccountPoolCreationSupplier,
+  type AccountPoolEnvironment,
 } from "../../utils/AccountPoolTypes";
 
 const DIRECT_CREDENTIAL_SUPPLIERS: ReadonlySet<AccountPoolCreationSupplier> = new Set([
   "gemini",
   "gemini_interactions",
   "openai_compatible",
-  "glm",
-  "opencode",
   "vertex",
 ]);
-
-const isCompatiblePreset = (supplier: AccountPoolCreationSupplier): supplier is "glm" | "opencode" =>
-  supplier === "glm" || supplier === "opencode";
 
 interface AccountPoolCreateDialogProps {
   accessToken: string | null;
@@ -83,7 +79,7 @@ export const AccountPoolCreateDialog = ({
   const [authorization, setAuthorization] = useState<AccountPoolAuthorization | null>(initialAuthorization);
   const [saving, setSaving] = useState(false);
   const requiresOAuthProxy =
-    authorization === null && !DIRECT_CREDENTIAL_SUPPLIERS.has(supplier) && !(supplier === "xai" && useApiKey);
+    authorization === null && !compatiblePreset && !DIRECT_CREDENTIAL_SUPPLIERS.has(supplier) && !(supplier === "xai" && useApiKey);
   const {
     profilesQuery: proxyProfilesQuery,
     profiles: proxyProfiles,

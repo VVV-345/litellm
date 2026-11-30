@@ -2,6 +2,11 @@ import { transformModelData } from "./modelDataTransformer";
 import { deploymentPriceModel } from "./modelPriceCatalog";
 import { describe, it, expect } from "vitest";
 
+it.each([["volcengine/model-a", "volcengine"], [null, ""]])("does not export the forwarding provider for managed rows", (reference, expected) => {
+  const row = { model_info: { managed_by: "account_pool", account_pool_price_reference: reference }, litellm_params: { model: "openai/model-a" } };
+  expect(transformModelData({ data: [row] }, () => "openai").data[0].provider).toBe(expected);
+});
+
 it("preserves explicit deployment prices and looks up only an unambiguous regional reference", () => {
   const raw = {
     data: [

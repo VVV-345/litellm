@@ -13,7 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 
 import { listAccountPoolProviderFamilies, type AccountPoolProviderFamily } from "../../api/AccountPoolApi";
-import type { AccountPoolCreationSupplier, AccountPoolSupplier } from "../../utils/AccountPoolTypes";
+import { isCompatiblePreset, type AccountPoolCreationSupplier, type AccountPoolSupplier } from "../../utils/AccountPoolTypes";
 import { AccountPoolSupplierLogo } from "./AccountPoolSupplierLogo";
 import { accountPoolQueryKeys } from "../../hooks/accountPoolQueryKeys";
 
@@ -36,7 +36,7 @@ const SUPPORTED_SUPPLIERS: readonly AccountPoolSupplier[] = [
 ] as const;
 
 const supplierFromFamily = (family: AccountPoolProviderFamily): AccountPoolCreationSupplier | null => {
-  if (family.supplier === "openai_compatible" && (family.kind === "glm" || family.kind === "opencode")) {
+  if (family.supplier === "openai_compatible" && isCompatiblePreset(family.kind)) {
     return family.kind;
   }
   return family.supplier && SUPPORTED_SUPPLIERS.includes(family.supplier as AccountPoolSupplier)

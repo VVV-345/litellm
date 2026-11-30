@@ -112,6 +112,22 @@ OPENCODE_PROVIDER_FAMILY: Final = ProviderFamily(
     description="OpenCode Console / Zen 与 OpenCode Go 的 API Key 接入",
 )
 
+# 套餐端点与按量端点不互换。目录名只用于匹配同平台的公开参考价，不影响收费或路由。
+_CODING_PLANS: Final = (
+    ("byteplus_coding", "字节 BytePlus ModelArk Coding Plan", "byteplus", ("https://ark.ap-southeast.bytepluses.com/api/coding/v3",)),
+    ("volcengine_coding", "火山方舟 Coding Plan", "volcengine", ("https://ark.cn-beijing.volces.com/api/coding/v3",)),
+    ("kimi_code", "Kimi Code", "kimi_code", ("https://api.kimi.com/coding/v1", "https://api.kimi.ai/coding/v1")),
+    ("bailian_coding", "阿里云百炼 Coding Plan", "dashscope", ("https://coding.dashscope.aliyuncs.com/v1",)),
+)
+CODING_PLAN_FAMILIES: Final = tuple(
+    ProviderFamily(kind, name, SupplierKind.OPENAI_COMPATIBLE, "Coding Plan API Key", True,
+                   f"{name} 专用密钥，仅限供应商支持的编程工具；不使用按量端点")
+    for kind, name, _, _ in _CODING_PLANS
+)
+_PLAN_ENDPOINTS: Final = MappingProxyType({
+    base: (kind, catalog) for kind, _, catalog, bases in _CODING_PLANS for base in bases
+})
+
 _GLM_ISSUERS: Final = ("https://open.bigmodel.cn", "https://api.z.ai")
 GLM_CODING_PLAN_QUOTA_URLS: Final = MappingProxyType({
     f"{issuer}{path}": f"{issuer}/api/monitor/usage/quota/limit"
@@ -131,6 +147,7 @@ _SUPPLIER_CATALOGS: Final = MappingProxyType({
     SupplierKind.GEMINI_INTERACTIONS: ("gemini",), SupplierKind.VERTEX: ("vertex_ai",),
 })
 _ENDPOINT_CATALOGS: Final = MappingProxyType({
+    **{base: (catalog,) for base, (_, catalog) in _PLAN_ENDPOINTS.items()},
     **{base: ("zai",) if base.startswith("https://api.z.ai/") else ("bigmodel.cn",) for base in _GLM_BASES},
     "https://api.deepseek.com": ("deepseek",), "https://api.deepseek.com/v1": ("deepseek",),
     "https://api.anthropic.com/v1": ("anthropic",), "https://api.moonshot.ai/v1": ("moonshot",),
@@ -151,6 +168,8 @@ def catalog_providers(record: EnvironmentRecord) -> tuple[str, ...]:
 def provider_family_kind(record: EnvironmentRecord) -> str:
     config: Final = record.openai_compatible
     base_url: Final = str(config.base_url).rstrip("/") if config is not None else ""
+    if record.supplier == SupplierKind.OPENAI_COMPATIBLE and base_url in _PLAN_ENDPOINTS:
+        return _PLAN_ENDPOINTS[base_url][0]
     if base_url in _GLM_BASES:
         return GLM_PROVIDER_FAMILY.kind
     if base_url in {"https://opencode.ai/inference/openai/v1", "https://opencode.ai/zen/v1"} or base_url in OPENCODE_GO_BASES:

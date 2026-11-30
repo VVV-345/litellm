@@ -79,6 +79,21 @@ describe("enabledModelPrices", () => {
     expect(enabledModelPrices([card("unknown", { catalog_providers: [] })], catalog)[0].prices).toEqual([]);
   });
 
+  it("uses only the plan platform's reference for a shared model ID and leaves unlisted plans unpriced", () => {
+    const platforms = ["volcengine", "byteplus", "kimi_code", "dashscope"];
+    const plans = platforms.map((platform) => card(platform, {
+      supplier: "openai_compatible", provider_family: platform, catalog_providers: [platform], enabled_models: ["openai/shared"],
+    }));
+    const prices = modelPriceCatalog({
+      "openai/shared": { litellm_provider: "openai", input_cost_per_token: 1 },
+      "volcengine/shared": { litellm_provider: "volcengine", input_cost_per_token: 0.000002 },
+      "dashscope/shared": { litellm_provider: "dashscope", input_cost_per_token: 0.000003 },
+    });
+    expect(enabledModelPrices(plans, prices).map(({ model, prices }) => [model, prices.map((p) => p.input)])).toEqual([
+      ["byteplus/shared", []], ["dashscope/shared", [3]], ["kimi_code/shared", []], ["volcengine/shared", [2]],
+    ]);
+  });
+
   it("counts each GLM card once per model while keeping regional and context-tier prices", () => {
     expect(
       enabledModelPrices(

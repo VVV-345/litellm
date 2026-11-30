@@ -857,6 +857,39 @@ def test_compatible_card_catalog_follows_configured_endpoint(base: str, expected
     assert to_view(record).catalog_providers == expected
 
 
+@pytest.mark.parametrize(("base", "family", "catalog"), [
+    ("https://ark.ap-southeast.bytepluses.com/api/coding/v3", "byteplus_coding", "byteplus"),
+    ("https://ark.cn-beijing.volces.com/api/coding/v3/", "volcengine_coding", "volcengine"),
+    ("https://coding.dashscope.aliyuncs.com/v1", "bailian_coding", "dashscope"),
+    ("https://api.kimi.com/coding/v1", "kimi_code", "kimi_code"),
+    ("https://api.kimi.ai/coding/v1", "kimi_code", "kimi_code"),
+    ("https://ark.cn-beijing.volces.com/api/v3", "openai_compatible", None),
+    ("https://coding.dashscope.aliyuncs.com.invalid/v1", "openai_compatible", None),
+])
+def test_existing_coding_plan_card_identity(base: str, family: str, catalog: str | None) -> None:
+    from account_pool.domain import OpenAICompatibleConfiguration, SupplierKind, to_view
+
+    record = _record(status=EnvironmentStatus.READY).model_copy(update={
+        "supplier": SupplierKind.OPENAI_COMPATIBLE,
+        "openai_compatible": OpenAICompatibleConfiguration(base_url=base, test_model="test", credentials=()),
+    })
+    card = to_view(record)
+    assert (card.id, card.provider_family, card.catalog_providers) == (record.id, family, (catalog,) if catalog else ())
+
+
+@pytest.mark.parametrize(("supplier", "catalogs"), [
+    ("openai_codex", ("openai",)), ("anthropic_claude", ("anthropic",)),
+    ("google_antigravity", ("gemini", "anthropic")), ("kimi", ("moonshot",)),
+    ("xai", ("xai",)), ("gemini", ("gemini",)), ("gemini_interactions", ("gemini",)),
+    ("vertex", ("vertex_ai",)), ("openai_compatible", ()),
+])
+def test_existing_native_card_catalog_does_not_default_to_transport(supplier: str, catalogs: tuple[str, ...]) -> None:
+    from account_pool.domain import SupplierKind, to_view
+
+    record = _record(status=EnvironmentStatus.READY).model_copy(update={"supplier": SupplierKind(supplier)})
+    assert to_view(record).catalog_providers == catalogs
+
+
 def _fake_channels(runtime: FakeRuntime, cli: FakeCLIProxy) -> ChannelRegistry:
     channel: Final = FakeChannel(runtime, cli)
     return ChannelRegistry(

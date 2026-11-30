@@ -250,6 +250,7 @@ export const AccountPoolCredentialsPanel = ({
         <ul className="divide-y">
           {visible.map((credential) => {
             const environment = environments.find((item) => item.id === credential.card_id);
+            const family = environment ? accountPoolFamilyKind(environment) : credential.supplier;
             return (
               <li key={credential.id} className="grid min-w-0 gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_auto]">
                 <div className="flex min-w-0 items-start gap-3">
@@ -262,7 +263,7 @@ export const AccountPoolCredentialsPanel = ({
                   />
                   <div className="grid min-w-0 gap-1 text-sm">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <AccountPoolSupplierLogo supplier={credential.supplier} className="size-5 shrink-0" />
+                      <AccountPoolSupplierLogo supplier={family} className="size-5 shrink-0" />
                       <FileKey2 className="size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 break-all font-medium">{credential.card_name}</span>
                       <Badge variant={credential.enabled ? "secondary" : "outline"}>{credential.status}</Badge>
@@ -279,7 +280,7 @@ export const AccountPoolCredentialsPanel = ({
                       <span className="break-all text-xs text-muted-foreground">{credential.file_name}</span>
                     )}
                     <span className="text-xs text-muted-foreground">
-                      {t(`accountPool.supplier.${credential.supplier}`)} · {t("accountPool.credentials.models")}{" "}
+                      {t(`accountPool.supplier.${family}`)} · {t("accountPool.credentials.models")}{" "}
                       {credential.model_count} · {credential.kind}
                     </span>
                     {credential.last_error && (

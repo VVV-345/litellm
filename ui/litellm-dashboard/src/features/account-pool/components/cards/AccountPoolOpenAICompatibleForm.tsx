@@ -21,7 +21,17 @@ import type { AccountPoolProxyProfile } from "../../utils/AccountPoolTypes";
 import { AccountPoolSupplierLogo } from "../providers/AccountPoolSupplierLogo";
 import { AccountPoolSourceModelPicker } from "./AccountPoolSourceModelPicker";
 
+const codingPlanPreset = (options: ReadonlyArray<{ value: string; label: string }>) => ({
+  label: "codingPlanSite", hint: "codingPlanHint", options,
+});
 const PRESETS = {
+  byteplus_coding: codingPlanPreset([{ value: "https://ark.ap-southeast.bytepluses.com/api/coding/v3", label: "presetInternational" }]),
+  volcengine_coding: codingPlanPreset([{ value: "https://ark.cn-beijing.volces.com/api/coding/v3", label: "presetChina" }]),
+  kimi_code: codingPlanPreset([
+    { value: "https://api.kimi.com/coding/v1", label: "presetChina" },
+    { value: "https://api.kimi.ai/coding/v1", label: "presetInternational" },
+  ]),
+  bailian_coding: codingPlanPreset([{ value: "https://coding.dashscope.aliyuncs.com/v1", label: "presetChina" }]),
   glm: {
     label: "glmSite",
     hint: "glmStandardHint",

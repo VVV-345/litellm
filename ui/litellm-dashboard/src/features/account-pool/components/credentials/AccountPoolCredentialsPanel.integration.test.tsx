@@ -72,6 +72,20 @@ const environment = {
 } as AccountPoolEnvironment;
 
 describe("AccountPoolCredentialsPanel", () => {
+  it("labels an existing compatible credential with its actual provider family", async () => {
+    await i18n.changeLanguage("en");
+    listCredentials.mockResolvedValue([{
+      id: "credential", card_id: environment.id, card_name: "My GLM account",
+      supplier: "openai_compatible", kind: "api_key", status: "ready", enabled: true, model_count: 1,
+    }]);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AccountPoolCredentialsPanel accessToken="token" environments={[{ ...environment, provider_family: "glm" }]} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText(/GLM.* · .*1 · api_key/)).toBeVisible();
+  });
+
   it("shows credential controls in English", async () => {
     await i18n.changeLanguage("en");
     listCredentials.mockResolvedValue([]);

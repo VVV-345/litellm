@@ -75,7 +75,10 @@ export type AccountPoolClashNode = {
 export type AccountPoolStatus = AccountPoolEnvironment["status"];
 
 export type AccountPoolSupplier = AccountPoolEnvironment["supplier"] | "openai_compatible";
-export type AccountPoolFamilyKind = AccountPoolSupplier | "glm" | "opencode";
+const compatiblePresets = ["glm", "opencode", "volcengine_coding", "byteplus_coding", "kimi_code", "bailian_coding"] as const;
+export type CompatiblePreset = (typeof compatiblePresets)[number];
+export const isCompatiblePreset = (kind: string): kind is CompatiblePreset => compatiblePresets.some((preset) => preset === kind);
+export type AccountPoolFamilyKind = AccountPoolSupplier | CompatiblePreset;
 export type AccountPoolCreationSupplier = AccountPoolFamilyKind;
 export type AccountPoolCreateRequest = components["schemas"]["AccountPoolCreateRequest"];
 

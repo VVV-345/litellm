@@ -27,6 +27,11 @@ it.each([
   ["GLM Coding Plan（智谱国内站）", "https://open.bigmodel.cn/api/coding/paas/v4", "glm", "接入站点"],
   ["GLM Coding Plan（Z.AI 国际站）", "https://api.z.ai/api/coding/paas/v4", "glm", "接入站点"],
   ["OpenCode Console / Zen", "https://opencode.ai/inference/openai/v1", "opencode", "接入方案"],
+  ["国内", "https://ark.cn-beijing.volces.com/api/coding/v3", "volcengine_coding", "套餐端点"],
+  ["海外", "https://ark.ap-southeast.bytepluses.com/api/coding/v3", "byteplus_coding", "套餐端点"],
+  ["国内", "https://coding.dashscope.aliyuncs.com/v1", "bailian_coding", "套餐端点"],
+  ["国内", "https://api.kimi.com/coding/v1", "kimi_code", "套餐端点"],
+  ["海外", "https://api.kimi.ai/coding/v1", "kimi_code", "套餐端点"],
   ["OpenCode Go", "https://opencode.ai/inference/go/openai/v1", "opencode", "接入方案"],
 ] as const)(
   "%s fetches from the selected resource without creating or automatically selecting a model",
@@ -47,10 +52,12 @@ it.each([
     await user.click(screen.getByRole("combobox", { name: presetLabel }));
     await user.click(await screen.findByRole("option", { name: label }));
     expect(screen.getByLabelText("服务地址")).toHaveValue(base);
-    const logoLabel = mode === "glm" ? "GLM logo" : "OpenCode logo";
-    expect(screen.getAllByRole("img", { name: logoLabel }).length).toBeGreaterThan(0);
+    if (mode === "glm" || mode === "opencode") {
+      const logoLabel = mode === "glm" ? "GLM logo" : "OpenCode logo";
+      expect(screen.getAllByRole("img", { name: logoLabel }).length).toBeGreaterThan(0);
+    }
     expect(screen.getByLabelText("服务地址")).toHaveAttribute("readonly");
-    expect(screen.getByText(/仅支持标准 API Key|公共目录|请选择与套餐匹配的 API Key/)).toBeInTheDocument();
+    expect(screen.getByText(/仅支持标准 API Key|公共目录|请选择与套餐匹配的 API Key|使用套餐专属密钥/)).toBeInTheDocument();
     expect(apiClient.post).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "从资源侧获取" }));
     await waitFor(() =>
@@ -216,7 +223,7 @@ it("lets generic compatibility fetch with its selected proxy and headers, preser
   expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 401");
   expect(screen.getByRole("alert")).toHaveTextContent("可手动填写模型");
   expect(screen.getByRole("alert")).not.toHaveTextContent("fixture-secret");
-  expect(screen.getByRole("img", { name: "openai logo" })).toBeInTheDocument();
+  expect(screen.queryByRole("img", { name: "openai logo" })).not.toBeInTheDocument();
   expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
     "/account_pool/openai-compatible/models",
     expect.objectContaining({
