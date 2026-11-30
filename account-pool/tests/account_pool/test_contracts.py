@@ -234,6 +234,8 @@ def test_authorization_view_contract_has_only_public_authorization_instructions(
             "channel": "cliproxyapi",
             "supplier": "openai_codex",
             "provider_family": "",
+            "catalog_providers": [],
+            "model_prefix": "",
             "authorization_flow": "browser_oauth",
             "status": "awaiting_authorization",
             "configuration_pending": False,
