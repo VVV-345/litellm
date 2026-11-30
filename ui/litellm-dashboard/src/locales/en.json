@@ -8967,6 +8967,15 @@
     "refresh": "Refresh models",
     "accessGroupBudgets": "Model Access Group Budgets",
     "priceDataReload": "Price Data Reload",
+    "enabledPrices": {
+      "title": "Enabled Model Prices",
+      "note": "Only models selected on enabled cards are listed. Prices are grouped by model and provider and shown in their listed currency per million tokens. They are for reference and do not reflect subscription or proxy charges.",
+      "cards": "Enabled cards",
+      "loading": "Loading cards and model prices…",
+      "cardsFailed": "Could not load account pool cards",
+      "empty": "No models are selected on enabled cards",
+      "unpriced": "No matching price"
+    },
     "catalog": {
       "title": "Model prices",
       "note": "Token prices are per million tokens in the stated currency. Runtime catalog and official reference prices do not override deployment billing. Other rates retain the catalog field’s unit.",

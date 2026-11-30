@@ -1,8 +1,8 @@
 /* @vitest-environment jsdom */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18next from "@/i18n";
 import ModelsAndEndpointsPage from "./page";
 
@@ -66,6 +66,7 @@ describe("ModelsAndEndpointsPage", () => {
       disconnect() {}
     };
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   it("renders the admin tab bar and the All Models panel by default", () => {
     const { getByRole, getByTestId } = renderPage();
@@ -117,6 +118,42 @@ describe("ModelsAndEndpointsPage", () => {
     expect(queryByTestId("panel-all-models")).not.toBeInTheDocument();
   });
 
+  it("looks up model prices for the enabled cards and displays a single model with its card count", async () => {
+    await import("./panels/EnabledModelPricesPanel");
+    const card = { enabled: true, supplier: "anthropic_claude", enabled_models: ["claude-example", "unpriced"] };
+    let secondEnabled = true;
+    const fetchMock = vi.fn(async (input: string) => {
+      if (input.endsWith("/account_pool/environments")) {
+        return Response.json([
+          { ...card, id: "one" },
+          { ...card, id: "two", enabled: secondEnabled, enabled_models: ["claude-example"] },
+        ]);
+      }
+      if (input.endsWith("/public/litellm_model_cost_map")) {
+        return Response.json({
+          "claude-example": { litellm_provider: "anthropic", input_cost_per_token: 0.000003 },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderPage();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("tab", { name: "Enabled Model Prices" }));
+
+    const panel = within(screen.getByRole("tabpanel", { name: "Enabled Model Prices" }));
+    const priced = within(await panel.findByRole("row", { name: /anthropic\/claude-example/ }));
+    expect(priced.getByRole("cell", { name: "2" })).toBeVisible();
+    expect(priced.getByRole("cell", { name: "3" })).toBeVisible();
+    expect(panel.getByRole("cell", { name: "No matching price" })).toBeVisible();
+
+    secondEnabled = false;
+    await user.click(screen.getByRole("button", { name: "Refresh models" }));
+    expect(await priced.findByRole("cell", { name: "1" })).toBeVisible();
+  });
+
   it("renders the model detail overlay from the ?model drill-in and hides the tabs", async () => {
     detailState.modelId = "abc-123";
     const { findByTestId, queryByRole } = renderPage();
@@ -132,9 +169,12 @@ describe("ModelsAndEndpointsPage", () => {
 
   it("hides admin-only tabs for a non-admin user", () => {
     mockUseAuthorized.mockReturnValue(NON_ADMIN);
+    searchState.value = "tab=enabled-prices";
     const { queryByRole } = renderPage();
     expect(queryByRole("tab", { name: "LLM Credentials" })).not.toBeInTheDocument();
     expect(queryByRole("tab", { name: "Health Status" })).not.toBeInTheDocument();
+    expect(queryByRole("tab", { name: "Enabled Model Prices" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tabpanel", { name: "Your Models" })).toBeVisible();
   });
 
   it("renders Chinese model management labels when Chinese is selected", async () => {

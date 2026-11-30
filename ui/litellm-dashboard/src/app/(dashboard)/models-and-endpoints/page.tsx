@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import ModuleLoading from "@/components/shared/ModuleLoading";
+import { canManageAccountPool } from "@/features/account-pool/utils/AccountPoolPermissions";
 
 import {
   loadModelInfoView,
@@ -37,13 +38,16 @@ const AccessGroupBudgetsPanel = dynamic(loadAccessGroupBudgetsPanel, { loading: 
 const PriceDataPanel = dynamic(loadPriceDataPanel, {
   loading: ModuleLoading,
 });
+const EnabledModelPricesPanel = dynamic(() => import("./panels/EnabledModelPricesPanel"), { loading: ModuleLoading });
 const ModelRuntimeConfiguration = dynamic(loadModelRuntimeConfiguration, { loading: ModuleLoading });
 
 import { useId, useMemo, useState } from "react";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { accountPoolQueryKeys } from "@/features/account-pool/hooks/accountPoolQueryKeys";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
+import { modelCostMapQueryOptions } from "@/app/(dashboard)/hooks/models/useModelCostMap";
 import { useTeams } from "@/app/(dashboard)/hooks/teams/useTeams";
 import { useUISettings } from "@/app/(dashboard)/hooks/uiSettings/useUISettings";
 import { all_admin_roles, internalUserRoles } from "@/utils/roles";
@@ -65,6 +69,7 @@ type ModelTabSlug =
   | "pass-through"
   | "health"
   | "access-group-budgets"
+  | "enabled-prices"
   | "price-data";
 
 const BASE_TAB_KEY = "all-models";
@@ -77,6 +82,7 @@ const TAB_LABEL_KEYS: Record<ModelTabSlug, string> = {
   "pass-through": "models.passThrough",
   health: "models.health",
   "access-group-budgets": "models.accessGroupBudgets",
+  "enabled-prices": "models.enabledPrices.title",
   "price-data": "models.priceDataReload",
 };
 
@@ -98,6 +104,8 @@ const renderPanel = (key: string) => {
       return <AccessGroupBudgetsPanel />;
     case "price-data":
       return <PriceDataPanel />;
+    case "enabled-prices":
+      return <EnabledModelPricesPanel />;
     default:
       return null;
   }
@@ -105,7 +113,7 @@ const renderPanel = (key: string) => {
 
 export default function ModelsAndEndpointsPage() {
   const { t } = useTranslation();
-  const { accessToken, userRole, userId: userID, premiumUser } = useAuthorized();
+  const { accessToken, userRole, userId: userID, premiumUser, isViewOnly } = useAuthorized();
   const { data: teams } = useTeams();
   const { data: uiSettings } = useUISettings();
   const queryClient = useQueryClient();
@@ -132,12 +140,14 @@ export default function ModelsAndEndpointsPage() {
     },
   );
   const isAdmin = all_admin_roles.includes(userRole);
+  const canViewEnabledPrices = canManageAccountPool(userRole, isViewOnly);
 
   const visibleSlugs = useMemo<Array<"" | ModelTabSlug>>(
     () => [
       "",
       ...(canCreate ? (["add"] as const) : []),
       ...(isAdmin || canCreate ? (["auto-routers"] as const) : []),
+      ...(canViewEnabledPrices ? (["enabled-prices"] as const) : []),
       ...(isAdmin
         ? ([
             "llm-credentials",
@@ -148,7 +158,7 @@ export default function ModelsAndEndpointsPage() {
           ] as const)
         : []),
     ],
-    [canCreate, isAdmin],
+    [canCreate, canViewEnabledPrices, isAdmin],
   );
 
   const activeKey = visibleSlugs.some((slug) => (slug || BASE_TAB_KEY) === selectedTab) ? selectedTab : BASE_TAB_KEY;
@@ -169,6 +179,11 @@ export default function ModelsAndEndpointsPage() {
 
   const handleRefreshClick = () => {
     setLastRefreshed(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+    if (activeKey === "enabled-prices") {
+      void queryClient.invalidateQueries({ queryKey: accountPoolQueryKeys.environments(accessToken) });
+      void queryClient.invalidateQueries({ queryKey: modelCostMapQueryOptions().queryKey });
+      return;
+    }
     queryClient.invalidateQueries({ queryKey: ["models", "list"] });
   };
 

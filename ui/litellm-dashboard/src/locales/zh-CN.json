@@ -8967,6 +8967,15 @@
     "refresh": "刷新模型",
     "accessGroupBudgets": "模型访问组预算",
     "priceDataReload": "重新加载价格数据",
+    "enabledPrices": {
+      "title": "已启用模型价格",
+      "note": "仅列出启用卡片已选的模型。同一供应商的同一模型合并显示。价格按原币种每百万 Token 展示，仅供参考，不代表账号套餐或代理实际扣费。",
+      "cards": "启用卡片数",
+      "loading": "正在读取卡片和模型价格…",
+      "cardsFailed": "无法读取账号池卡片",
+      "empty": "启用的卡片尚未选择模型",
+      "unpriced": "暂无匹配价格"
+    },
     "catalog": {
       "title": "模型价格",
       "note": "Token 价格按所列币种、每百万 Token 展示。运行时目录和官方参考价不会覆盖部署计费；其他费率沿用目录字段标明的单位。",
