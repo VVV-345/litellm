@@ -28,6 +28,10 @@ describe("module visibility", () => {
     expect(isPageDisabled("settings", ["settings"])).toBe(false);
   });
 
+  it.each(["cost-optimization", "skills", "claude-code-plugins"])("hides %s even with an existing empty settings list", page => {
+    expect(isPageDisabled(page, [])).toBe(true);
+  });
+
   it("enables and disables a single page without touching the rest", () => {
     expect(setPageEnabled(["agents", "mcp-servers"], "agents", true)).toEqual(["mcp-servers"]);
     expect(setPageEnabled(["agents"], "guardrails", false)).toEqual(["agents", "guardrails"]);

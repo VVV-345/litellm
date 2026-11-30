@@ -1,4 +1,5 @@
 const PAGE_ALIASES: Record<string, string> = {
+  "claude-code-plugins": "skills",
   "api-reference": "api_ref",
   playground: "llm-playground",
   "old-usage": "usage",
@@ -60,13 +61,14 @@ export const MODULE_OPTIONS: readonly { page: string; label: string; group: stri
   { page: "usage", label: "Old Usage", group: "开发者工具" },
 ];
 
+const HIDDEN_PAGES = new Set(["skills", "cost-optimization"]);
 const PROTECTED_PAGES = new Set(["settings"]);
 
 export const canonicalPageKey = (page: string): string => PAGE_ALIASES[page] ?? page;
 
 export const isPageDisabled = (page: string, disabledPages: readonly string[]): boolean => {
   const key = canonicalPageKey(page);
-  return !PROTECTED_PAGES.has(key) && disabledPages.includes(key);
+  return HIDDEN_PAGES.has(key) || (!PROTECTED_PAGES.has(key) && disabledPages.includes(key));
 };
 
 export const disabledPagesOrDefault = (value: unknown): readonly string[] =>

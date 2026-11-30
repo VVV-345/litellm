@@ -12,6 +12,7 @@ export const MIGRATED_PAGES: Record<string, string> = {
   "api-keys": "api-keys",
   models: "models-and-endpoints",
   "account-pool": "account-pool",
+  "card-ranking": "card-ranking",
   "policy-center": "policy-center",
   feedback: "feedback",
   api_ref: "api-reference",

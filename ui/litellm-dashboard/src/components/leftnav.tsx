@@ -47,6 +47,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PiggyBank,
+  Trophy,
   PlayCircle,
   Route,
   ScrollText,
@@ -149,6 +150,7 @@ const menuGroups: MenuGroup[] = [
         icon: <Layers3 {...ICON} />,
         roles: proxyAdminRoles,
       },
+      { key: "card-ranking", page: "card-ranking", label: "Card ranking", icon: <Trophy {...ICON} />, roles: proxyAdminRoles },
       {
         key: "policy-center",
         page: "policy-center",
@@ -513,6 +515,7 @@ const Sidebar_: React.FC<SidebarProps> = ({
         if (item.key === "llm-playground" && isViewOnly) return false;
         if (
           (item.key === "account-pool" ||
+            item.key === "card-ranking" ||
             item.key === "policy-center" ||
             item.key === "feedback" ||
             item.key === "manager-logs") &&

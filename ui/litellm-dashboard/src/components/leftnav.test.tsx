@@ -217,6 +217,7 @@ describe("Sidebar (leftnav)", () => {
       "Playground",
       "Models + Endpoints",
       "Account Pool",
+      "Card ranking",
       "Agentic",
       "MCP Servers",
       "Guardrails",
@@ -418,9 +419,7 @@ describe("Sidebar (leftnav)", () => {
 
   // Workflow Runs, Memory and Guardrails Monitor render a shell and then 401
   // for every non-proxy-admin role, because their page-load routes sit outside
-  // internal_user_routes / self_managed_routes. Cost Optimization does not:
-  // its primary call is /user/daily/activity, which every role may make, so
-  // the entry stays and only its proxy-wide tabs are gated inside the page.
+  // internal_user_routes / self_managed_routes.
   describe("capability-gated pages whose data is proxy-admin-only", () => {
     const authFor = (userRole: string) => ({
       userId: "some-user-id",
@@ -501,13 +500,14 @@ describe("Sidebar (leftnav)", () => {
       expect(screen.getByText("Memory")).toBeInTheDocument();
     });
 
-    it("hides Guardrails Monitor from an internal user while keeping Usage and Cost Optimization", () => {
+    it("hides Guardrails Monitor, Card ranking and Cost Optimization from internal users while keeping Usage", () => {
       mockUseAuthorized.mockReturnValue(authFor("internal"));
       renderWithProviders(<Sidebar {...defaultProps} />);
 
       expect(screen.queryByText("Guardrails Monitor")).not.toBeInTheDocument();
       expect(screen.getByText("Usage")).toBeInTheDocument();
-      expect(screen.getByText("Cost Optimization")).toBeInTheDocument();
+      expect(screen.queryByText("Cost Optimization")).not.toBeInTheDocument();
+      expect(screen.queryByText("Card ranking")).not.toBeInTheDocument();
     });
 
     it("shows Guardrails Monitor to admins", () => {
@@ -578,21 +578,15 @@ describe("Sidebar (leftnav)", () => {
     expect(label).toHaveClass("group-data-[collapsed=true]/sidebar:hidden");
   });
 
-  it("shows Cost Optimization with a Beta badge and no feature-flag gate", () => {
-    const { container } = renderWithProviders(<Sidebar {...defaultProps} enableProjectsUI={false} />);
-
-    const costOptimization = container.querySelector('a[href*="cost-optimization"]');
-    expect(costOptimization).not.toBeNull();
-    expect(costOptimization!).toHaveTextContent(/Cost Optimization/);
-    expect(costOptimization!).toHaveTextContent(/Beta/);
-
-    expect(container.querySelector('a[href*="projects"]')).toBeNull();
+  it("omits skills and cost optimization links while keeping card ranking available to admins", () => {
+    renderWithProviders(<Sidebar {...defaultProps} />);
+    expect(screen.queryByRole("link", { name: /skills|cost optimization/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /card ranking/i })).toHaveAttribute("href", expect.stringContaining("/card-ranking"));
   });
 
   it("keeps a readable collapsed-rail tooltip for items whose label carries a badge", () => {
     const { container } = renderWithProviders(<Sidebar {...defaultProps} enableProjectsUI collapsed />);
 
-    expect(container.querySelector('a[href*="cost-optimization"]')).toHaveAttribute("title", "Cost Optimization");
     expect(container.querySelector('a[href*="projects"]')).toHaveAttribute("title", "Projects");
   });
 });

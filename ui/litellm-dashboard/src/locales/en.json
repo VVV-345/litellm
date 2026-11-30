@@ -6556,6 +6556,30 @@
     "Set budget for {{name}}": "Set budget for {{name}}",
     "Total the whole group may spend. Once its shared spend reaches this, every key that draws from the group is refused": "Total the whole group may spend. Once its shared spend reaches this, every key that draws from the group is refused"
   },
+  "cardRanking": {
+    "intro": "Quotas use the latest card snapshot and the lowest remaining value among windows of the same length. Duration is the average full request time, not network latency.",
+    "name": "Card name",
+    "provider": "Provider",
+    "short": "5-hour remaining",
+    "weekly": "Weekly remaining",
+    "duration": "Avg. request duration",
+    "requests": "Requests",
+    "status": "Status",
+    "all": "All providers",
+    "group": "Group by provider",
+    "range": "Statistics period",
+    "days": "Last {{count}} days",
+    "loading": "Loading cards…",
+    "failed": "Could not load cards",
+    "statsFailed": "Request statistics are unavailable. Quotas are still shown.",
+    "empty": "No matching cards",
+    "updated": "Quota observed",
+    "reset": "Resets",
+    "outcomes": "Succeeded / failed",
+    "models": "Enabled models",
+    "stale": "Snapshot may be stale",
+    "none": "None"
+  },
   "accountPool": {
     "inputValidation": {
       "priorityInt32": "Priority must be a 32-bit integer.",
@@ -8907,6 +8931,7 @@
     "api-keys": "Virtual Keys",
     "llm-playground": "Playground",
     "models": "Models + Endpoints",
+    "card-ranking": "Card ranking",
     "account-pool": "Account Pool",
     "openingAccountPool": "Opening Account Pool…",
     "agentic": "Agentic",
