@@ -174,7 +174,7 @@ describe("AllModelsTable", () => {
     expect(screen.getByText("Defined in config")).toBeInTheDocument();
   });
 
-  it("renders input and output costs and a dash when both are missing", () => {
+  it("distinguishes a missing deployment rate from the API reference price lookup", () => {
     const { rerender } = render(<AllModelsTable {...baseProps} />);
     expect(screen.getByText("$30")).toBeInTheDocument();
     expect(screen.getByText("$60")).toBeInTheDocument();
@@ -186,6 +186,11 @@ describe("AllModelsTable", () => {
       />,
     );
     expect(screen.queryByText(/^\$/)).not.toBeInTheDocument();
+    expect(screen.getByText("No deployment rate")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Look up API reference prices" })).toHaveAttribute(
+      "href",
+      "/models-and-endpoints?tab=price-data&price_model=openai%2Fgpt-4",
+    );
   });
 
   it("collapses extra access groups behind a +N more badge", () => {

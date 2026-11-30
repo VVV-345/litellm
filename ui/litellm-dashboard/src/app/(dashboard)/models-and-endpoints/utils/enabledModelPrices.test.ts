@@ -67,28 +67,41 @@ describe("enabledModelPrices", () => {
     );
   });
 
-  it("keeps GLM quotes separate by region and keeps different context tiers under one model", () => {
+  it("counts each GLM card once per model while keeping regional and context-tier prices", () => {
     expect(
       enabledModelPrices(
         [
-          card("glm", {
+          card("domestic", {
             supplier: "openai_compatible",
             provider_family: "glm",
-            enabled_models: ["glm-5.1", "glm-5.3"],
+            enabled_models: ["glm-5.1", "bigmodel.cn/glm-5.3", "glm-5.4"],
+          }),
+          card("international", {
+            supplier: "openai_compatible",
+            provider_family: "glm",
+            enabled_models: ["glm-5.3", "openai/glm-5.3", "openai/glm-5.4"],
           }),
         ],
         catalog,
       ),
     ).toMatchObject([
       {
-        model: "bigmodel.cn/glm-5.1",
+        model: "glm/glm-5.1",
+        cardCount: 1,
         prices: [
           { currency: "CNY", region: "CN", tier: "input <32K" },
           { currency: "CNY", region: "CN", tier: "input ≥32K" },
         ],
       },
-      { model: "bigmodel.cn/glm-5.3", prices: [{ currency: "CNY", region: "CN" }] },
-      { model: "zai/glm-5.3", prices: [{ currency: "USD", region: "International" }] },
+      {
+        model: "glm/glm-5.3",
+        cardCount: 2,
+        prices: [
+          { currency: "CNY", region: "CN" },
+          { currency: "USD", region: "International" },
+        ],
+      },
+      { model: "glm/glm-5.4", cardCount: 2, prices: [] },
     ]);
   });
 });

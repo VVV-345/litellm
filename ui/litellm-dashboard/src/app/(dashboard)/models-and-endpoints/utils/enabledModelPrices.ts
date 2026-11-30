@@ -18,6 +18,15 @@ const catalogProviders = new Map([
   ["glm", ["bigmodel.cn", "zai"]],
 ]);
 
+function priceGroupIdentity(family: string, lookupName: string, keys: readonly string[], price: PriceRow | null) {
+  if (family === "glm") {
+    const model = `glm/${(price?.model ?? lookupName).replace(/^(?:bigmodel\.cn|zai)\//, "")}`;
+    return { model, key: model };
+  }
+  const model = price?.model ?? (keys.length === 1 ? keys[0] : `${family}/${lookupName}`);
+  return { model, key: price ? model : JSON.stringify([family, model]) };
+}
+
 export function enabledModelPrices(cards: readonly PriceCard[], catalog: readonly PriceRow[]) {
   const pricesByModel = new Map<string, PriceRow[]>();
   for (const price of catalog) {
@@ -40,13 +49,13 @@ export function enabledModelPrices(cards: readonly PriceCard[], catalog: readonl
     const family = card.provider_family || card.supplier;
     const providers = catalogProviders.get(family) ?? [];
     for (const name of card.configured_models ?? card.enabled_models) {
-      const keys = name.includes("/") ? [name] : providers.map((provider) => `${provider}/${name}`);
+      const lookupName = family === "glm" ? name.replace(/^openai\//, "") : name;
+      const keys = lookupName.includes("/") ? [lookupName] : providers.map((provider) => `${provider}/${lookupName}`);
       const matches = keys
         .flatMap((key) => pricesByModel.get(key) ?? [])
         .filter((price) => providers.includes(price.model.split("/", 1)[0]));
       for (const price of matches.length ? matches : [null]) {
-        const model = price?.model ?? (keys.length === 1 ? keys[0] : `${family}/${name}`);
-        const key = price ? model : JSON.stringify([family, model]);
+        const { model, key } = priceGroupIdentity(family, lookupName, keys, price);
         const group = groups.get(key) ?? { model, cards: new Set<string>(), prices: new Set<PriceRow>() };
         group.cards.add(card.id);
         if (price) group.prices.add(price);

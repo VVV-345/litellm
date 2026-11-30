@@ -8994,7 +8994,8 @@
       "official": "官方参考价",
       "effective": "部署有效费率",
       "custom": "自定义费率",
-      "lookup": "查询目录参考价",
+      "lookup": "查询 API 参考价",
+      "noDeploymentRate": "无部署费率",
       "loadFailed": "未能加载运行时价目，当前仅显示随版本提供的参考价。",
       "noMatches": "没有匹配的价目",
       "more": "显示更多价目"

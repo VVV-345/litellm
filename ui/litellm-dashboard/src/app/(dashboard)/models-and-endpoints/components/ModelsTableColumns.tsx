@@ -205,7 +205,7 @@ function CostsCell({ model, canViewCatalog }: { model: ModelData; canViewCatalog
   return (
     <div className="space-y-1">
       {inputCost == null && outputCost == null ? (
-        <span>{t("models.catalog.unknown")}</span>
+        <span>{t("models.catalog.noDeploymentRate")}</span>
       ) : (
         <CellTooltip
           content={t("ui.Cost per 1M tokens")}

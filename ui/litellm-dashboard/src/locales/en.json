@@ -8994,7 +8994,8 @@
       "official": "Official reference",
       "effective": "Deployment rate",
       "custom": "Custom rate",
-      "lookup": "Look up reference prices",
+      "lookup": "Look up API reference prices",
+      "noDeploymentRate": "No deployment rate",
       "loadFailed": "Runtime pricing could not be loaded. Only the bundled reference prices are available.",
       "noMatches": "No matching price entry",
       "more": "Show more prices"
