@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useState, useRef, useEffect, useTransition } from "react";
+import React, { Suspense, startTransition, useState, useRef, useEffect } from "react";
 import { DashboardHeader } from "@/components/DashboardHeader";
 import Navbar from "@/components/navbar";
 import LoadingScreen from "@/components/common_components/LoadingScreen";
@@ -24,7 +24,7 @@ import { disabledPagesOrDefault, isPageDisabled } from "@/lib/moduleVisibility";
 import { accountPoolEnvironmentOptions } from "@/features/account-pool/hooks/accountPoolOptions";
 
 const pluginApiClient = createApiClient({ getBaseUrl: () => getProxyBaseUrl() ?? "" });
-const ACCOUNT_POOL_NAV_FALLBACK_MS = 5_000;
+const SIDEBAR_NAV_FALLBACK_MS = 5_000;
 
 // Wrapper so PluginModeProvider receives the live accessToken from auth context,
 // which means plugin data refreshes on login/logout without stale cookie reads.
@@ -127,8 +127,7 @@ function DashboardShell({
   const { accessToken } = useAuth();
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [openingAccountPool, startAccountPoolNavigation] = useTransition();
-  const accountPoolNavStartedAtRef = useRef<number | null>(null);
+  const [pendingNav, setPendingNav] = useState<{ from: string; to: string } | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   useEffect(() => {
@@ -145,38 +144,31 @@ function DashboardShell({
   const isGateway = mode === "ai-gateway";
   const pageDisabled = isPageDisabled(page, disabledUiPages);
 
+  if (pendingNav && pendingNav.from !== page) setPendingNav(null);
+
   useEffect(() => {
-    if (!openingAccountPool || page === "account-pool") {
-      accountPoolNavStartedAtRef.current = null;
-      return;
-    }
+    if (!pendingNav) return;
+    const cancel = () => setPendingNav(null);
     const timer = window.setTimeout(() => {
-      window.location.assign(pageHref("account-pool"));
-    }, ACCOUNT_POOL_NAV_FALLBACK_MS);
-    return () => window.clearTimeout(timer);
-  }, [openingAccountPool, page]);
+      cancel();
+      window.location.assign(pageHref(pendingNav.to));
+    }, SIDEBAR_NAV_FALLBACK_MS);
+    window.addEventListener("popstate", cancel);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("popstate", cancel);
+    };
+  }, [pendingNav]);
 
   const navigateToPage = (newPage: string) => {
     const href = pageHref(newPage);
-    if (newPage !== "account-pool" || page === newPage) {
-      router.push(href);
-      return;
-    }
-    if (openingAccountPool) {
-      if (
-        accountPoolNavStartedAtRef.current !== null &&
-        Date.now() - accountPoolNavStartedAtRef.current >= ACCOUNT_POOL_NAV_FALLBACK_MS
-      ) {
-        window.location.assign(href);
-      }
-      return;
-    }
-    // 让卡片请求和路由切换并行；与号池页面、预热共用缓存和在途请求。
-    if (accessToken && !isPageDisabled(newPage, disabledUiPages)) {
+    if (pendingNav?.to === newPage) return;
+    setPendingNav(page === newPage ? null : { from: page, to: newPage });
+    const enteringAccountPool = newPage === "account-pool" && newPage !== page;
+    if (enteringAccountPool && accessToken && !isPageDisabled(newPage, disabledUiPages)) {
       void queryClient.prefetchQuery(accountPoolEnvironmentOptions(accessToken));
     }
-    accountPoolNavStartedAtRef.current = Date.now();
-    startAccountPoolNavigation(() => router.push(href));
+    startTransition(() => router.push(href));
   };
 
   // Non-gateway (agent control plane) mode keeps the original full-width Navbar,
@@ -212,10 +204,10 @@ function DashboardShell({
       />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <DashboardHeader page={page} />
-        {openingAccountPool && page !== "account-pool" && (
+        {pendingNav && (
           <div role="status" className="flex items-center gap-2 border-b bg-muted/40 px-4 py-2 text-sm">
             <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
-            {t("nav.openingAccountPool")}
+            {t(pendingNav.to === "account-pool" ? "nav.openingAccountPool" : "common.loading")}
           </div>
         )}
         <DebugWarningBanner accessToken={accessToken} />

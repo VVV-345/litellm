@@ -30,6 +30,7 @@ vi.mock("@/app/(dashboard)/components/SidebarProvider", () => ({
         Toggle sidebar
       </button>
       <button onClick={() => setPage("account-pool")}>Account Pool</button>
+      <button onClick={() => setPage("logs")}>Logs</button>
     </>
   ),
 }));
@@ -115,6 +116,7 @@ describe("(dashboard) Layout", () => {
     expect(screen.getByText("Log content")).toBeVisible();
     await act(async () => { fireEvent.click(link); });
     expect(pushMock).toHaveBeenCalledExactlyOnceWith("/ui/account-pool/");
+    pathnameValue = "/ui/account-pool/";
     await act(async () => route.resolve());
     expect(await screen.findByText("Pool content")).toBeVisible();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -268,6 +270,34 @@ describe("(dashboard) Layout", () => {
     }
   });
 
+  it("recovers only the latest sidebar destination even if router.push silently returns", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const originalLocation = window.location;
+    const assign = vi.fn();
+    Object.defineProperty(window, "location", { configurable: true, value: { ...originalLocation, assign } });
+    try {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <AuthProvider><Layout>Keys content</Layout></AuthProvider>
+        </QueryClientProvider>,
+      );
+      await act(async () => pendingUiConfig.resolve());
+      fireEvent.click(screen.getByRole("button", { name: "Account Pool" }));
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      const logs = screen.getByRole("button", { name: "Logs" });
+      fireEvent.click(logs);
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(assign).not.toHaveBeenCalled();
+      fireEvent.click(logs);
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(assign).toHaveBeenCalledExactlyOnceWith("/ui/logs/");
+      expect(pushMock.mock.calls).toEqual([["/ui/account-pool/"], ["/ui/logs/"]]);
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: originalLocation });
+      vi.useRealTimers();
+    }
+  });
+
   it("does not trigger hard navigation when switching back to account-pool completes before 5s", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const originalLocation = window.location;
@@ -305,6 +335,7 @@ describe("(dashboard) Layout", () => {
       });
       await act(() => vi.advanceTimersByTimeAsync(1000));
       expect(assignSpy).not.toHaveBeenCalled();
+      pathnameValue = "/ui/account-pool/";
       await act(async () => {
         route.resolve();
         await vi.advanceTimersByTimeAsync(1);
