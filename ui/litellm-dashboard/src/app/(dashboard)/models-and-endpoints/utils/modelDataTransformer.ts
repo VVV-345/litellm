@@ -1,3 +1,5 @@
+import { referenceForDeployment, type PriceRow } from "./modelPriceCatalog";
+
 const formatPerMillion = (value: unknown): string | null => {
   if (typeof value !== "number" && !(typeof value === "string" && value.trim())) return null;
   const price = Number(value) * 1e6;
@@ -9,7 +11,7 @@ const formatPerMillion = (value: unknown): string | null => {
  * Utility function to transform raw model data into the format expected by UI components
  * This creates a new transformed data object without mutating the original
  */
-export const transformModelData = (rawModelData: any, getProviderFromModel: (model: string) => string) => {
+export const transformModelData = (rawModelData: any, getProviderFromModel: (model: string) => string, catalog?: ReadonlyMap<string, readonly PriceRow[]>) => {
   if (!rawModelData?.data) return { data: [] };
 
   // Deep copy the data to avoid mutating the original
@@ -64,6 +66,12 @@ export const transformModelData = (rawModelData: any, getProviderFromModel: (mod
     transformedData[i].provider = provider;
     transformedData[i].input_cost = formatPerMillion(input_cost);
     transformedData[i].output_cost = formatPerMillion(output_cost);
+    if (catalog && litellm_model_name && model_info?.managed_by === "account_pool") {
+      const reference = referenceForDeployment(litellm_model_name, curr_model.litellm_params.api_base, model_info);
+      transformedData[i].reference_prices = reference
+        ? catalog.get(reference)?.filter((price) => price.input != null || price.output != null)
+        : undefined;
+    }
     transformedData[i].litellm_model_name = litellm_model_name;
 
     transformedData[i].max_tokens = max_tokens;

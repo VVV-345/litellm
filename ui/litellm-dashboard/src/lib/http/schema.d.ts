@@ -25457,6 +25457,8 @@ export interface components {
             automatic_cooldown: boolean;
             /** Available Models */
             available_models: string[];
+            /** Catalog Providers */
+            catalog_providers?: string[] | null;
             /**
              * Channel
              * @default cliproxyapi
@@ -25508,6 +25510,8 @@ export interface components {
              * @default []
              */
             model_cooldowns: components["schemas"]["AccountPoolModelCooldown"][];
+            /** Model Prefix */
+            model_prefix?: string | null;
             /**
              * Model Quotas
              * @default []

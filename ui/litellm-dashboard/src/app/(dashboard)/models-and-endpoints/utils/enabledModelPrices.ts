@@ -1,9 +1,9 @@
 import type { AccountPoolEnvironment } from "@/features/account-pool/utils/AccountPoolTypes";
-import type { PriceRow } from "./modelPriceCatalog";
+import { catalogPriceIndex, type PriceRow } from "./modelPriceCatalog";
 
 type PriceCard = Pick<
   AccountPoolEnvironment,
-  "id" | "enabled" | "supplier" | "provider_family" | "configured_models" | "enabled_models"
+  "id" | "enabled" | "supplier" | "provider_family" | "configured_models" | "enabled_models" | "catalog_providers" | "model_prefix"
 >;
 
 const catalogProviders = new Map([
@@ -28,28 +28,15 @@ function priceGroupIdentity(family: string, lookupName: string, keys: readonly s
 }
 
 export function enabledModelPrices(cards: readonly PriceCard[], catalog: readonly PriceRow[]) {
-  const pricesByModel = new Map<string, PriceRow[]>();
-  for (const price of catalog) {
-    if (price.source === "deployment") continue;
-    const provider = price.model.split("/", 1)[0];
-    const keys = new Set([
-      price.model,
-      ...price.names.map((name) => (name.includes("/") ? name : `${provider}/${name}`)),
-    ]);
-    for (const key of keys) {
-      const prices = pricesByModel.get(key) ?? [];
-      prices.push(price);
-      pricesByModel.set(key, prices);
-    }
-  }
-
+  const pricesByModel = catalogPriceIndex(catalog);
   const groups = new Map<string, { model: string; cards: Set<string>; prices: Set<PriceRow> }>();
   for (const card of cards) {
     if (!card.enabled) continue;
     const family = card.provider_family || card.supplier;
-    const providers = catalogProviders.get(family) ?? [];
+    const providers = card.catalog_providers ?? catalogProviders.get(family) ?? [];
     for (const name of card.configured_models ?? card.enabled_models) {
-      const lookupName = family === "glm" ? name.replace(/^openai\//, "") : name;
+      const upstream = card.model_prefix && name.startsWith(card.model_prefix) ? name.slice(card.model_prefix.length) : name;
+      const lookupName = providers.length ? upstream.replace(/^openai\//, "") : upstream;
       const keys = lookupName.includes("/") ? [lookupName] : providers.map((provider) => `${provider}/${lookupName}`);
       const matches = keys
         .flatMap((key) => pricesByModel.get(key) ?? [])

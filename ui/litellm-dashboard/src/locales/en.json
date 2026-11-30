@@ -8996,6 +8996,8 @@
       "custom": "Custom rate",
       "lookup": "Look up API reference prices",
       "noDeploymentRate": "No deployment rate",
+      "referenceOnly": "API reference price",
+      "forwardingModel": "Forwarding model",
       "loadFailed": "Runtime pricing could not be loaded. Only the bundled reference prices are available.",
       "noMatches": "No matching price entry",
       "more": "Show more prices"

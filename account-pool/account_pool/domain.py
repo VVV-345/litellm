@@ -579,6 +579,8 @@ class EnvironmentView(BaseModel):
     channel: ChannelKind = ChannelKind.CLIPROXYAPI
     supplier: SupplierKind = SupplierKind.OPENAI_CODEX
     provider_family: str = ""
+    catalog_providers: tuple[str, ...] = ()
+    model_prefix: str = ""
     authorization_flow: AuthorizationFlow = AuthorizationFlow.BROWSER_OAUTH
     status: EnvironmentStatus
     configuration_pending: bool
@@ -615,6 +617,7 @@ class GatewayEnvironment(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: UUID
+    catalog_providers: tuple[str, ...] = ()
     policy_version: int = Field(default=0, ge=0)
     routable: bool
     concurrency_limit: int = Field(ge=0, le=1000)
@@ -791,7 +794,7 @@ def utc_now() -> datetime:
 
 def to_view(record: EnvironmentRecord) -> EnvironmentView:
     # 显式构造公开模型，避免未来新增内部字段时意外泄露 state、签名或代理凭据。
-    from account_pool.provider_families import provider_family_kind
+    from account_pool.provider_families import catalog_providers, provider_family_kind
 
     return EnvironmentView(
         oauth_verification_pending=record.oauth_verification_pending,
@@ -810,6 +813,8 @@ def to_view(record: EnvironmentRecord) -> EnvironmentView:
         channel=record.channel,
         supplier=record.supplier,
         provider_family=provider_family_kind(record),
+        catalog_providers=catalog_providers(record),
+        model_prefix=record.openai_compatible.prefix if record.openai_compatible else "",
         authorization_flow=record.authorization_flow,
         status=record.status,
         configuration_pending=record.configuration_pending,

@@ -138,3 +138,31 @@ export function deploymentPriceModel(model: string, apiBase?: string, baseModel?
   if (baseModel?.includes("/")) return baseModel;
   return model.includes("/") ? model : null;
 }
+
+export function referenceForDeployment(
+  model: string,
+  apiBase: string | undefined,
+  info?: { managed_by?: string; account_pool_price_reference?: string | null; base_model?: string },
+): string | null {
+  if (info?.managed_by === "account_pool") return info.account_pool_price_reference ?? null;
+  return deploymentPriceModel(model, apiBase, info?.base_model);
+}
+
+export function catalogPriceIndex(catalog: readonly PriceRow[]) {
+  const pricesByModel = new Map<string, PriceRow[]>();
+  for (const price of catalog) {
+    if (price.source === "deployment") continue;
+    const provider = price.model.split("/", 1)[0];
+    const keys = new Set([
+      price.model,
+      ...price.names.map((name) => (name.includes("/") ? name : `${provider}/${name}`)),
+    ]);
+    for (const key of keys) {
+      if (!key.startsWith(provider + "/")) continue;
+      const prices = pricesByModel.get(key) ?? [];
+      prices.push(price);
+      pricesByModel.set(key, prices);
+    }
+  }
+  return pricesByModel;
+}

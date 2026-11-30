@@ -67,6 +67,18 @@ describe("enabledModelPrices", () => {
     );
   });
 
+  it("respects explicit upstreams, including an explicitly unidentified endpoint", () => {
+    const [glm] = enabledModelPrices([card("domestic", {
+      provider_family: "glm", catalog_providers: ["bigmodel.cn"], model_prefix: "pool:", enabled_models: ["pool:openai/glm-5.3"],
+    })], catalog);
+    expect(glm.prices.map((p) => p.currency)).toEqual(["CNY"]);
+    const [claude] = enabledModelPrices([card("wrapped", {
+      catalog_providers: ["anthropic"], enabled_models: ["openai/claude-example"],
+    })], catalog);
+    expect(claude.prices.map((p) => p.input)).toEqual([3]);
+    expect(enabledModelPrices([card("unknown", { catalog_providers: [] })], catalog)[0].prices).toEqual([]);
+  });
+
   it("counts each GLM card once per model while keeping regional and context-tier prices", () => {
     expect(
       enabledModelPrices(

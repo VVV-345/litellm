@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useModelsInfo } from "../../hooks/models/useModels";
 import { transformModelData } from "../utils/modelDataTransformer";
+import { catalogPriceIndex, modelPriceCatalog } from "../utils/modelPriceCatalog";
 import {
   ALL_MODEL_GROUPS_VALUE,
   AllModelsTable,
@@ -131,10 +132,11 @@ const AllModelsTab = ({
     [modelCostMapData],
   );
 
+  const catalog = useMemo(() => catalogPriceIndex(modelPriceCatalog(modelCostMapData)), [modelCostMapData]);
   const modelData = useMemo(() => {
     if (!rawModelData) return { data: [] };
-    return transformModelData(rawModelData, getProviderFromModel);
-  }, [rawModelData, getProviderFromModel]);
+    return transformModelData(rawModelData, getProviderFromModel, catalog);
+  }, [rawModelData, getProviderFromModel, catalog]);
 
   const filteredData = useMemo<ModelData[]>(() => {
     if (!modelData || !modelData.data || modelData.data.length === 0) {

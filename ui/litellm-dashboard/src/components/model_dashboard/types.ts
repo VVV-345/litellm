@@ -1,4 +1,8 @@
+import type { PriceRow } from "@/app/(dashboard)/models-and-endpoints/utils/modelPriceCatalog";
+
 export interface ModelInfo {
+  managed_by?: string;
+  account_pool_price_reference?: string | null;
   base_model?: string;
   id: string;
   created_at: string;
@@ -22,6 +26,7 @@ export interface LiteLLMParams {
 }
 
 export interface ModelData {
+  reference_prices?: PriceRow[];
   model_info: ModelInfo;
   model_name: string;
   provider: string;

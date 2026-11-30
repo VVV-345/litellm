@@ -149,12 +149,35 @@ describe("AllModelsTab", () => {
     vi.mocked(useAuthorizedModule.default).mockReturnValue({ ...MOCK_AUTHORIZED, userRole });
     render(<AllModelsTab {...defaultProps} />);
     expect(await screen.findByText("gpt-4")).toBeInTheDocument();
-    const link = screen.queryByRole("link", { name: "Look up reference prices" });
+    const link = screen.queryByRole("link", { name: "Look up API reference prices" });
     if (userRole === "Admin") {
       expect(link).toHaveAttribute("href", expect.stringContaining("price_model=openai%2Fgpt-4"));
     } else {
       expect(link).not.toBeInTheDocument();
     }
+  });
+
+  it("shows the managed upstream model and regional reference without replacing the deployment rate", async () => {
+    setModelsInfo([{
+      ...makeRow({ model_info: { managed_by: "account_pool", account_pool_price_reference: "bigmodel.cn/glm-5.3" } }),
+      model_name: "glm-5.3",
+      litellm_params: { model: "openai/glm-5.3", input_cost_per_token: 0.000001 },
+    }]);
+    render(<AllModelsTab {...defaultProps} />);
+    expect(await screen.findByText("bigmodel.cn/glm-5.3")).toBeInTheDocument();
+    expect(screen.queryByText("openai/glm-5.3")).not.toBeInTheDocument();
+    expect(screen.getByText(/API reference price · CNY/)).toBeInTheDocument();
+    expect(screen.getByText("Input 8 · Output 28")).toBeInTheDocument();
+    expect(screen.getByText("$1.00")).toBeInTheDocument();
+    expect(screen.queryByText(/API reference price · USD/)).not.toBeInTheDocument();
+  });
+
+  it("does not present the compatibility protocol as the supplier for an unidentified managed card", async () => {
+    setModelsInfo([makeRow({ model_info: { managed_by: "account_pool", account_pool_price_reference: null } })]);
+    render(<AllModelsTab {...defaultProps} />);
+    expect(await screen.findByText("Unknown provider")).toBeInTheDocument();
+    expect(screen.queryByText("openai/gpt-4")).not.toBeInTheDocument();
+    expect(screen.queryByText(/API reference price ·/)).not.toBeInTheDocument();
   });
 
   it("does not re-query after the mount-time debounced search settles unchanged", async () => {

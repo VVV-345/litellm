@@ -80,7 +80,7 @@ from account_pool.ports import (
     EnvironmentRuntime,
     ProxyProfileRepository,
 )
-from account_pool.provider_families import provider_family_kind
+from account_pool.provider_families import catalog_providers, provider_family_kind
 from account_pool.providers.usage.contracts import ProviderQuotaError
 from account_pool.proxy_catalog import ProxyConfigurationProfileView
 from account_pool.proxy_gateways import GatewayConfigurationView, GatewayDelayView, GatewayView, ProxyGatewayService
@@ -645,6 +645,7 @@ class EnvironmentService:
             endpoint.model_copy(
                 update={
                     "routable": endpoint.routable and record.id not in cooling_ids,
+                    "catalog_providers": catalog_providers(record),
                     "policy_version": stored.version,
                     "quota": routing_quota(record),
                     "model_quotas": record.model_quotas,

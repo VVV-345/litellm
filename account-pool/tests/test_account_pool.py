@@ -841,6 +841,22 @@ def _record(
     )
 
 
+@pytest.mark.parametrize(("base", "expected"), [
+    ("https://open.bigmodel.cn/api/paas/v4/", ("bigmodel.cn",)),
+    ("https://api.z.ai/api/coding/paas/v4", ("zai",)),
+    ("https://api.deepseek.com/v1", ("deepseek",)),
+    ("https://api.deepseek.com.example.net/v1", ()),
+])
+def test_compatible_card_catalog_follows_configured_endpoint(base: str, expected: tuple[str, ...]) -> None:
+    from account_pool.domain import OpenAICompatibleConfiguration, SupplierKind, to_view
+
+    record = _record(status=EnvironmentStatus.READY).model_copy(update={
+        "supplier": SupplierKind.OPENAI_COMPATIBLE,
+        "openai_compatible": OpenAICompatibleConfiguration(base_url=base, test_model="test", credentials=()),
+    })
+    assert to_view(record).catalog_providers == expected
+
+
 def _fake_channels(runtime: FakeRuntime, cli: FakeCLIProxy) -> ChannelRegistry:
     channel: Final = FakeChannel(runtime, cli)
     return ChannelRegistry(
@@ -1627,6 +1643,9 @@ async def test_gateway_exports_quota_and_policy_for_native_selection(tmp_path: P
         policies=RecordingPolicies(policy),
     )
     exported = (await service.list_gateway_environments())[0]
+    from account_pool.domain import to_view
+
+    assert exported.catalog_providers == to_view(record).catalog_providers == ("openai",)
     assert exported.quota == quota
     assert exported.quota_reserve_percent == 10
     assert exported.policy_version == 1

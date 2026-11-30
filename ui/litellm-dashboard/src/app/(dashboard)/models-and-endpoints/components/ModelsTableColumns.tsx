@@ -16,7 +16,7 @@ import { getDisplayModelName } from "@/components/view_model/model_name_display"
 import { copyToClipboard } from "@/utils/dataUtils";
 import { isAdminRole } from "@/utils/roles";
 import { useTranslation } from "react-i18next";
-import { deploymentPriceModel } from "../utils/modelPriceCatalog";
+import { referenceForDeployment } from "../utils/modelPriceCatalog";
 
 export const MODEL_ID_COLUMN_ID = "model_info_id";
 export const MODEL_NAME_COLUMN_ID = "model_name";
@@ -48,6 +48,10 @@ const formatShortDate = (value: string | null | undefined): string | null => {
 function ModelInformationCell({ model, displayName }: { model: ModelData; displayName: string }) {
   const { t } = useTranslation();
   const litellmModelName = model.litellm_model_name || "-";
+  const managed = model.model_info.managed_by === "account_pool";
+  const priceKey = model.model_info.account_pool_price_reference;
+  const provider = managed ? priceKey?.split("/", 1)[0] : model.provider;
+  const subtitle = managed ? priceKey ?? t("ui.Unknown provider") : litellmModelName;
 
   return (
     <HoverCard>
@@ -56,8 +60,8 @@ function ModelInformationCell({ model, displayName }: { model: ModelData; displa
           <div className="flex min-w-0 items-center gap-2.5" data-testid={`model-information-${model.model_info.id}`} />
         }
       >
-        {model.provider ? (
-          <ProviderLogo provider={model.provider} className="size-6 shrink-0" />
+        {provider ? (
+          <ProviderLogo provider={provider} className="size-6 shrink-0" />
         ) : (
           <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-xs text-muted-foreground">
             -
@@ -67,16 +71,16 @@ function ModelInformationCell({ model, displayName }: { model: ModelData; displa
           <span className="max-w-60 truncate text-sm font-medium text-foreground" title={displayName}>
             {displayName}
           </span>
-          <span className="max-w-60 truncate font-mono text-xs text-muted-foreground" title={litellmModelName}>
-            {litellmModelName}
+          <span className="max-w-60 truncate font-mono text-xs text-muted-foreground" title={subtitle}>
+            {subtitle}
           </span>
         </span>
       </HoverCardTrigger>
       <HoverCardContent align="start" className="w-80">
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-2">
-            {model.provider ? <ProviderLogo provider={model.provider} className="size-4 shrink-0" /> : null}
-            <span className="truncate text-xs text-muted-foreground">{model.provider || t("ui.Unknown provider")}</span>
+            {provider ? <ProviderLogo provider={provider} className="size-4 shrink-0" /> : null}
+            <span className="truncate text-xs text-muted-foreground">{provider || t("ui.Unknown provider")}</span>
           </div>
           <div className="flex flex-col gap-0.5">
             <span className="text-xs text-muted-foreground">{t("ui.Public Model Name")}</span>
@@ -85,7 +89,7 @@ function ModelInformationCell({ model, displayName }: { model: ModelData; displa
             </span>
           </div>
           <div className="flex flex-col gap-0.5">
-            <span className="text-xs text-muted-foreground">{t("ui.LiteLLM Model Name")}</span>
+            <span className="text-xs text-muted-foreground">{t(managed ? "models.catalog.forwardingModel" : "ui.LiteLLM Model Name")}</span>
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="truncate font-mono text-sm text-foreground" title={litellmModelName}>
                 {litellmModelName}
@@ -194,11 +198,7 @@ function CostsCell({ model, canViewCatalog }: { model: ModelData; canViewCatalog
   const { input_cost: inputCost, output_cost: outputCost } = model;
 
   const params = model.litellm_params;
-  const reference = deploymentPriceModel(
-    params?.model || model.model_name,
-    params?.api_base,
-    model.model_info?.base_model,
-  );
+  const reference = referenceForDeployment(params?.model || model.model_name, params?.api_base, model.model_info);
   const source = params?.input_cost_per_token != null || params?.output_cost_per_token != null ? "custom" : "effective";
   const query = reference ?? (params?.model || model.model_name).split("/").pop();
 
@@ -228,6 +228,13 @@ function CostsCell({ model, canViewCatalog }: { model: ModelData; canViewCatalog
           }
         />
       )}
+      {model.reference_prices?.map((price, index) => (
+        <div key={index} className="text-xs tabular-nums">
+          <div>{t("models.catalog.referenceOnly")} · {price.currency} / 1M{price.tier && price.tier !== "1M" ? ` · ${price.tier}` : ""}</div>
+          <div>{t("models.catalog.input")} {price.input ?? t("models.catalog.unknown")} · {t("models.catalog.output")} {price.output ?? t("models.catalog.unknown")}</div>
+          {price.cache != null && <div>{t("models.catalog.cache")} {price.cache}</div>}
+        </div>
+      ))}
       {canViewCatalog && (
         <Link
           className="block text-xs underline"

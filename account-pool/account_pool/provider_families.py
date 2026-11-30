@@ -124,6 +124,29 @@ OPENCODE_GO_BASES: Final = frozenset(
     (OPENCODE_GO_CATALOG_BASE, "https://opencode.ai/inference/go/openai/v1", "https://opencode.ai/zen/go/v1")
 )
 
+_SUPPLIER_CATALOGS: Final = MappingProxyType({
+    SupplierKind.OPENAI_CODEX: ("openai",), SupplierKind.ANTHROPIC_CLAUDE: ("anthropic",),
+    SupplierKind.GOOGLE_ANTIGRAVITY: ("gemini", "anthropic"), SupplierKind.KIMI: ("moonshot",),
+    SupplierKind.XAI: ("xai",), SupplierKind.GEMINI: ("gemini",),
+    SupplierKind.GEMINI_INTERACTIONS: ("gemini",), SupplierKind.VERTEX: ("vertex_ai",),
+})
+_ENDPOINT_CATALOGS: Final = MappingProxyType({
+    **{base: ("zai",) if base.startswith("https://api.z.ai/") else ("bigmodel.cn",) for base in _GLM_BASES},
+    "https://api.deepseek.com": ("deepseek",), "https://api.deepseek.com/v1": ("deepseek",),
+    "https://api.anthropic.com/v1": ("anthropic",), "https://api.moonshot.ai/v1": ("moonshot",),
+    "https://generativelanguage.googleapis.com/v1beta/openai": ("gemini",),
+    "https://api.openai.com/v1": ("openai",), "https://api.x.ai/v1": ("xai",),
+    "https://opencode.ai/zen/v1": ("opencode",), "https://opencode.ai/inference/openai/v1": ("opencode",),
+    **{base: ("opencode_go",) for base in OPENCODE_GO_BASES},
+})
+
+
+def catalog_providers(record: EnvironmentRecord) -> tuple[str, ...]:
+    if record.supplier != SupplierKind.OPENAI_COMPATIBLE:
+        return _SUPPLIER_CATALOGS.get(record.supplier, ())
+    base: Final = str(record.openai_compatible.base_url).rstrip("/") if record.openai_compatible else ""
+    return _ENDPOINT_CATALOGS.get(base, ())
+
 
 def provider_family_kind(record: EnvironmentRecord) -> str:
     config: Final = record.openai_compatible

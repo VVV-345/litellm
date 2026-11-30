@@ -80,6 +80,8 @@ class GatewayEnvironment(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: UUID
+    catalog_providers: tuple[str, ...] = ()
+    model_prefix: str = ""
     policy_version: int = Field(default=0, ge=0)
     routable: bool
     concurrency_limit: int = Field(ge=0, le=1000)
@@ -133,6 +135,7 @@ class ManagedDeployment:
     supported_endpoints: tuple[str, ...] = ()
     sse_heartbeat_interval_seconds: float | None = None
     glm_standard_api: bool = False
+    price_reference: str | None = None
     synced_routing: tuple[tuple[str, int], ...] | None = field(default=None, compare=False)
 
     @property
@@ -177,6 +180,7 @@ class ManagedDeployment:
             "account_pool_environment_id": self.environment_id,
             "account_pool_model": self.model_name,
             "account_pool_glm_standard_api": self.glm_standard_api,
+            "account_pool_price_reference": self.price_reference,
             "account_pool_native_routing": self.native_routing_migrated,
             "supported_endpoints": self.supported_endpoints,
             "account_pool_sse_heartbeat": self.sse_heartbeat_interval_seconds,
@@ -517,6 +521,20 @@ async def _reconciliation_loop(interval_seconds: float) -> None:
         await asyncio.sleep(interval_seconds)
 
 
+def _price_reference(environment: GatewayEnvironment, model: str) -> str | None:
+    upstream: Final = environment.model_aliases.get(model, model).removeprefix(environment.model_prefix)
+    target: Final = upstream.removeprefix("openai/")
+    providers: Final = environment.catalog_providers
+    if not target or not providers:
+        return None
+    if "/" in target:
+        return target if target.partition("/")[0] in providers else None
+    if len(providers) == 1:
+        return f"{providers[0]}/{target}"
+    family: Final = {"claude": "anthropic", "gemini": "gemini"}.get(target.partition("-")[0])
+    return f"{family}/{target}" if family is not None and family in providers else None
+
+
 def _deployment(environment: GatewayEnvironment, model: str) -> ManagedDeployment:
     from litellm.proxy.management_endpoints.account_pool_integration import forwarding_base
 
@@ -548,6 +566,7 @@ def _deployment(environment: GatewayEnvironment, model: str) -> ManagedDeploymen
         or None,
         sse_heartbeat_interval_seconds=environment.sse_heartbeat_interval_seconds,
         glm_standard_api=is_glm_standard_api_base(environment.api_base),
+        price_reference=_price_reference(environment, model_name),
     )
 
 
@@ -597,6 +616,7 @@ def _from_row(row: LiteLLM_ProxyModelTable) -> ManagedDeployment | None:
     max_parallel_requests: Final = params.get("max_parallel_requests")
     custom_llm_provider: Final = params.get("custom_llm_provider", "openai")
     blocked: Final = row.blocked
+    price_reference: Final = info.get("account_pool_price_reference")
     if not (
         isinstance(environment_id, str)
         and isinstance(provider_model, str)
@@ -623,6 +643,7 @@ def _from_row(row: LiteLLM_ProxyModelTable) -> ManagedDeployment | None:
         supported_endpoints=TypeAdapter(tuple[str, ...]).validate_python(info.get("supported_endpoints", ())),
         sse_heartbeat_interval_seconds=heartbeat.account_pool_sse_heartbeat,
         glm_standard_api=info.get("account_pool_glm_standard_api") is True,
+        price_reference=price_reference if isinstance(price_reference, str) else None,
         synced_routing=(
             _parse_synced_routing(info.get("account_pool_synced_routing"))
             if "account_pool_synced_routing" in info

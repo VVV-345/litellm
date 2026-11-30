@@ -356,6 +356,56 @@ async def test_heartbeat_inherit_restores_native_params_after_multiple_overrides
         assert await store.upsert(replace(inherited, sse_heartbeat_interval_seconds=interval)) is False
 
 
+@pytest.mark.parametrize(("providers", "target", "reference"), [
+    (("bigmodel.cn",), "glm-5.3", "bigmodel.cn/glm-5.3"),
+    (("zai",), "openai/glm-5.3", "zai/glm-5.3"),
+    (("anthropic",), "openai/claude-example", "anthropic/claude-example"),
+    (("moonshot",), "moonshot/kimi-example", "moonshot/kimi-example"),
+    (("gemini", "anthropic"), "claude-example", "anthropic/claude-example"),
+    (("gemini", "anthropic"), "unidentified", None),
+    ((), "openai/gpt-example", None),
+])
+def test_reference_follows_upstream_not_forwarding_alias(providers, target, reference) -> None:
+    environment: Final = _environment(routable=True, models=(target,)).model_copy(update={
+        "catalog_providers": providers, "model_prefix": "pool:", "public_models": ("card-alias",),
+        "model_aliases": {"card-alias": f"pool:{target}"},
+    })
+    deployment: Final = desired_deployments((environment,))[0]
+    assert deployment.model_info.get("account_pool_price_reference") == reference
+    assert deployment.litellm_params["model"] == "openai/card-alias"
+    assert "base_model" not in deployment.model_info
+
+
+@pytest.mark.asyncio
+async def test_existing_card_gets_price_reference_in_place_once():
+    from unittest.mock import AsyncMock
+
+    from litellm.models.model import LiteLLM_ProxyModelTable
+    from litellm.proxy.management_endpoints.account_pool_reconciler import LiteLLMDeploymentStore
+    from litellm.repositories.model_repository import ModelRepository
+
+    env = _environment(routable=True, models=("glm-5.3",)).model_copy(update={"catalog_providers": ("zai",)})
+    desired = desired_deployments((env,))[0]
+    params = {**desired.litellm_params, "input_cost_per_token": 0.000001, "weight": 7}
+    row = LiteLLM_ProxyModelTable(
+        model_id=desired.id, model_name=desired.model_name, blocked=False, litellm_params=params,
+        model_info={k: v for k, v in desired.model_info.items() if k != "account_pool_price_reference"},
+    )
+    repo = AsyncMock(spec=ModelRepository)
+    repo.find_by_id.return_value = row
+    store = LiteLLMDeploymentStore(None, repo)
+    assert await store.upsert(desired)
+    saved = repo.update_model.call_args.kwargs
+    assert saved["model_id"] == row.model_id and saved["litellm_params"] == params
+    assert saved["model_info"]["account_pool_price_reference"] == "zai/glm-5.3"
+    repo.find_by_id.return_value = row.model_copy(update={"model_info": saved["model_info"]})
+    assert not await store.upsert(desired)
+    unidentified = desired_deployments((env.model_copy(update={"catalog_providers": ()}),))[0]
+    assert await store.upsert(unidentified)
+    assert repo.update_model.call_args.kwargs["model_info"]["account_pool_price_reference"] is None
+    repo.create_model.assert_not_called()
+
+
 @pytest.mark.parametrize("base", ["https://open.bigmodel.cn/api/paas/v4", "https://api.z.ai/api/paas/v4/"])
 def test_glm_reasoning_is_allowed_only_on_standard_managed_deployments(base: str) -> None:
     environment: Final = _environment(routable=True, models=("vendor-alias",)).model_copy(update={"api_base": base})
