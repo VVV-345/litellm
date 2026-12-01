@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -820,14 +820,18 @@ class _ResponsesRelay:
             if migrated
             else (nested if isinstance(nested, dict) else original)
         )
-        def frame(params: dict[str, JsonValue]) -> str | bytes:
+        def frame(params: Mapping[str, JsonValue]) -> str | bytes:
             account: Final = self.selected[index].account
             outgoing: Final = (
-                {**original, "response": identity_body(account, "/v1/responses", params)} if isinstance(nested, dict)
-                else {**params, "type": "response.create"}
+                MappingProxyType(
+                    {**original, "response": identity_body(account, "/v1/responses", params)}
+                )
+                if isinstance(nested, dict)
+                else MappingProxyType({**params, "type": "response.create"})
             )
             protected: Final = identity_body(account, "/v1/responses", outgoing)
-            return _rewrite_model(json.dumps(protected), self.public_model, self.upstream_model, strict=True)
+            serialized: Final = dict(protected) if isinstance(protected, MappingProxyType) else protected  # mutable-ok: json.dumps requires a concrete dict
+            return _rewrite_model(json.dumps(serialized), self.public_model, self.upstream_model, strict=True)
 
         wire: Final = frame(source)
         retry_wire: Final = (
@@ -1102,17 +1106,20 @@ async def _upstream_to_downstream(
         return _RelayResult(200 if code in (1000, 1001) else 502, "WebSocket upstream disconnected")
 
 
-def _realtime_identity(account: Candidate, payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
+def _realtime_identity(account: Candidate, payload: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
     response: Final = payload.get("response")
     if payload.get("type") == "response.create" and isinstance(response, dict):
         outgoing: Final = identity_body(account, "/v1/realtime", response)
-        return payload if outgoing is response else {**payload, "response": outgoing}
+        return payload if outgoing is response else MappingProxyType({**payload, "response": outgoing})
     session: Final = payload.get("session")
     if payload.get("type") == "session.update" and isinstance(session, dict):
         tracing: Final = session.get("tracing")
         if isinstance(tracing, dict):
             trace: Final = identity_body(account, "/v1/realtime", tracing)
-            return payload if trace is tracing else {**payload, "session": {**session, "tracing": trace}}
+            if trace is tracing:
+                return payload
+            updated_session: Final = {**session, "tracing": trace}  # mutable-ok: downstream model check expects a dict session
+            return MappingProxyType({**payload, "session": updated_session})
     return payload
 
 
@@ -1126,8 +1133,8 @@ def _rewrite_model(
     except ValueError:
         return message
     policy: Final = outbound_account.policy.compatible_identity if outbound_account else None
-    envelope: Final = (
-        {k: v for k, v in payload.items() if k != "litellm_metadata"}
+    envelope: Final[Mapping[str, JsonValue]] = (
+        MappingProxyType({k: v for k, v in payload.items() if k != "litellm_metadata"})
         if "litellm_metadata" in payload and (realtime or payload.get("type") != "response.create")
         and outbound_account is not None and outbound_account.supplier == "openai_compatible"
         and policy is not None and policy.protect_user_identifiers

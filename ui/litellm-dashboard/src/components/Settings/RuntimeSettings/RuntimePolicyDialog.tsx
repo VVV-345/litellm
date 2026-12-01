@@ -96,6 +96,19 @@ const compatibleIdentityDefaults: CompatibleIdentity = {
   protect_user_identifiers: false,
   custom_metadata_verified: false,
 };
+const normalizeCompatibleIdentity = (
+  identity: CompatibleIdentity | null | undefined,
+): CompatibleIdentity | undefined => {
+  if (!identity) return undefined;
+  const stable = identity.stable_client_identity === true;
+  const protect = identity.protect_user_identifiers === true;
+  if (!stable && !protect) return undefined;
+  return {
+    stable_client_identity: stable,
+    protect_user_identifiers: protect,
+    custom_metadata_verified: protect && identity.custom_metadata_verified === true,
+  };
+};
 const codexDefaults: Codex = {
   allow_valid_access_after_refresh_failure: false,
   identity_fingerprint_mode: "off",
@@ -284,6 +297,7 @@ function PolicyForm({
     ...source,
     routing: sourceRouting,
     transport: { ...defaults.transport, ...source.transport },
+    compatible_identity: normalizeCompatibleIdentity(source.compatible_identity),
     codex: source.codex ?? null,
     claude: source.claude ?? null,
     kimi: source.kimi ?? null,
@@ -329,12 +343,12 @@ function PolicyForm({
   const updateCompatibleIdentity = (field: keyof CompatibleIdentity, next: boolean) =>
     setPolicy((current) => ({
       ...current,
-      compatible_identity: {
+      compatible_identity: normalizeCompatibleIdentity({
         ...compatibleIdentityDefaults,
         ...current.compatible_identity,
         [field]: next,
         ...(field === "protect_user_identifiers" ? { custom_metadata_verified: false } : {}),
-      },
+      }),
     }));
   const updateClaude = <K extends keyof Claude>(field: K, next: Claude[K]) =>
     setPolicy((current) => ({ ...current, claude: { ...(current.claude ?? claudeDefaults), [field]: next } }));

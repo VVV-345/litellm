@@ -333,6 +333,12 @@ class CompatibleIdentityPolicy(BaseModel):
     protect_user_identifiers: bool = False
     custom_metadata_verified: bool = False
 
+    @model_validator(mode="after")
+    def clear_unprotected_verification(self) -> CompatibleIdentityPolicy:
+        if not self.protect_user_identifiers and self.custom_metadata_verified:
+            return self.model_copy(update={"custom_metadata_verified": False})
+        return self
+
 
 class AccountPolicy(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -359,7 +365,9 @@ class AccountPolicy(BaseModel):
         identity: Final = self.compatible_identity
         if identity and (identity.stable_client_identity or identity.protect_user_identifiers):
             return fields
-        return {key: value for key, value in fields.items() if key != "compatible_identity"}
+        return {  # mutable-ok: Pydantic wrap serializer requires a concrete dict for JSON encoding
+            key: value for key, value in fields.items() if key != "compatible_identity"
+        }
 
     @model_validator(mode="before")
     @classmethod
@@ -379,6 +387,13 @@ class AccountPolicy(BaseModel):
     def unique_aliases(self) -> AccountPolicy:
         if len({item.alias for item in self.model_aliases}) != len(self.model_aliases):
             raise ValueError("Model aliases must be unique")
+        return self
+
+    @model_validator(mode="after")
+    def normalize_compatible_identity(self) -> AccountPolicy:
+        identity: Final = self.compatible_identity
+        if identity is not None and not (identity.stable_client_identity or identity.protect_user_identifiers):
+            return self.model_copy(update={"compatible_identity": None})
         return self
 
 

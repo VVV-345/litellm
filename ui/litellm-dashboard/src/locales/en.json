@@ -8025,6 +8025,7 @@
       "protectUserIdentifiers": "Protect private gateway metadata",
       "protectUserIdentifiersDescription": "Omit private gateway identifiers by default. Only verified endpoints may receive card-specific pseudonyms. Official GLM Chat endpoints and Messages always omit them. Provider audit identifiers, credentials, and session references stay unchanged.",
       "verifiedCustomMetadata": "I verified this card supports custom metadata. Send card-specific pseudonyms.",
+      "pseudonymsEnabled": "card pseudonyms",
       "saved": "Policy saved for subsequent card-key requests. Unsupported settings are not marked active",
       "runtimeStatus": {
         "partial": "Runtime synchronization is pending",

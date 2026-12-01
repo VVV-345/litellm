@@ -253,6 +253,16 @@ def test_inactive_compatible_identity_uses_legacy_wire_shape(config) -> None:
     assert "compatible_identity" not in persisted_policy_payload(read.policy)
     for policy_type in (ManagerPolicy, AccountPolicy):
         assert "compatible_identity" in policy_type.model_json_schema(mode="serialization")["properties"]
+        assert policy_type.model_validate(config).compatible_identity is None
+        stripped: Final = policy_type.model_validate({
+            "compatible_identity": {
+                "stable_client_identity": True,
+                "protect_user_identifiers": False,
+                "custom_metadata_verified": True,
+            }
+        })
+        assert stripped.compatible_identity is not None
+        assert stripped.compatible_identity.custom_metadata_verified is False
 
 
 def test_proxy_policy_normalizes_app_server_originators() -> None:

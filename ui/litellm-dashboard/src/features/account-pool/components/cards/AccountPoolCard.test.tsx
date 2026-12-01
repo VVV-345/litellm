@@ -563,3 +563,37 @@ it("displays live in-flight concurrency alongside unlimited concurrency when lim
   renderCard({ in_flight: 2, concurrency_limit: 0 });
   expect(screen.getByText(`2 / ${i18n.t("accountPool.config.unlimited")}`)).toBeVisible();
 });
+
+it("shows compatible identity controls in provider summary when enabled", async () => {
+  await i18n.changeLanguage("zh-CN");
+  const activePolicy = {
+    card_id: "env-compat-1",
+    version: 1,
+    policy: {
+      compatible_identity: {
+        stable_client_identity: true,
+        protect_user_identifiers: true,
+        custom_metadata_verified: true,
+      },
+    },
+  } as PolicyView;
+  renderCard({ supplier: "openai_compatible", channel: "openai_compatible" }, undefined, activePolicy);
+  fireEvent.click(screen.getByText(i18n.t("accountPool.credential.details")));
+  expect(screen.getByText(i18n.t("accountPool.policy.providerSummary"))).toBeVisible();
+  expect(
+    screen.getByText(
+      `${i18n.t("accountPool.policy.stableClientIdentity")} / ${i18n.t("accountPool.policy.protectUserIdentifiers")} (${i18n.t("accountPool.policy.pseudonymsEnabled")})`,
+    ),
+  ).toBeVisible();
+});
+
+it("hides provider summary on compatible cards when identity controls are inactive", async () => {
+  await i18n.changeLanguage("zh-CN");
+  renderCard({ supplier: "openai_compatible", channel: "openai_compatible" }, undefined, {
+    card_id: "env-compat-2",
+    version: 1,
+    policy: {},
+  } as PolicyView);
+  fireEvent.click(screen.getByText(i18n.t("accountPool.credential.details")));
+  expect(screen.queryByText(i18n.t("accountPool.policy.providerSummary"))).not.toBeInTheDocument();
+});

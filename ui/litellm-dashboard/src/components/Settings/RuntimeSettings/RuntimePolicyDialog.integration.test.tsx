@@ -116,7 +116,11 @@ describe("RuntimePolicyDialog", () => {
       policy: {
         ...policyView.policy,
         codex,
-        compatible_identity: { stable_client_identity: true, protect_user_identifiers: true },
+        compatible_identity: {
+          stable_client_identity: true,
+          protect_user_identifiers: true,
+          custom_metadata_verified: false,
+        },
         xai: { inject_x_search: true },
         claude: { fingerprint_profile: "claude-code-cli" },
       },
@@ -243,6 +247,40 @@ describe("RuntimePolicyDialog", () => {
     fireEvent.click(save);
     await waitFor(() => expect(savePolicy).toHaveBeenCalledOnce());
     expect(savePolicy.mock.calls[0][3]).not.toHaveProperty("compatible_identity");
+  });
+
+  it("resets dirty state when compatible identity toggles are turned on and back off", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const onClose = vi.fn();
+    const compatCard = { ...environment, supplier: "openai_compatible" as const, channel: "openai_compatible" as const };
+    const compatView = {
+      ...policyView,
+      capabilities: [{ name: "identity", status: "gateway" }] satisfies PolicyView["capabilities"],
+    };
+    getPolicy.mockResolvedValue(compatView);
+    try {
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <RuntimePolicyDialog
+            accessToken="token"
+            environment={compatCard}
+            environments={[compatCard]}
+            policies={[compatView]}
+            onOpenRuntimeConfig={vi.fn()}
+            onClose={onClose}
+          />
+        </QueryClientProvider>,
+      );
+      const stable = await screen.findByRole("switch", { name: "使用网关应用标识" });
+      fireEvent.click(stable);
+      expect(stable).toBeChecked();
+      fireEvent.click(stable);
+      expect(stable).not.toBeChecked();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(confirmSpy).not.toHaveBeenCalled();
+    } finally {
+      confirmSpy.mockRestore();
+    }
   });
 
   it("jumps to policy sections, keeps drafts and validates the whole card before saving", async () => {

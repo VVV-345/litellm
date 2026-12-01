@@ -176,6 +176,33 @@ def test_compatible_identity_http_restarts_and_disabled_policy(compatible_identi
         assert "metadata" not in sent
 
 
+def test_compatible_identity_http_returns_503_when_signing_key_is_unconfigured(monkeypatch):
+    monkeypatch.delenv("ACCOUNT_POOL_MANAGER_TOKEN", raising=False)
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.validate_url", lambda url: (url, None)
+    )
+    client, control = setup_gateway(lambda _: pytest.fail("unconfigured signing key must not call upstream"))
+    card_id = control.resolution.card_id
+    policy = AccountPolicy.model_validate({
+        "compatible_identity": {"protect_user_identifiers": True, "custom_metadata_verified": True},
+    })
+    account = candidate(card_id).model_copy(update={
+        "channel": "openai_compatible",
+        "supplier": "openai_compatible",
+        "api_base": "https://compatible.test/v1",
+        "policy": policy,
+    })
+    control.resolution = control.resolution.model_copy(update={"candidates": (account,)})
+    with client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {_KEY}"},
+            json={"model": "model-a", "metadata": {"litellm_user_id": "alpha"}, "messages": []},
+        )
+    assert response.status_code == 503
+    assert len(control.acquisitions) == len(control.finished) == 1
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("internal", [False, True])
 def test_rejected_reasoning_lineage_skips_only_known_ciphertext_on_later_turns(stream, internal, monkeypatch):

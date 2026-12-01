@@ -8025,6 +8025,7 @@
       "protectUserIdentifiers": "保护网关私有元数据",
       "protectUserIdentifiersDescription": "默认省略网关私有标识。只有已验证的接口才可发送按卡化名；GLM 官方 Chat 地址和 Messages 接口始终省略。供应商审计标识、认证凭据和会话引用保持不变。",
       "verifiedCustomMetadata": "已验证此卡支持自定义元数据，发送按卡化名",
+      "pseudonymsEnabled": "按卡化名",
       "saved": "策略已保存，下次卡片 Key 请求读取新版本；不支持的能力不会被标记为已生效",
       "runtimeStatus": {
         "partial": "运行配置正在等待同步",

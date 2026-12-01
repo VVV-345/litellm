@@ -168,8 +168,11 @@ jobs:
             tests/test_litellm/proxy/management_endpoints/test_account_pool_protocols.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_releases.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_proxy_admin_can_manage_upstream_compatibility_workflow \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_compatible_identity_reaches_gateway_candidate_without_enabling_legacy_cards \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_inactive_compatible_identity_uses_legacy_wire_shape \
             tests/test_litellm/proxy/management_endpoints/test_deployment_version.py \
             account-pool/tests/test_account_pool.py \
+            account-pool/tests/account_pool/test_management.py \
             account-pool/tests/account_pool/test_contracts.py \
             account-pool/tests/account_pool/test_oauth_automation.py \
             account-pool/tests/account_pool/test_gateway_service.py \
@@ -210,6 +213,7 @@ jobs:
           npm exec -- vitest run --project component \
             src/components/Settings/RuntimeSettings/RuntimeSettingsSection.test.tsx \
             src/features/account-pool/components/dashboard/AccountPoolDashboard.test.tsx \
+            src/features/account-pool/components/cards/AccountPoolCard.test.tsx \
             src/features/account-pool/components/dashboard/AccountPoolSettingsOverview.test.tsx \
             src/features/account-pool/components/upstream/AccountPoolUpstreamSyncPanel.test.tsx \
             'src/app/(dashboard)/layout.test.tsx'

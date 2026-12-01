@@ -91,6 +91,20 @@ const codexPolicySummary = (policy: NonNullable<AccountPolicy["codex"]>, t: TFun
   return enabled.length > 0 ? enabled.join(" / ") : t("accountPool.policy.options.disabled");
 };
 
+const compatibleIdentitySummary = (
+  policy: NonNullable<AccountPolicy["compatible_identity"]>,
+  t: TFunction,
+): string | null => {
+  const enabled = [
+    policy.stable_client_identity && t("accountPool.policy.stableClientIdentity"),
+    policy.protect_user_identifiers &&
+      (policy.custom_metadata_verified
+        ? `${t("accountPool.policy.protectUserIdentifiers")} (${t("accountPool.policy.pseudonymsEnabled")})`
+        : t("accountPool.policy.protectUserIdentifiers")),
+  ].filter(Boolean);
+  return enabled.length > 0 ? enabled.join(" / ") : null;
+};
+
 const AccountPoolCardComponent = ({
   environment,
   proxyGateway,
@@ -186,6 +200,9 @@ const AccountPoolCardComponent = ({
       })} / ${t(
         `accountPool.policy.options.${policyValues.antigravity.signature_cache_enabled ? "enabled" : "disabled"}`,
       )}`;
+    }
+    if (environment.supplier === "openai_compatible" && policyValues.compatible_identity) {
+      return compatibleIdentitySummary(policyValues.compatible_identity, t);
     }
     return null;
   })();

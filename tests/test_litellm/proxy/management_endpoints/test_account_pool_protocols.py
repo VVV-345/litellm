@@ -495,8 +495,8 @@ def test_compatible_ws_identity_only_affects_client_requests(monkeypatch, path, 
         TransportPolicy,
     )
     from tests.test_litellm.proxy.management_endpoints.test_account_pool_gateway import (
-        FakeWebSocketDialer,
         _KEY,
+        FakeWebSocketDialer,
         setup_gateway,
     )
 
@@ -616,3 +616,105 @@ def test_compatible_ws_identity_only_affects_client_requests(monkeypatch, path, 
     assert [v for k, v in dialer.requests[0].headers if k.lower() == "user-agent"] == [
         "LiteLLM-Account-Pool" if enabled else "private-client"
     ]
+
+
+@pytest.mark.asyncio
+async def test_default_ws_dialer_handshake_emits_single_user_agent():
+    import asyncio
+    from uuid import uuid4
+
+    from starlette.datastructures import Headers as StarletteHeaders
+    from websockets.asyncio.server import serve
+
+    from litellm.proxy.management_endpoints.account_pool_management_models import AccountPolicy
+    from litellm.proxy.management_endpoints.account_pool_routing import Route
+    from litellm.proxy.management_endpoints.account_pool_websocket import (
+        DefaultWebSocketDialer,
+        WebSocketDialRequest,
+        _websocket_request_headers,
+    )
+    from tests.test_litellm.proxy.management_endpoints.test_account_pool_gateway import candidate
+
+    seen_headers: list[tuple[str, str]] = []
+
+    async def handle(ws):
+        seen_headers.extend(ws.request.headers.raw_items())
+        await ws.close(1000)
+
+    account = candidate(uuid4()).model_copy(
+        update={
+            "supplier": "openai_compatible",
+            "channel": "openai_compatible",
+            "headers": (("User-Agent", "private-client"),),
+            "policy": AccountPolicy.model_validate({"compatible_identity": {"stable_client_identity": True}}),
+        }
+    )
+
+    class FakeWS:
+        headers = StarletteHeaders({"user-agent": "inbound-client"})
+
+    wire_headers = _websocket_request_headers(FakeWS(), Route(account, "model-a", "single_account"), "secret")
+    async with serve(handle, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with DefaultWebSocketDialer().connect(
+            WebSocketDialRequest(
+                url=f"ws://127.0.0.1:{port}/v1/responses",
+                headers=wire_headers,
+                subprotocols=(),
+                timeout_seconds=5,
+                proxy_url=None,
+            )
+        ) as upstream:
+            try:
+                await asyncio.wait_for(upstream.recv(), 2)
+            except Exception:
+                pass
+    assert [v for k, v in seen_headers if k.lower() == "user-agent"] == ["LiteLLM-Account-Pool"]
+
+
+def test_compatible_ws_identity_closes_with_1013_when_signing_key_unconfigured(monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+
+    from litellm.proxy.management_endpoints.account_pool_management_models import (
+        CompatibleIdentityPolicy,
+        TransportPolicy,
+    )
+    from tests.test_litellm.proxy.management_endpoints.test_account_pool_gateway import (
+        _KEY,
+        FakeWebSocketDialer,
+        setup_gateway,
+    )
+
+    dialer = FakeWebSocketDialer()
+    monkeypatch.delenv("ACCOUNT_POOL_MANAGER_TOKEN", raising=False)
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_websocket.validate_url", lambda url: (url, None)
+    )
+    client, control = setup_gateway(lambda _: None, websocket_dialer=dialer)
+    policy = control.resolution.policy.model_copy(
+        update={
+            "transport": TransportPolicy(websocket="enabled"),
+            "compatible_identity": CompatibleIdentityPolicy(
+                protect_user_identifiers=True, custom_metadata_verified=True
+            ),
+        }
+    )
+    card = control.resolution.candidates[0].model_copy(
+        update={
+            "supplier": "openai_compatible",
+            "channel": "openai_compatible",
+            "api_base": "https://fixture.invalid/v1",
+            "policy": policy,
+            "websocket_enabled": True,
+        }
+    )
+    control.resolution = control.resolution.model_copy(
+        update={"policy": policy, "candidates": (card,), "websocket_enabled": True}
+    )
+    with client.websocket_connect("/v1/responses?model=model-a", headers={"Authorization": f"Bearer {_KEY}"}) as ws:
+        ws.send_json({"type": "response.create", "metadata": {"account_pool_card_id": "private-id"}, "input": "hi"})
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_text()
+    assert exc.value.code == 1013
+    assert dialer.upstream.sent == []
+    assert len(control.acquisitions) == len(control.finished) == 1

@@ -449,15 +449,39 @@ def test_compatible_identity_is_opt_in_persisted_and_scoped_to_compatible_cards(
                 "stable_client_identity": version == 0, "protect_user_identifiers": version == 1,
                 "custom_metadata_verified": version == 1,
             }
-        cleared: Final = client.put(path, json={"version": 2, "policy": {
+        stale_verified: Final = client.put(path, json={"version": 2, "policy": {
+            "compatible_identity": {
+                "stable_client_identity": True,
+                "protect_user_identifiers": False,
+                "custom_metadata_verified": True,
+            },
+        }})
+        assert stale_verified.status_code == 200
+        assert stale_verified.json()["policy"]["compatible_identity"] == {
+            "stable_client_identity": True,
+            "protect_user_identifiers": False,
+            "custom_metadata_verified": False,
+        }
+        assert client.get(path).json()["policy"]["compatible_identity"] == {
+            "stable_client_identity": True,
+            "protect_user_identifiers": False,
+            "custom_metadata_verified": False,
+        }
+        cleared: Final = client.put(path, json={"version": 3, "policy": {
             "compatible_identity": {"custom_metadata_verified": True},
         }})
         assert cleared.status_code == 200 and "compatible_identity" not in cleared.json()["policy"]
         assert "compatible_identity" not in client.get(path).json()["policy"]
-        rejected: Final = client.put(f"/api/environments/{codex.id}/policy", json={
-            "version": 0, "policy": {"compatible_identity": {"stable_client_identity": True}},
+        assert AccountPolicy.model_validate({"compatible_identity": {"custom_metadata_verified": True}}) == AccountPolicy()
+        inactive_on_codex: Final = client.put(f"/api/environments/{codex.id}/policy", json={
+            "version": 0, "policy": {"compatible_identity": {"custom_metadata_verified": True}},
         })
-        assert rejected.status_code == 422 and codex.id not in policies.records
+        assert inactive_on_codex.status_code == 200
+        assert "compatible_identity" not in inactive_on_codex.json()["policy"]
+        rejected: Final = client.put(f"/api/environments/{codex.id}/policy", json={
+            "version": 1, "policy": {"compatible_identity": {"stable_client_identity": True}},
+        })
+        assert rejected.status_code == 422
 
 
 def test_policy_versions_and_supplier_scope(management) -> None:
