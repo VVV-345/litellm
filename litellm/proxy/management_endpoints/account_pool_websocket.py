@@ -22,6 +22,7 @@ from websockets.typing import Subprotocol
 from litellm._logging import verbose_proxy_logger
 from litellm.litellm_core_utils.signature_recovery import merge_visible_history, recover_signature_history
 from litellm.litellm_core_utils.url_utils import validate_url
+from litellm.proxy.management_endpoints.account_pool_compatible_identity import identity_body, identity_headers
 from litellm.proxy.management_endpoints.account_pool_failover import (
     ACCOUNT_POOL_QUOTA_CODES,
     QUOTA_CODES,
@@ -32,6 +33,7 @@ from litellm.proxy.management_endpoints.account_pool_gateway_contracts import (
     AcquireRejected,
     AcquireRejectionReason,
     AcquireRequest,
+    Candidate,
     FinishRequest,
     Resolution,
 )
@@ -436,7 +438,7 @@ async def _connect_and_relay(
                     on_turn_started=on_turn_started,
                 ).run()
                 if websocket.url.path.rstrip("/").endswith("/responses")
-                else await _relay(websocket, upstream, public_model, upstream_model, log)
+                else await _relay(websocket, upstream, public_model, upstream_model, route.account, log)
             )
             attempt.outcome(outcome.http_status, outcome.message, stage="response")
             return True
@@ -553,7 +555,9 @@ class _ResponsesRelay:
                     return data
 
     async def _forward_cancel(self, data: str | bytes) -> None:
-        rewritten: Final = _rewrite_model(data, self.public_model, self.upstream_model, strict=True)
+        rewritten: Final = _rewrite_model(
+            data, self.public_model, self.upstream_model, strict=True, outbound_account=self.selected[self.route_index].account
+        )
         self.cancelled = True
         self.log.observe_websocket(rewritten, incoming=True)
         await self.upstream.send(rewritten)
@@ -627,7 +631,9 @@ class _ResponsesRelay:
             self.attempt.outcome(413, "WebSocket message exceeds 16 MiB", stage="response")
             return _RelayResult(413, "WebSocket message exceeds 16 MiB")
         try:
-            rewritten: Final = _rewrite_model(data, self.public_model, self.upstream_model, strict=True)
+            rewritten: Final = _rewrite_model(
+                data, self.public_model, self.upstream_model, strict=True, outbound_account=self.selected[self.route_index].account
+            )
             payload: Final = _FRAME.validate_json(rewritten)
         except ValueError:
             await self.websocket.close(code=1008, reason="Invalid response frame or routed model")
@@ -815,11 +821,13 @@ class _ResponsesRelay:
             else (nested if isinstance(nested, dict) else original)
         )
         def frame(params: dict[str, JsonValue]) -> str | bytes:
+            account: Final = self.selected[index].account
             outgoing: Final = (
-                {**original, "response": params} if isinstance(nested, dict)
+                {**original, "response": identity_body(account, "/v1/responses", params)} if isinstance(nested, dict)
                 else {**params, "type": "response.create"}
             )
-            return _rewrite_model(json.dumps(outgoing), self.public_model, self.upstream_model, strict=True)
+            protected: Final = identity_body(account, "/v1/responses", outgoing)
+            return _rewrite_model(json.dumps(protected), self.public_model, self.upstream_model, strict=True)
 
         wire: Final = frame(source)
         retry_wire: Final = (
@@ -996,10 +1004,11 @@ async def _relay(
     upstream: UpstreamWebSocket,
     public_model: str,
     upstream_model: str,
+    account: Candidate,
     log: RequestLog | None = None,
 ) -> _RelayResult:
     downstream_task: Final = asyncio.create_task(
-        _downstream_to_upstream(websocket, upstream, public_model, upstream_model, log)
+        _downstream_to_upstream(websocket, upstream, public_model, upstream_model, account, log)
     )
     upstream_task: Final = asyncio.create_task(
         _upstream_to_downstream(websocket, upstream, public_model, upstream_model, log)
@@ -1024,6 +1033,7 @@ async def _downstream_to_upstream(
     upstream: UpstreamWebSocket,
     public_model: str,
     upstream_model: str,
+    account: Candidate,
     log: RequestLog | None = None,
 ) -> _RelayResult:
     try:
@@ -1048,7 +1058,7 @@ async def _downstream_to_upstream(
                 return _RelayResult(413, "WebSocket message exceeds 16 MiB")
             try:
                 rewritten: Final = _rewrite_model(  # pyright: ignore[reportGeneralTypeIssues]  # loop-local frame
-                    data, public_model, upstream_model, strict=True
+                    data, public_model, upstream_model, strict=True, outbound_account=account, realtime=True
                 )
             except ValueError:
                 await upstream.close(code=1008, reason="Routed model cannot be changed")
@@ -1092,15 +1102,41 @@ async def _upstream_to_downstream(
         return _RelayResult(200 if code in (1000, 1001) else 502, "WebSocket upstream disconnected")
 
 
-def _rewrite_model(message: str | bytes, expected: str, replacement: str, *, strict: bool) -> str | bytes:
+def _realtime_identity(account: Candidate, payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    response: Final = payload.get("response")
+    if payload.get("type") == "response.create" and isinstance(response, dict):
+        outgoing: Final = identity_body(account, "/v1/realtime", response)
+        return payload if outgoing is response else {**payload, "response": outgoing}
+    session: Final = payload.get("session")
+    if payload.get("type") == "session.update" and isinstance(session, dict):
+        tracing: Final = session.get("tracing")
+        if isinstance(tracing, dict):
+            trace: Final = identity_body(account, "/v1/realtime", tracing)
+            return payload if trace is tracing else {**payload, "session": {**session, "tracing": trace}}
+    return payload
+
+
+def _rewrite_model(
+    message: str | bytes, expected: str, replacement: str, *, strict: bool,
+    outbound_account: Candidate | None = None, realtime: bool = False,
+) -> str | bytes:
     raw: Final = message.encode() if isinstance(message, str) else message
     try:
         payload: Final = _FRAME.validate_json(raw)
     except ValueError:
         return message
-    direct_model: Final = payload.get("model")
-    response: Final = payload.get("response")
-    session: Final = payload.get("session")
+    policy: Final = outbound_account.policy.compatible_identity if outbound_account else None
+    envelope: Final = (
+        {k: v for k, v in payload.items() if k != "litellm_metadata"}
+        if "litellm_metadata" in payload and (realtime or payload.get("type") != "response.create")
+        and outbound_account is not None and outbound_account.supplier == "openai_compatible"
+        and policy is not None and policy.protect_user_identifiers
+        else payload
+    )
+    outbound: Final = _realtime_identity(outbound_account, envelope) if realtime and outbound_account else envelope
+    direct_model: Final = outbound.get("model")
+    response: Final = outbound.get("response")
+    session: Final = outbound.get("session")
     nested_model: Final = response.get("model") if isinstance(response, dict) else None
     session_model: Final = session.get("model") if isinstance(session, dict) else None
     if strict and any(
@@ -1120,7 +1156,7 @@ def _rewrite_model(message: str | bytes, expected: str, replacement: str, *, str
         replacement_session_update if rewritten_session is not session else _EMPTY_SESSION_UPDATE
     )
     rewritten: Final = {  # mutable-ok: protocol frames must preserve arbitrary provider-defined JSON fields
-        **payload,
+        **outbound,
         **model_update,
         **response_update,
         **session_update,
@@ -1175,7 +1211,7 @@ def _websocket_request_headers(websocket: WebSocket, route: Route, api_key: str)
     provider_headers: Final = tuple(
         (name, value) for name, value in route.account.headers if name.lower() != "authorization"
     )
-    return (*client_headers, *provider_headers, ("authorization", f"Bearer {api_key}"))
+    return identity_headers(route.account, (*client_headers, *provider_headers, ("authorization", f"Bearer {api_key}")))
 
 
 def _safe_close_code(code: int) -> int:

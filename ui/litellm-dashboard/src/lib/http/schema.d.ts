@@ -25106,6 +25106,7 @@ export interface components {
             antigravity?: components["schemas"]["AntigravityPolicy"] | null;
             claude?: components["schemas"]["ClaudePolicy"] | null;
             codex?: components["schemas"]["CodexPolicy"] | null;
+            compatible_identity?: components["schemas"]["CompatibleIdentityPolicy"] | null;
             /**
              * Excluded Models
              * @default []
@@ -29957,6 +29958,24 @@ export interface components {
              * @enum {string}
              */
             default_route: "auto" | "priority" | "random" | "quota";
+        };
+        /** CompatibleIdentityPolicy */
+        CompatibleIdentityPolicy: {
+            /**
+             * Custom Metadata Verified
+             * @default false
+             */
+            custom_metadata_verified: boolean;
+            /**
+             * Protect User Identifiers
+             * @default false
+             */
+            protect_user_identifiers: boolean;
+            /**
+             * Stable Client Identity
+             * @default false
+             */
+            stable_client_identity: boolean;
         };
         /**
          * ComplexityRouterConfigValidationRequest

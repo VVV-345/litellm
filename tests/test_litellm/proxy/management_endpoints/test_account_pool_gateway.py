@@ -49,6 +49,133 @@ from litellm.proxy.management_endpoints.account_pool_websocket import (
 _KEY: Final = "cpk_" + "test-only-" * 5
 
 
+@pytest.fixture
+def compatible_identity_http(monkeypatch):
+    from litellm.proxy.management_endpoints.account_pool_integration import INTERNAL_PREFIX, PoolIdentity, create_ticket
+
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "only-for-tests-" * 4)
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.validate_url", lambda url: (url, None)
+    )
+
+    def forward(base, endpoint, body, stable, protect, card_id, internal=False, verified=False):
+        seen = []
+
+        def upstream(request):
+            seen.append(request)
+            return httpx.Response(200, json={"id": "fixture", "model": "model-a"})
+
+        client, control = setup_gateway(upstream)
+        policy = AccountPolicy.model_validate({"compatible_identity": {
+            "stable_client_identity": stable, "protect_user_identifiers": protect,
+            **({"custom_metadata_verified": True} if verified else {}),
+        }})
+        account = candidate(card_id).model_copy(update={
+            "channel": "openai_compatible", "supplier": "openai_compatible", "api_base": base,
+            "headers": (("User-Agent", "card-specific-client"),), "policy": policy,
+        })
+        control.resolution = control.resolution.model_copy(update={"card_id": card_id, "candidates": (account,)})
+        key = _KEY
+        if internal:
+            class TrustedTestControl(Control):
+                async def resolve(self, request):
+                    assert request.trusted_card_id == card_id
+                    return self.resolution
+
+            trusted = TrustedTestControl(control.resolution)
+            app = FastAPI()
+            app.add_middleware(
+                AccountPoolGatewayMiddleware, control_factory=lambda _: trusted,
+                client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+            )
+            client = TestClient(app)
+            endpoint = INTERNAL_PREFIX + str(card_id) + endpoint
+            key = create_ticket(PoolIdentity(key_hash="fixture-caller", request_id=uuid4()), card_id)
+        with client:
+            response = client.post(endpoint, json=body, headers={"Authorization": f"Bearer {key}", "User-Agent": "inbound"})
+        assert response.status_code == 200 and len(seen) == 1, response.text
+        assert seen[0].headers["authorization"] == "Bearer internal-secret"
+        return seen[0].headers.get_list("user-agent"), json.loads(seen[0].content)
+
+    return forward
+
+
+@pytest.mark.parametrize("internal", [False, True])
+@pytest.mark.parametrize("stable,protect", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("base,path,verified,pseudonyms", [
+    ("https://open.bigmodel.cn/api/paas/v4", "/v1/chat/completions", True, False),
+    ("https://api.z.ai/api/coding/paas/v4", "/v1/chat/completions", True, False),
+    ("https://opencode.ai/zen/v1", "/v1/chat/completions", False, False),
+    ("https://opencode.ai/zen/v1", "/v1/chat/completions", True, True),
+    ("https://compatible.test/v1", "/v1/responses", False, False),
+    ("https://compatible.test/v1", "/v1/responses", True, True),
+    ("https://compatible.test/v1", "/v1/messages", True, False),
+])
+def test_compatible_identity_http_wire(compatible_identity_http, base, path, verified, pseudonyms, stable, protect, internal):
+    private = {name: "private-" + name for name in (
+        "user_api_key_user_id", "account_pool_card_id", "account_pool_environment_id", "litellm_device_id", "litellm_user_id",
+    )}
+    public = {"user_id": "provider-session", "device_id": "vendor", "card_id": "business", "custom": "keep"}
+    schema = {"type": "object", "properties": {"litellm_device_id": {"type": "string"}}}
+    if path.endswith("messages"):
+        request_fields = {
+            "messages": [{"role": "assistant", "content": [{"type": "thinking", "thinking": "prior", "signature": "signed"}]},
+                         {"role": "user", "content": "keep"}], "max_tokens": 64,
+            "tools": [{"name": "read", "input_schema": schema}],
+        }
+    elif path.endswith("responses"):
+        request_fields = {
+            "previous_response_id": "resp_previous", "input": [{"type": "reasoning", "encrypted_content": "signed"}],
+            "user": "end-user", "safety_identifier": "stable-safety", "prompt_cache_key": "same-cache",
+            "tools": [{"type": "function", "name": "read", "parameters": schema}],
+        }
+    else:
+        request_fields = {
+            "messages": [{"role": "user", "content": "keep"}],
+            "tools": [{"type": "function", "function": {"name": "read", "parameters": schema}}],
+            **({"user": "end-user", "safety_identifier": "stable-safety"} if "opencode" in base else {"user_id": "provider-user"}),
+        }
+    body = {
+        "model": "model-a", "metadata": {**public, **private}, "litellm_metadata": {"trace": "internal"},
+        **request_fields,
+    }
+    agents, sent = compatible_identity_http(base, path, body, stable, protect, uuid4(), internal, verified)
+    assert agents == ["LiteLLM-Account-Pool" if stable else "card-specific-client"]
+    if not protect:
+        assert sent == body
+        return
+    assert "litellm_metadata" not in sent
+    assert {k: v for k, v in sent.items() if k != "metadata"} == {
+        k: v for k, v in body.items() if k not in ("metadata", "litellm_metadata")
+    }
+    metadata = sent["metadata"]
+    assert {k: metadata[k] for k in public} == public
+    assert set(metadata) == (set(public) | set(private) if pseudonyms else set(public))
+    if pseudonyms:
+        assert all(isinstance(metadata[k], str) and metadata[k] and v not in metadata[k] for k, v in private.items())
+
+
+def test_compatible_identity_http_restarts_and_disabled_policy(compatible_identity_http):
+    base, path, card = "https://compatible.test/v1", "/v1/chat/completions", uuid4()
+    body = {"model": "model-a", "metadata": {"litellm_user_id": "alpha"}, "messages": []}
+
+    def send(identifier, payload, protect=True):
+        return compatible_identity_http(base, path, payload, False, protect, identifier, verified=True)[1]
+
+    alias = send(card, body)["metadata"]["litellm_user_id"]
+    assert alias != "alpha" and send(card, body)["metadata"]["litellm_user_id"] == alias
+    assert send(uuid4(), body)["metadata"]["litellm_user_id"] != alias
+    assert send(card, {**body, "metadata": {"litellm_user_id": "beta"}})["metadata"]["litellm_user_id"] != alias
+    assert send(card, body, False) == body
+    bare = {"model": "model-a", "messages": []}
+    assert send(card, bare) == bare
+    for restricted_base, restricted_path in (
+        ("https://api.z.ai/api/coding/paas/v4", path), (base, "/v1/messages"),
+    ):
+        sent = compatible_identity_http(restricted_base, restricted_path, body, False, True, card)[1]
+        assert "metadata" not in sent
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("internal", [False, True])
 def test_rejected_reasoning_lineage_skips_only_known_ciphertext_on_later_turns(stream, internal, monkeypatch):

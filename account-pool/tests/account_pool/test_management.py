@@ -14,7 +14,7 @@ import httpx
 import pytest
 from account_pool.api import _validate_upload_filename, create_router
 from account_pool.card_keys import CardKeyRecord, CardKeyService, matches_card_key
-from account_pool.domain import EnvironmentRecord, EnvironmentStatus, utc_now
+from account_pool.domain import ChannelKind, EnvironmentRecord, EnvironmentStatus, SupplierKind, utc_now
 from account_pool.error_logs import (
     MODEL_REQUEST_OPERATION,
     ErrorLogDetail,
@@ -423,6 +423,41 @@ def test_managed_policy_requires_bound_credential_before_saving_or_syncing() -> 
         )
         assert client.put(path, json=request).status_code == 200
         assert policies.records[card.id].runtime_status == "synced" and synced == [card.id]
+
+
+def test_compatible_identity_is_opt_in_persisted_and_scoped_to_compatible_cards() -> None:
+    codex: Final = _record(status=EnvironmentStatus.READY)
+    compatible: Final = codex.model_copy(update={
+        "id": uuid4(), "supplier": SupplierKind.OPENAI_COMPATIBLE, "channel": ChannelKind.OPENAI_COMPATIBLE,
+    })
+    environments: Final = MemoryRepository(codex)
+    environments.records[compatible.id] = compatible
+    policies: Final = MemoryPolicies()
+    app: Final = FastAPI()
+    app.include_router(create_management_router(object(), object(), environments, lambda: None, policies))
+    path: Final = f"/api/environments/{compatible.id}/policy"
+    with TestClient(app) as client:
+        old: Final = client.get(path).json()
+        assert "compatible_identity" not in old["policy"] and "codex" in old["policy"]
+        assert {"name": "identity", "status": "gateway"} in old["capabilities"]
+        for version, field in enumerate(("stable_client_identity", "protect_user_identifiers")):
+            request: Final = {"version": version, "policy": {"compatible_identity": {
+                field: True, "custom_metadata_verified": version == 1,
+            }}}
+            assert client.put(path, json=request).status_code == 200
+            assert client.get(path).json()["policy"]["compatible_identity"] == {
+                "stable_client_identity": version == 0, "protect_user_identifiers": version == 1,
+                "custom_metadata_verified": version == 1,
+            }
+        cleared: Final = client.put(path, json={"version": 2, "policy": {
+            "compatible_identity": {"custom_metadata_verified": True},
+        }})
+        assert cleared.status_code == 200 and "compatible_identity" not in cleared.json()["policy"]
+        assert "compatible_identity" not in client.get(path).json()["policy"]
+        rejected: Final = client.put(f"/api/environments/{codex.id}/policy", json={
+            "version": 0, "policy": {"compatible_identity": {"stable_client_identity": True}},
+        })
+        assert rejected.status_code == 422 and codex.id not in policies.records
 
 
 def test_policy_versions_and_supplier_scope(management) -> None:

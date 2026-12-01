@@ -484,3 +484,135 @@ def test_realtime_url_and_internal_messages_auth_and_session_headers():
     )
     assert headers["authorization"] == "Bearer internal-ticket-token"
     assert "x-api-key" not in {k.lower() for k in headers}
+
+@pytest.mark.parametrize("path", ["/v1/responses", "/v1/realtime"])
+@pytest.mark.parametrize("enabled,verified", [(False, False), (True, False), (True, True)])
+def test_compatible_ws_identity_only_affects_client_requests(monkeypatch, path, enabled, verified):
+    import json
+
+    from litellm.proxy.management_endpoints.account_pool_management_models import (
+        CompatibleIdentityPolicy,
+        TransportPolicy,
+    )
+    from tests.test_litellm.proxy.management_endpoints.test_account_pool_gateway import (
+        FakeWebSocketDialer,
+        _KEY,
+        setup_gateway,
+    )
+
+    dialer = FakeWebSocketDialer()
+    reply = '{"type": "response.completed", "response": {"id": "server-issued", "metadata":{"user_id":"provider"}}}'
+
+    async def acknowledge(message):
+        dialer.upstream.sent.append(message)
+        await dialer.upstream.responses.put(
+            '{"type":"response.output_text.delta","delta":"active"}' if '"hold-cancel"' in str(message) else reply
+        )
+
+    monkeypatch.setattr(dialer.upstream, "send", acknowledge)
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_websocket.validate_url", lambda url: (url, None)
+    )
+    client, control = setup_gateway(lambda _: None, websocket_dialer=dialer)
+    policy = control.resolution.policy.model_copy(
+        update={
+            "transport": TransportPolicy(websocket="enabled"),
+            "compatible_identity": CompatibleIdentityPolicy(
+                stable_client_identity=enabled, protect_user_identifiers=enabled, custom_metadata_verified=verified
+            ),
+        }
+    )
+    card = control.resolution.candidates[0].model_copy(
+        update={
+            "supplier": "openai_compatible",
+            "channel": "openai_compatible",
+            "api_base": "https://fixture.invalid/v1",
+            "policy": policy,
+            "websocket_enabled": True,
+            "headers": (("User-Agent", "private-client"),),
+        }
+    )
+    control.resolution = control.resolution.model_copy(
+        update={"policy": policy, "candidates": (card,), "websocket_enabled": True}
+    )
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "local-identity-test-key-" * 3)
+    metadata = {"account_pool_card_id": "private-id", "user_id": "vendor-id", "opaque": "preserved"}
+    params = {
+        "user": "private-user",
+        "metadata": metadata,
+        "previous_response_id": "server-issued",
+        "safety_identifier": "retain-safety",
+        "input": "hi",
+    }
+
+    def assert_metadata(sent):
+        assert sent["opaque"] == "preserved" and sent["user_id"] == "vendor-id"
+        if enabled and not verified:
+            assert sent == {"opaque": "preserved", "user_id": "vendor-id"}
+            return
+        assert set(sent) == set(metadata)
+        assert isinstance(sent["account_pool_card_id"], str) and sent["account_pool_card_id"]
+        assert (sent["account_pool_card_id"] != "private-id") == enabled
+
+    with client.websocket_connect(path + "?model=model-a", headers={"Authorization": f"Bearer {_KEY}"}) as ws:
+        control_frame = {"type": "response.cancel", "response_id": "supplier-response", "metadata": metadata,
+                         "litellm_metadata": {"account_pool_card_id": "internal"}}
+
+        def send_control():
+            raw = json.dumps(control_frame, indent=2).encode()
+            ws.send_bytes(raw)
+            assert ws.receive_text() == reply
+            sent = dialer.upstream.sent[-1]
+            assert isinstance(sent, bytes)
+            if enabled:
+                assert json.loads(sent) == {k: v for k, v in control_frame.items() if k != "litellm_metadata"}
+            else:
+                assert sent == raw
+
+        send_control()
+        if path == "/v1/responses":
+            ws.send_json({"type": "response.create", "input": "hold-cancel"})
+            assert ws.receive_json()["type"] == "response.output_text.delta"
+            send_control()
+            for nested in (False, True):
+                frame = {"type": "response.create", **({"response": params} if nested else params)}
+                ws.send_json(frame)
+                assert ws.receive_text() == reply
+                sent = json.loads(dialer.upstream.sent[-1])
+                body = sent["response"] if nested else sent
+                assert_metadata(body["metadata"])
+                assert body["previous_response_id"] == "server-issued" and body["safety_identifier"] == "retain-safety"
+                assert body["user"] == "private-user"
+        else:
+            for frame, locate in (
+                ({"type": "response.create", "response": {"metadata": metadata, "input": []}}, lambda f: f["response"]),
+                (
+                    {
+                        "type": "session.update",
+                        "session": {"tracing": {"group_id": "keep-group", "metadata": metadata}},
+                    },
+                    lambda f: f["session"]["tracing"],
+                ),
+            ):
+                raw = json.dumps(frame, indent=2).encode()
+                ws.send_bytes(raw)
+                assert ws.receive_text() == reply
+                sent = dialer.upstream.sent[-1]
+                assert isinstance(sent, bytes)
+                fields = locate(json.loads(sent))
+                assert_metadata(fields["metadata"])
+                assert fields == {**locate(frame), "metadata": fields["metadata"]}
+                if not enabled:
+                    assert sent == raw
+            for raw in (
+                b'{ "type":"response.cancel", "response_id":"provider" }',
+                b'{ "type":"input_audio_buffer.append", "audio":"opaque" }',
+                b'{ "type":"session.update", "session":{"tracing":"auto"} }',
+                b"\x00\xfeopaque",
+            ):
+                ws.send_bytes(raw)
+                assert ws.receive_text() == reply
+                assert dialer.upstream.sent[-1] == raw
+    assert [v for k, v in dialer.requests[0].headers if k.lower() == "user-agent"] == [
+        "LiteLLM-Account-Pool" if enabled else "private-client"
+    ]

@@ -213,6 +213,48 @@ def test_legacy_desktop_policy_fields_are_ignored_at_the_proxy_boundary() -> Non
     }
 
 
+def test_compatible_identity_reaches_gateway_candidate_without_enabling_legacy_cards() -> None:
+    from account_pool.policies import AccountPolicy as ManagerPolicy
+    from account_pool.policies import persisted_policy_payload
+
+    from litellm.proxy.management_endpoints.account_pool_gateway_contracts import Candidate
+
+    old: Final = ManagerPolicy.model_validate({"openai_compatible": {"fingerprint_profile": "ignored"}})
+    assert "compatible_identity" not in persisted_policy_payload(old)
+    manager: Final = ManagerPolicy.model_validate({"compatible_identity": {"protect_user_identifiers": True}})
+    candidate: Final = Candidate.model_validate({
+        "id": _ENVIRONMENT_ID, "channel": "openai_compatible", "supplier": "openai_compatible",
+        "environment_version": 1, "policy_version": 1, "enabled_models": ["example"], "api_base": "https://example.test",
+        "api_key": "fixture", "concurrency_limit": 1, "policy": persisted_policy_payload(manager),
+    })
+    identity: Final = candidate.policy.compatible_identity
+    assert identity is not None and identity.protect_user_identifiers and not identity.stable_client_identity
+    assert ManagerPolicy.model_validate_json(candidate.policy.model_dump_json()) == manager
+    assert AccountPolicy.model_validate_json(old.model_dump_json()).compatible_identity is None
+
+
+@pytest.mark.parametrize("config", [{}, {"compatible_identity": {}}, {"compatible_identity": {"custom_metadata_verified": True}}])
+def test_inactive_compatible_identity_uses_legacy_wire_shape(config) -> None:
+    from account_pool.gateway_contracts import Candidate as ManagerCandidate
+    from account_pool.policies import AccountPolicy as ManagerPolicy
+    from account_pool.policies import persisted_policy_payload
+
+    from litellm.proxy.management_endpoints.account_pool_management_models import PolicyUpdate
+
+    write: Final = PolicyUpdate.model_validate({"version": 0, "policy": config})
+    read: Final = ManagerCandidate.model_validate({
+        "id": _ENVIRONMENT_ID, "channel": "openai_compatible", "supplier": "openai_compatible",
+        "environment_version": 1, "policy_version": 1, "enabled_models": [], "api_base": "https://example.test",
+        "api_key": "fixture", "concurrency_limit": 1, "policy": config,
+    })
+    for policy in (json.loads(write.model_dump_json())["policy"], json.loads(read.model_dump_json())["policy"]):
+        assert "compatible_identity" not in policy
+        assert policy["codex"] is None and policy["transport"]["read_timeout_seconds"] is None
+    assert "compatible_identity" not in persisted_policy_payload(read.policy)
+    for policy_type in (ManagerPolicy, AccountPolicy):
+        assert "compatible_identity" in policy_type.model_json_schema(mode="serialization")["properties"]
+
+
 def test_proxy_policy_normalizes_app_server_originators() -> None:
     policy: Final = AccountPolicy.model_validate({"codex": {"allow_app_server_clients": [" Codex_App ", "codex_app"]}})
 

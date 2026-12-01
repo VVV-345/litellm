@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import i18n from "@/i18n";
+import { apiClient } from "@/components/networking";
 import { RuntimePolicyDialog } from "./RuntimePolicyDialog";
 import type { AccountPolicy, PolicyView } from "@/features/account-pool/api/AccountPoolManagementApi";
 import type { AccountPoolEnvironment } from "@/features/account-pool/utils/AccountPoolTypes";
@@ -115,6 +116,7 @@ describe("RuntimePolicyDialog", () => {
       policy: {
         ...policyView.policy,
         codex,
+        compatible_identity: { stable_client_identity: true, protect_user_identifiers: true },
         xai: { inject_x_search: true },
         claude: { fingerprint_profile: "claude-code-cli" },
       },
@@ -125,9 +127,122 @@ describe("RuntimePolicyDialog", () => {
     await waitFor(() => expect(savePolicy).toHaveBeenCalledOnce());
     const saved = savePolicy.mock.calls[0][3] as AccountPolicy;
     expect(saved.codex).toEqual(codex);
+    expect(saved).not.toHaveProperty("compatible_identity");
+    expect(screen.queryByRole("switch", { name: "使用网关应用标识" })).not.toBeInTheDocument();
     expect(saved).not.toHaveProperty("claude");
     expect(saved).not.toHaveProperty("xai");
     expect(saved.routing?.strategy).toBe("plan");
+  });
+
+  it("isolates compatible-card identity drafts and sends independent switches to the selected card", async () => {
+    const cards = ["glm", "opencode", "openai_compatible"].map((family, index) => ({
+      ...environment,
+      id: `00000000-0000-4000-8000-00000000000${index + 1}`,
+      channel: "openai_compatible" as const,
+      supplier: "openai_compatible" as const,
+      provider_family: family,
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const views = cards.map((card, index) => ({
+      ...policyView,
+      card_id: card.id,
+      capabilities: [{ name: "identity", status: "gateway" }] satisfies PolicyView["capabilities"],
+      policy:
+        index === 2 && policyView.policy
+          ? {
+              ...policyView.policy,
+              compatible_identity: {
+                stable_client_identity: true,
+                protect_user_identifiers: true,
+                custom_metadata_verified: true,
+              },
+            }
+          : policyView.policy,
+    }));
+    getPolicy.mockImplementation((_token, id) => Promise.resolve(views.find((view) => view.card_id === id)));
+    const api = await vi.importActual<typeof import("@/features/account-pool/api/AccountPoolManagementApi")>(
+      "@/features/account-pool/api/AccountPoolManagementApi",
+    );
+    savePolicy.mockImplementation(api.saveAccountPolicy);
+    const put = vi.spyOn(apiClient, "put").mockResolvedValue(views[2]);
+    const dialog = (index: number) => (
+      <QueryClientProvider client={client}>
+        <RuntimePolicyDialog
+          accessToken="token"
+          environment={cards[index]}
+          environments={cards}
+          policies={views}
+          onOpenRuntimeConfig={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </QueryClientProvider>
+    );
+    try {
+      const { rerender } = render(dialog(0));
+      const stable = () => screen.getByRole("switch", { name: "使用网关应用标识" });
+      const protect = () => screen.getByRole("switch", { name: "保护网关私有元数据" });
+      const verified = () => screen.getByRole("checkbox", { name: "已验证此卡支持自定义元数据，发送按卡化名" });
+      expect(stable()).not.toBeChecked();
+      expect(protect()).not.toBeChecked();
+      expect(screen.queryByRole("checkbox", { name: /发送按卡化名/ })).not.toBeInTheDocument();
+      fireEvent.click(stable());
+      expect(stable()).toBeChecked();
+      expect(protect()).not.toBeChecked();
+      rerender(dialog(1));
+      expect(stable()).not.toBeChecked();
+      fireEvent.click(protect());
+      expect(protect()).toBeChecked();
+      expect(verified()).not.toBeChecked();
+      rerender(dialog(2));
+      expect(stable()).toBeChecked();
+      expect(verified()).toBeChecked();
+      fireEvent.click(protect());
+      expect(screen.queryByRole("checkbox", { name: /发送按卡化名/ })).not.toBeInTheDocument();
+      fireEvent.click(stable());
+      fireEvent.click(protect());
+      expect(verified()).not.toBeChecked();
+      fireEvent.click(verified());
+      fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+      await waitFor(() =>
+        expect(put).toHaveBeenCalledWith(`/account_pool/environments/${cards[2].id}/policy`, {
+          accessToken: "token",
+          body: {
+            version: 3,
+            policy: expect.objectContaining({
+              compatible_identity: {
+                stable_client_identity: false,
+                protect_user_identifiers: true,
+                custom_metadata_verified: true,
+              },
+            }),
+          },
+        }),
+      );
+      expect(put).toHaveBeenCalledTimes(1);
+    } finally {
+      put.mockRestore();
+      client.clear();
+    }
+  });
+
+  it("does not expose or write identity settings without the Manager gateway capability", async () => {
+    getPolicy.mockResolvedValue({
+      ...policyView,
+      policy: {
+        ...policyView.policy,
+        compatible_identity: {
+          stable_client_identity: true,
+          protect_user_identifiers: true,
+          custom_metadata_verified: true,
+        },
+      },
+    });
+    renderDialog([{ ...environment, supplier: "openai_compatible", channel: "openai_compatible" }]);
+    const save = await screen.findByRole("button", { name: "保存配置" });
+    expect(screen.queryByRole("switch", { name: "保护网关私有元数据" })).not.toBeInTheDocument();
+    fireEvent.click(save);
+    await waitFor(() => expect(savePolicy).toHaveBeenCalledOnce());
+    expect(savePolicy.mock.calls[0][3]).not.toHaveProperty("compatible_identity");
   });
 
   it("jumps to policy sections, keeps drafts and validates the whole card before saving", async () => {

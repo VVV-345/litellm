@@ -31,6 +31,7 @@ from litellm.litellm_core_utils import token_counter as token_counter_module
 from litellm.litellm_core_utils.signature_recovery import signature_recovery_reason
 from litellm.litellm_core_utils.url_utils import validate_url
 from litellm.proxy.common_utils.sse_keepalive import wrap_passthrough_sse_bytes_with_keepalive_pings
+from litellm.proxy.management_endpoints.account_pool_compatible_identity import identity_body, identity_headers
 from litellm.proxy.management_endpoints.account_pool_failover import (
     RETRY_WINDOW_SECONDS,
     Failure,
@@ -911,8 +912,10 @@ async def execute(
                 "POST",
                 validated_destination,
                 params=tuple(request.query_params.multi_items()),
-                headers=headers,
-                content=json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode(),
+                headers=identity_headers(route.account, headers),
+                content=json.dumps(
+                    identity_body(route.account, request.url.path, body), separators=(",", ":"), ensure_ascii=False
+                ).encode(),
                 timeout=httpx.Timeout(seconds, read=read_seconds),
             )
             with attempt.timing.phase("upstream_headers"):

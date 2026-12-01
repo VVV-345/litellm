@@ -39,6 +39,7 @@ import {
 
 type Routing = NonNullable<AccountPolicy["routing"]>;
 type Transport = NonNullable<AccountPolicy["transport"]>;
+type CompatibleIdentity = NonNullable<AccountPolicy["compatible_identity"]>;
 type Codex = NonNullable<AccountPolicy["codex"]>;
 type Claude = NonNullable<AccountPolicy["claude"]>;
 type Kimi = NonNullable<AccountPolicy["kimi"]>;
@@ -65,8 +66,13 @@ type FormPolicy = Omit<AccountPolicy, "routing" | "transport" | "codex" | "claud
   antigravity: Antigravity | null;
 };
 
-const policyForSupplier = (policy: FormPolicy, supplier: AccountPoolEnvironment["supplier"]): AccountPolicy => {
+const policyForSupplier = (
+  policy: FormPolicy,
+  supplier: AccountPoolEnvironment["supplier"],
+  canEditCompatibleIdentity: boolean,
+): AccountPolicy => {
   const {
+    compatible_identity: compatibleIdentity,
     codex: parsedCodex,
     claude: parsedClaude,
     kimi: parsedKimi,
@@ -76,6 +82,7 @@ const policyForSupplier = (policy: FormPolicy, supplier: AccountPoolEnvironment[
   } = policy;
   return {
     ...rest,
+    ...(canEditCompatibleIdentity && compatibleIdentity ? { compatible_identity: compatibleIdentity } : {}),
     ...(supplier === "openai_codex" && parsedCodex ? { codex: parsedCodex } : {}),
     ...(supplier === "anthropic_claude" && parsedClaude ? { claude: parsedClaude } : {}),
     ...(supplier === "kimi" && parsedKimi ? { kimi: parsedKimi } : {}),
@@ -84,6 +91,11 @@ const policyForSupplier = (policy: FormPolicy, supplier: AccountPoolEnvironment[
   };
 };
 
+const compatibleIdentityDefaults: CompatibleIdentity = {
+  stable_client_identity: false,
+  protect_user_identifiers: false,
+  custom_metadata_verified: false,
+};
 const codexDefaults: Codex = {
   allow_valid_access_after_refresh_failure: false,
   identity_fingerprint_mode: "off",
@@ -262,6 +274,9 @@ function PolicyForm({
 }) {
   const { t } = useTranslation();
   const sectionId = useId();
+  const canEditCompatibleIdentity =
+    environment.supplier === "openai_compatible" &&
+    value.capabilities?.some(({ name, status }) => name === "identity" && status === "gateway") === true;
   const source = value.policy ?? defaults;
   const sourceRouting = { ...defaults.routing, ...source.routing };
   const initial: FormPolicy = {
@@ -311,6 +326,16 @@ function PolicyForm({
     setPolicy((current) => ({ ...current, transport: { ...current.transport, [field]: next } }));
   const updateCodex = <K extends keyof Codex>(field: K, next: Codex[K]) =>
     setPolicy((current) => ({ ...current, codex: { ...(current.codex ?? codexDefaults), [field]: next } }));
+  const updateCompatibleIdentity = (field: keyof CompatibleIdentity, next: boolean) =>
+    setPolicy((current) => ({
+      ...current,
+      compatible_identity: {
+        ...compatibleIdentityDefaults,
+        ...current.compatible_identity,
+        [field]: next,
+        ...(field === "protect_user_identifiers" ? { custom_metadata_verified: false } : {}),
+      },
+    }));
   const updateClaude = <K extends keyof Claude>(field: K, next: Claude[K]) =>
     setPolicy((current) => ({ ...current, claude: { ...(current.claude ?? claudeDefaults), [field]: next } }));
   const updateKimi = <K extends keyof Kimi>(field: K, next: Kimi[K]) =>
@@ -504,7 +529,10 @@ function PolicyForm({
     };
     setBusy(true);
     try {
-      const saved = await save(policyForSupplier(parsed, environment.supplier), base.version);
+      const saved = await save(
+        policyForSupplier(parsed, environment.supplier, canEditCompatibleIdentity),
+        base.version,
+      );
       setBaseline(policy);
       setAliases(initialAliases(policy));
       setBase({ ...saved });
@@ -733,6 +761,10 @@ function PolicyForm({
         </div>
         <div className="grid gap-3 lg:grid-cols-2">
           <AccountPoolProviderPolicyFields
+            compatibleIdentity={
+              canEditCompatibleIdentity ? policy.compatible_identity ?? compatibleIdentityDefaults : undefined
+            }
+            onCompatibleIdentityChange={updateCompatibleIdentity}
             environment={environment}
             busy={busy}
             codex={codex}

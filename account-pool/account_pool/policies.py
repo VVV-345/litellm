@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Final, Literal, Protocol
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, JsonValue, SerializerFunctionWrapHandler, TypeAdapter, field_validator,
+    model_serializer, model_validator,
+)
 
 from account_pool.domain import EnvironmentRecord, SupplierKind
 from account_pool.repository import database_connection
@@ -201,6 +205,14 @@ class AntigravityPolicy(BaseModel):
         return tuple(dict.fromkeys(value.strip() for value in values if value.strip()))
 
 
+class CompatibleIdentityPolicy(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    stable_client_identity: bool = False
+    protect_user_identifiers: bool = False
+    custom_metadata_verified: bool = False
+
+
 class AccountPolicy(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -216,6 +228,17 @@ class AccountPolicy(BaseModel):
     kimi: KimiPolicy | None = None
     xai: XaiPolicy | None = None
     antigravity: AntigravityPolicy | None = None
+    compatible_identity: CompatibleIdentityPolicy | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_inactive_identity(  # noqa: ANN202  # a return annotation replaces the policy's OpenAPI response schema
+        self, handler: SerializerFunctionWrapHandler
+    ):
+        fields: Final[Mapping[str, object]] = handler(self)
+        identity: Final = self.compatible_identity
+        if identity and (identity.stable_client_identity or identity.protect_user_identifiers):
+            return fields
+        return {key: value for key, value in fields.items() if key != "compatible_identity"}
 
     @model_validator(mode="before")
     @classmethod
@@ -282,7 +305,12 @@ def policy_capabilities(supplier: SupplierKind | None = None) -> tuple[PolicyCap
             for name in ("routing", "models", "quota", "retry", "timeout", "client", "responses_compact", "image")
         ),
         PolicyCapability(
-            name="identity", status="metadata" if supplier in _IDENTITY_SUPPLIERS else "unsupported"
+            name="identity",
+            status=(
+                "gateway" if supplier is SupplierKind.OPENAI_COMPATIBLE
+                else "metadata" if supplier in _IDENTITY_SUPPLIERS
+                else "unsupported"
+            ),
         ),
         PolicyCapability(name="plan_expiry", status="gateway"),
         PolicyCapability(name="websocket", status="gateway"),
@@ -342,6 +370,7 @@ async def policy_validation_error(
         (SupplierKind.KIMI, policy.kimi),
         (SupplierKind.XAI, policy.xai),
         (SupplierKind.GOOGLE_ANTIGRAVITY, policy.antigravity),
+        (SupplierKind.OPENAI_COMPATIBLE, policy.compatible_identity),
     )
     if any(value is not None and card.supplier is not supplier for supplier, value in provider_policies):
         return "Provider-specific settings must match the card supplier"

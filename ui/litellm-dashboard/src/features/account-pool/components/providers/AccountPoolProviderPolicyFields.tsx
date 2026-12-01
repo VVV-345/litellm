@@ -1,9 +1,10 @@
 /** 渲染认证摘要和供应商独有的单卡策略字段。 */
 
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { MultiSelect } from "@/components/shared/MultiSelect";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -18,6 +19,7 @@ type Claude = NonNullable<AccountPolicy["claude"]>;
 type Kimi = NonNullable<AccountPolicy["kimi"]>;
 type Xai = NonNullable<AccountPolicy["xai"]>;
 type Antigravity = NonNullable<AccountPolicy["antigravity"]>;
+type CompatibleIdentity = NonNullable<AccountPolicy["compatible_identity"]>;
 
 interface AccountPoolProviderPolicyFieldsProps {
   environment: AccountPoolEnvironment;
@@ -27,6 +29,8 @@ interface AccountPoolProviderPolicyFieldsProps {
   kimi: Kimi;
   xai: Xai;
   antigravity: Antigravity;
+  compatibleIdentity?: CompatibleIdentity;
+  onCompatibleIdentityChange: (field: keyof CompatibleIdentity, next: boolean) => void;
   codexClientOptions: AccountPoolPolicyOption[];
   sensitiveWordOptions: AccountPoolPolicyOption[];
   onCodexChange: <K extends keyof Codex>(field: K, value: Codex[K]) => void;
@@ -42,6 +46,7 @@ interface ToggleFieldProps {
   checked: boolean;
   onChange: (next: boolean) => void;
   disabled?: boolean;
+  detail?: ReactNode;
 }
 
 interface SelectFieldProps {
@@ -73,6 +78,8 @@ export function AccountPoolProviderPolicyFields({
   kimi,
   xai,
   antigravity,
+  compatibleIdentity,
+  onCompatibleIdentityChange,
   codexClientOptions,
   sensitiveWordOptions,
   onCodexChange,
@@ -82,7 +89,8 @@ export function AccountPoolProviderPolicyFields({
   onAntigravityChange,
 }: AccountPoolProviderPolicyFieldsProps) {
   const { t } = useTranslation();
-  const toggleField = ({ label, description, checked, onChange, disabled = false }: ToggleFieldProps) => (
+  const verificationLabel = useId();
+  const toggleField = ({ label, description, checked, onChange, disabled = false, detail }: ToggleFieldProps) => (
     <FieldCard>
       <div className="flex min-w-0 items-start justify-between gap-4">
         <div className="min-w-0 space-y-1">
@@ -96,6 +104,7 @@ export function AccountPoolProviderPolicyFields({
           onCheckedChange={(next) => onChange(next === true)}
         />
       </div>
+      {detail}
     </FieldCard>
   );
   const selectField = ({ label, description, value, options, disabledOption, onChange }: SelectFieldProps) => (
@@ -151,6 +160,39 @@ export function AccountPoolProviderPolicyFields({
   );
 
   switch (environment.supplier) {
+    case "openai_compatible": {
+      if (!compatibleIdentity) return summary;
+      const stableApp: ToggleFieldProps = {
+        label: t("accountPool.policy.stableClientIdentity"),
+        description: t("accountPool.policy.stableClientIdentityDescription"),
+        checked: compatibleIdentity.stable_client_identity,
+        onChange: (next) => onCompatibleIdentityChange("stable_client_identity", next),
+      };
+      const protectIdentifiers: ToggleFieldProps = {
+        label: t("accountPool.policy.protectUserIdentifiers"),
+        description: t("accountPool.policy.protectUserIdentifiersDescription"),
+        checked: compatibleIdentity.protect_user_identifiers,
+        onChange: (next) => onCompatibleIdentityChange("protect_user_identifiers", next),
+        detail: compatibleIdentity.protect_user_identifiers && (
+          <Label className="mt-3 flex items-start gap-2 border-t pt-3 text-sm font-normal">
+            <Checkbox
+              aria-labelledby={verificationLabel}
+              checked={compatibleIdentity.custom_metadata_verified === true}
+              disabled={busy}
+              onCheckedChange={(next) => onCompatibleIdentityChange("custom_metadata_verified", next === true)}
+            />
+            <span id={verificationLabel}>{t("accountPool.policy.verifiedCustomMetadata")}</span>
+          </Label>
+        ),
+      };
+      return (
+        <>
+          {summary}
+          {toggleField(stableApp)}
+          {toggleField(protectIdentifiers)}
+        </>
+      );
+    }
     case "openai_codex": {
       const authFileBound = environment.auth_file_bound ?? environment.configured_models != null;
       const identityModeField: SelectFieldProps = {

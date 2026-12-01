@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Annotated, Final, Literal, TypeAlias
 from uuid import UUID, uuid4
@@ -14,9 +15,11 @@ from pydantic import (
     Field,
     HttpUrl,
     JsonValue,
+    SerializerFunctionWrapHandler,
     StringConstraints,
     TypeAdapter,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -323,6 +326,14 @@ class AntigravityPolicy(BaseModel):
         return tuple(dict.fromkeys(value.strip() for value in values if value.strip()))
 
 
+class CompatibleIdentityPolicy(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    stable_client_identity: bool = False
+    protect_user_identifiers: bool = False
+    custom_metadata_verified: bool = False
+
+
 class AccountPolicy(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -338,6 +349,17 @@ class AccountPolicy(BaseModel):
     kimi: KimiPolicy | None = None
     xai: XaiPolicy | None = None
     antigravity: AntigravityPolicy | None = None
+    compatible_identity: CompatibleIdentityPolicy | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_inactive_identity(  # noqa: ANN202  # a return annotation replaces the policy's OpenAPI response schema
+        self, handler: SerializerFunctionWrapHandler
+    ):
+        fields: Final[Mapping[str, object]] = handler(self)
+        identity: Final = self.compatible_identity
+        if identity and (identity.stable_client_identity or identity.protect_user_identifiers):
+            return fields
+        return {key: value for key, value in fields.items() if key != "compatible_identity"}
 
     @model_validator(mode="before")
     @classmethod
@@ -826,7 +848,14 @@ def policy_capabilities(supplier: str | None = None) -> tuple[PolicyCapability, 
             PolicyCapability(name=name, status="gateway")
             for name in ("routing", "models", "quota", "retry", "timeout", "client", "responses_compact", "image")
         ),
-        PolicyCapability(name="identity", status="metadata" if supplier in _IDENTITY_SUPPLIERS else "unsupported"),
+        PolicyCapability(
+            name="identity",
+            status=(
+                "gateway" if supplier == "openai_compatible"
+                else "metadata" if supplier in _IDENTITY_SUPPLIERS
+                else "unsupported"
+            ),
+        ),
         PolicyCapability(name="plan_expiry", status="gateway"),
         PolicyCapability(name="websocket", status="gateway"),
         PolicyCapability(name="debug", status="gateway"),
