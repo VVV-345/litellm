@@ -604,3 +604,23 @@ it("hides provider summary on compatible cards when identity controls are inacti
   fireEvent.click(screen.getByText(i18n.t("accountPool.credential.details")));
   expect(screen.queryByText(i18n.t("accountPool.policy.providerSummary"))).not.toBeInTheDocument();
 });
+
+it("shows a failover-off badge only when fallback_enabled is explicitly disabled", async () => {
+  await i18n.changeLanguage("zh-CN");
+  renderCard({}, undefined, {
+    card_id: "env-failover-off",
+    version: 1,
+    policy: { routing: { fallback_enabled: false } },
+  } as PolicyView);
+  expect(screen.getByText(i18n.t("accountPool.policy.failoverOffBadge"))).toBeVisible();
+});
+
+it("hides the failover-off badge when fallback_enabled is enabled", async () => {
+  await i18n.changeLanguage("zh-CN");
+  renderCard({}, undefined, {
+    card_id: "env-failover-on",
+    version: 1,
+    policy: { routing: { fallback_enabled: true } },
+  } as PolicyView);
+  expect(screen.queryByText(i18n.t("accountPool.policy.failoverOffBadge"))).not.toBeInTheDocument();
+});

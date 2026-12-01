@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { discoverAccountPoolModelCatalog } from "@/features/account-pool/api/AccountPoolApi";
 import { accountPoolQueryKeys } from "@/features/account-pool/hooks/accountPoolQueryKeys";
@@ -75,7 +77,12 @@ export function RuntimeModelChoices({
 }) {
   const { t } = useTranslation();
   const { models, supportsDiscovery, sourceDiscovery, loading, error, changes, discover } = catalog;
+  const [query, setQuery] = useState("");
   const discoveryKey = sourceDiscovery ? "accountPool.config.fetchModels" : "accountPool.config.discoverModels";
+  const filteredModels = useMemo(() => {
+    const trimmed = query.trim().toLowerCase();
+    return trimmed ? models.filter((model) => model.toLowerCase().includes(trimmed)) : models;
+  }, [models, query]);
   let message: string | null = null;
   if (error) {
     message = t("accountPool.config.modelCatalogFailed");
@@ -89,9 +96,16 @@ export function RuntimeModelChoices({
         : t("accountPool.config.modelCatalogUnchanged");
   }
   return (
-    <div className="grid gap-2">
+    <div className="grid gap-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label>{t("accountPool.config.enabledModels")}</Label>
+        <div className="flex items-center gap-2">
+          <Label>{t("accountPool.config.enabledModels")}</Label>
+          {models.length > 0 && (
+            <Badge variant="secondary" className="tabular-nums">
+              {t("accountPool.config.selectedModelsCount", { selected: selected.length, total: models.length })}
+            </Badge>
+          )}
+        </div>
         {supportsDiscovery && (
           <div className="flex flex-wrap gap-2">
             <Button
@@ -112,6 +126,17 @@ export function RuntimeModelChoices({
             >
               {t("accountPool.config.enableAllModels")}
             </Button>
+            {selected.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={disabled}
+                onClick={() => onChange([])}
+              >
+                {t("accountPool.config.clearModels")}
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -120,9 +145,21 @@ export function RuntimeModelChoices({
           {message}
         </p>
       )}
-      <div className="grid gap-2 rounded-md border border-border p-3 sm:grid-cols-2">
-        {models.map((model) => (
-          <label key={model} className="flex items-center gap-2 text-sm">
+      {models.length > 6 && (
+        <Input
+          aria-label={t("accountPool.config.searchModelsPlaceholder")}
+          placeholder={t("accountPool.config.searchModelsPlaceholder")}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          disabled={disabled}
+        />
+      )}
+      <div className="grid max-h-56 gap-1.5 overflow-y-auto rounded-lg border border-border p-2.5 sm:grid-cols-2">
+        {filteredModels.map((model) => (
+          <label
+            key={model}
+            className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted/50"
+          >
             <Checkbox
               checked={selected.includes(model)}
               disabled={disabled}
@@ -133,8 +170,8 @@ export function RuntimeModelChoices({
             <span className="truncate">{model}</span>
           </label>
         ))}
-        {models.length === 0 && (
-          <p className="text-sm text-muted-foreground">{t("accountPool.config.noAvailableModels")}</p>
+        {filteredModels.length === 0 && (
+          <p className="px-2 py-1 text-sm text-muted-foreground">{t("accountPool.config.noAvailableModels")}</p>
         )}
       </div>
     </div>

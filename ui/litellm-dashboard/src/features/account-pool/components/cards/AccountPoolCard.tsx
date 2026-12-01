@@ -2,7 +2,7 @@
 
 import { PlugZap, KeyRound, RefreshCw, ShieldCheck, Trash2, Settings2 } from "lucide-react";
 import Link from "next/link";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
@@ -103,6 +103,19 @@ const compatibleIdentitySummary = (
         : t("accountPool.policy.protectUserIdentifiers")),
   ].filter(Boolean);
   return enabled.length > 0 ? enabled.join(" / ") : null;
+};
+
+const latencyToneClass = (status: string, delay: number | null | undefined): string => {
+  if (status !== "ok" || delay == null) return "text-muted-foreground";
+  if (delay < 300) return "text-emerald-700 dark:text-emerald-400";
+  if (delay < 800) return "text-amber-700 dark:text-amber-400";
+  return "text-rose-700 dark:text-rose-400";
+};
+
+const healthToneClass = (status: AccountPoolEnvironment["status"]): string => {
+  if (status === "ready") return "text-emerald-700 dark:text-emerald-400";
+  if (status === "error") return "text-rose-700 dark:text-rose-400";
+  return "";
 };
 
 const AccountPoolCardComponent = ({
@@ -212,7 +225,10 @@ const AccountPoolCardComponent = ({
     return t("accountPool.dashboard.checking");
   })();
   const spendUsd = (requestStats?.known_cost_requests ?? 0) > 0 ? requestStats?.total_cost_usd : null;
-  const unitPrices = priceIndex ? enabledModelPricesFromIndex([environment], priceIndex) : [];
+  const unitPrices = useMemo(
+    () => (priceIndex ? enabledModelPricesFromIndex([environment], priceIndex) : []),
+    [environment, priceIndex],
+  );
   const unpriced = Math.max(0, (requestStats?.total_requests ?? 0) - (referenceSpend?.requests ?? 0));
   const estimateAmounts = Array.from(referenceSpend?.totals ?? [], ([currency, amount]) =>
     `${currency} ${amount.toLocaleString(i18n.language, { maximumSignificantDigits: 6 })}`
@@ -225,69 +241,86 @@ const AccountPoolCardComponent = ({
             ? spendUsd.toLocaleString("en-US", { maximumSignificantDigits: 6 })
             : spendUsd.toFixed(2)
         }`;
+  const failoverDisabled = policyValues?.routing?.fallback_enabled === false;
+  const latencyTone = latencyToneClass(latency.status, latency.delay);
   return (
     <Card
-      className="@container/card min-w-0 gap-3 [--card-spacing:--spacing(4)]"
+      className="@container/card min-w-0 gap-3 border-border/80 shadow-xs transition-[border-color,box-shadow] duration-150 hover:border-primary/30 hover:shadow-sm [--card-spacing:--spacing(4)]"
       data-testid={`account-pool-card-${environment.id}`}
     >
-      <CardHeader className="gap-2">
+      <CardHeader className="gap-2.5">
         <div className="flex min-w-0 items-start justify-between gap-3 pr-8">
           <div className="flex min-w-0 items-start gap-3">
-            <AccountPoolSupplierLogo supplier={family} className="mt-0.5 size-6 shrink-0" />
+            <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/30">
+              <AccountPoolSupplierLogo supplier={family} className="size-5 shrink-0" />
+            </div>
             <div className="min-w-0">
-              <CardTitle className="break-all text-base leading-6">{environment.name}</CardTitle>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <CardTitle className="break-all text-base font-semibold leading-6 tracking-tight">{environment.name}</CardTitle>
+              <p className="mt-0.5 text-xs text-muted-foreground">
                 {t(`accountPool.channel.${environment.channel}`)} · {t(`accountPool.supplier.${family}`)}
               </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {t("accountPool.spendUsed", { amount: spendAmount })}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground" title={t("accountPool.referenceSpendHint")}>
-                {t("accountPool.referenceSpend", { amount: estimateAmounts || t("accountPool.stats.costUnavailable") })}
-                {unpriced > 0 && ` · ${t("accountPool.unpricedRequests", { count: unpriced })}`}
-              </p>
-              {unitPrices.length > 0 && (
-                <details className="mt-1 text-xs text-muted-foreground">
-                  <summary className="cursor-pointer">{t("models.enabledPrices.title")}</summary>
-                  {unitPrices.map(({ key, model, prices }) => (
-                    <div key={key} className="mt-1">
-                      <strong>{model}</strong>
-                      {prices.length === 0 ? ` · ${priceNotice ?? t("models.enabledPrices.unpriced")}` : prices.map((price, i) => (
-                        <div key={i}>
-                          {price.currency} / 1M · {t("models.catalog.input")} {price.input ?? "—"} · {t("models.catalog.cache")} {price.cache ?? "—"} · {t("models.catalog.output")} {price.output ?? "—"} {price.tier}
+              <div className="mt-1.5 grid gap-0.5 rounded-md bg-muted/25 px-2.5 py-1.5 text-xs tabular-nums text-muted-foreground">
+                <p>{t("accountPool.spendUsed", { amount: spendAmount })}</p>
+                <p title={t("accountPool.referenceSpendHint")}>
+                  {t("accountPool.referenceSpend", { amount: estimateAmounts || t("accountPool.stats.costUnavailable") })}
+                  {unpriced > 0 && ` · ${t("accountPool.unpricedRequests", { count: unpriced })}`}
+                </p>
+                {unitPrices.length > 0 && (
+                  <details className="pt-0.5 text-xs text-muted-foreground">
+                    <summary className="cursor-pointer font-medium text-foreground/80 hover:text-foreground">
+                      {t("models.enabledPrices.title")}
+                    </summary>
+                    <div className="mt-1 grid gap-1 border-t border-border/50 pt-1">
+                      {unitPrices.map(({ key, model, prices }) => (
+                        <div key={key}>
+                          <strong>{model}</strong>
+                          {prices.length === 0 ? ` · ${priceNotice ?? t("models.enabledPrices.unpriced")}` : prices.map((price, i) => (
+                            <div key={i}>
+                              {price.currency} / 1M · {t("models.catalog.input")} {price.input ?? "—"} · {t("models.catalog.cache")} {price.cache ?? "—"} · {t("models.catalog.output")} {price.output ?? "—"} {price.tier}
+                            </div>
+                          ))}
                         </div>
                       ))}
                     </div>
-                  ))}
-                </details>
-              )}
+                  </details>
+                )}
+              </div>
               {environment.oauth_verification_pending && (
-                <p className="mt-1 text-xs text-amber-700 dark:text-amber-400" role="status">
+                <p className="mt-1.5 text-xs text-amber-700 dark:text-amber-400" role="status">
                   {t("accountPool.oauthVerificationPending")}
                 </p>
               )}
               {environment.configuration_pending && (
-                <p className="mt-1 text-xs text-muted-foreground" role="status">
+                <p className="mt-1.5 text-xs text-muted-foreground" role="status">
                   {t("accountPool.configurationSyncing")}
                 </p>
               )}
               {environment.status === "awaiting_authorization" && (
-                <p className="mt-1 text-xs text-muted-foreground" role="status">
+                <p className="mt-1.5 text-xs text-muted-foreground" role="status">
                   {t("accountPool.preAuthorizationProxyHint")}
                 </p>
               )}
             </div>
           </div>
-          <div className="flex shrink-0 flex-col items-end gap-1">
+          <div className="flex shrink-0 flex-col items-end gap-1.5">
             <Badge variant={statusVariant(environment.status)}>{statusLabel(t, environment.status)}</Badge>
-            <Link href={pageHref("policy-center")} className="text-xs text-muted-foreground underline">
+            {failoverDisabled && (
+              <Badge
+                variant="outline"
+                className="border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                title={t("accountPool.policy.failoverOffHint")}
+              >
+                {t("accountPool.policy.failoverOffBadge")}
+              </Badge>
+            )}
+            <Link href={pageHref("policy-center")} className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">
               {(policy?.version ?? 0) > 0
                 ? t("accountPool.policy.independentBadge", { version: policy?.version })
                 : t("accountPool.policy.inheritedBadge")}
             </Link>
           </div>
         </div>
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-2.5">
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <span>{t("accountPool.enabled")}</span>
             <Switch
@@ -297,7 +330,7 @@ const AccountPoolCardComponent = ({
               aria-label={t("accountPool.enableEnvironment", { name: environment.name })}
             />
           </div>
-          <div className="flex flex-wrap justify-end gap-1">
+          <div className="flex flex-wrap justify-end gap-0.5 rounded-lg border border-border/60 bg-muted/25 p-0.5">
             {onRefresh && (
               <Button
                 type="button"
@@ -384,14 +417,21 @@ const AccountPoolCardComponent = ({
           />
         )}
         {(environment.manual_cooldown || environment.cooldown_until) && (
-          <p role="status" className="text-xs text-amber-700 dark:text-amber-400">
+          <p
+            role="status"
+            className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-300"
+          >
             {environment.manual_cooldown ? t("accountPool.config.manualCooldown") : t("accountPool.status.cooling_down")}
             {environment.cooldown_until ? ` · ${formatDateTime(environment.cooldown_until, i18n.language)}` : ""}
           </p>
         )}
         {!showQuota &&
           (environment.model_cooldowns ?? []).map((cooldown) => (
-            <p key={cooldown.model} role="status" className="break-words text-xs text-amber-700 dark:text-amber-400">
+            <p
+              key={cooldown.model}
+              role="status"
+              className="break-words rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-300"
+            >
               {t("accountPool.quotas.modelCooldown", {
                 model: cooldown.model,
                 time: formatDateTime(cooldown.retry_at, i18n.language),
@@ -399,7 +439,10 @@ const AccountPoolCardComponent = ({
             </p>
           ))}
         {environment.access_token_fallback?.active && (
-          <p role="status" className="text-sm font-medium text-amber-700 dark:text-amber-400">
+          <p
+            role="status"
+            className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300"
+          >
             {t("accountPool.credential.temporary")}
           </p>
         )}
@@ -410,7 +453,7 @@ const AccountPoolCardComponent = ({
             </p>
           )}
         {environment.credential_refresh?.access_expires_at && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs tabular-nums text-muted-foreground">
             {t("accountPool.credential.expires")}:{" "}
             {formatDateTime(environment.credential_refresh.access_expires_at, i18n.language)}
           </p>
@@ -419,11 +462,18 @@ const AccountPoolCardComponent = ({
           ["failed", "rejected", "unknown_outcome", "save_pending", "binding_unconfirmed"].includes(
             environment.credential_refresh.last_result ?? "",
           ) && (
-            <p role="status" className="text-xs text-destructive">
+            <p
+              role="status"
+              className="rounded-lg border border-destructive/35 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+            >
               {t(`accountPool.credential.result.${environment.credential_refresh.last_result}`)}
             </p>
           )}
-        {environment.last_error && <p className="break-words text-xs text-destructive">{environment.last_error}</p>}
+        {environment.last_error && (
+          <p className="break-words rounded-lg border border-destructive/35 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+            {environment.last_error}
+          </p>
+        )}
         <div role="group" aria-label={t("ui.Actions")} className="flex flex-wrap gap-2">
           {environment.supplier === "openai_codex" && onRefreshCredentials && (
             <Button
@@ -458,70 +508,78 @@ const AccountPoolCardComponent = ({
             </Button>
           )}
         </div>
-        <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">{t("accountPool.config.outboundProxy")}</p>
-          <p className="mt-1 break-words font-medium">
-            {proxyLabel && proxyPort ? proxyLabel : proxyName || proxyLabel || t("accountPool.config.defaultGateway")}
-          </p>
-        </div>
-        <div
-          className="flex items-center justify-between gap-2 text-xs"
-          title={latency.checkedAt ? formatDateTime(latency.checkedAt, i18n.language) : undefined}
-        >
-          <span className="text-muted-foreground">{t("accountPool.nodeLatency.label")}</span>
-          <span className="font-medium tabular-nums">
-            {latency.status === "ok" ? `${latency.delay} ms` : t(`accountPool.nodeLatency.${latency.status}`)}
-          </span>
+        <div className="grid gap-1.5 rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+          <div className="min-w-0">
+            <p className="text-xs text-muted-foreground">{t("accountPool.config.outboundProxy")}</p>
+            <p className="mt-0.5 break-words text-sm font-medium">
+              {proxyLabel && proxyPort ? proxyLabel : proxyName || proxyLabel || t("accountPool.config.defaultGateway")}
+            </p>
+          </div>
+          <div
+            className="flex items-center justify-between gap-2 border-t border-border/50 pt-1.5 text-xs"
+            title={latency.checkedAt ? formatDateTime(latency.checkedAt, i18n.language) : undefined}
+          >
+            <span className="text-muted-foreground">{t("accountPool.nodeLatency.label")}</span>
+            <span className={`font-medium tabular-nums ${latencyTone}`}>
+              {latency.status === "ok" ? `${latency.delay} ms` : t(`accountPool.nodeLatency.${latency.status}`)}
+            </span>
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-2 @sm/card:grid-cols-4">
-          <div>
-            <p className="text-xs text-muted-foreground">{t("accountPool.cardUi.failedRequests")}</p>
-            <p className="mt-1 font-medium">
+          <div className="rounded-lg bg-muted/25 px-2.5 py-2">
+            <p className="text-[11px] text-muted-foreground">{t("accountPool.cardUi.failedRequests")}</p>
+            <p
+              className={`mt-1 font-semibold tabular-nums ${
+                (requestStats?.failed_requests ?? 0) > 0 ? "text-rose-700 dark:text-rose-400" : ""
+              }`}
+            >
               {requestStats ? formatCount(requestStats.failed_requests, compactNumbers) : "-"}
             </p>
           </div>
-          <div>
-            <p className="text-xs text-muted-foreground">Tokens</p>
-            <p className="mt-1 font-medium">
+          <div className="rounded-lg bg-muted/25 px-2.5 py-2">
+            <p className="text-[11px] text-muted-foreground">Tokens</p>
+            <p className="mt-1 font-semibold tabular-nums">
               {requestStats ? formatCount(requestStats.input_tokens + requestStats.output_tokens, compactNumbers) : "-"}
             </p>
           </div>
-          <div>
-            <p className="text-xs text-muted-foreground">{t("accountPool.dashboard.requests")}</p>
-            <p className="mt-1 font-medium">
+          <div className="rounded-lg bg-muted/25 px-2.5 py-2">
+            <p className="text-[11px] text-muted-foreground">{t("accountPool.dashboard.requests")}</p>
+            <p className="mt-1 font-semibold tabular-nums">
               {requestStats ? formatCount(requestStats.total_requests, compactNumbers) : "-"}
             </p>
           </div>
-          <div>
-            <p className="text-xs text-muted-foreground">{t("accountPool.config.concurrencyLimit")}</p>
-            <p className="mt-1 font-medium tabular-nums">{concurrencyDisplay}</p>
+          <div className="rounded-lg bg-muted/25 px-2.5 py-2">
+            <p className="text-[11px] text-muted-foreground">{t("accountPool.config.concurrencyLimit")}</p>
+            <p className="mt-1 font-semibold tabular-nums">{concurrencyDisplay}</p>
           </div>
-          <div>
-            <p className="text-xs text-muted-foreground">{t("accountPool.dashboard.cardSuccessRate")}</p>
-            <p className="mt-1 font-medium">{successRate === null ? "-" : `${successRate.toFixed(1)}%`}</p>
+          <div className="rounded-lg bg-muted/25 px-2.5 py-2">
+            <p className="text-[11px] text-muted-foreground">{t("accountPool.dashboard.cardSuccessRate")}</p>
+            <p className="mt-1 font-semibold tabular-nums">{successRate === null ? "-" : `${successRate.toFixed(1)}%`}</p>
           </div>
-          <div>
-            <p className="text-xs text-muted-foreground">{t("accountPool.dashboard.health")}</p>
-            <p className="mt-1 font-medium">{healthLabel}</p>
+          <div className="rounded-lg bg-muted/25 px-2.5 py-2">
+            <p className="text-[11px] text-muted-foreground">{t("accountPool.dashboard.health")}</p>
+            <p className={`mt-1 font-semibold ${healthToneClass(environment.status)}`}>
+              {healthLabel}
+            </p>
           </div>
           {environment.supplier !== "openai_codex" && (
             <>
-              <div>
-                <p className="text-xs text-muted-foreground">{t("accountPool.remainingQuota")}</p>
-                <p className="mt-1 font-medium">{formatQuota(t, quotaWindow)}</p>
+              <div className="rounded-lg bg-muted/25 px-2.5 py-2">
+                <p className="text-[11px] text-muted-foreground">{t("accountPool.remainingQuota")}</p>
+                <p className="mt-1 font-semibold tabular-nums">{formatQuota(t, quotaWindow)}</p>
               </div>
-              <div>
-                <p className="text-xs text-muted-foreground">{t("accountPool.nextReset")}</p>
-                <p className="mt-1 font-medium">{formatDateTime(quotaWindow?.resets_at, i18n.language)}</p>
+              <div className="rounded-lg bg-muted/25 px-2.5 py-2">
+                <p className="text-[11px] text-muted-foreground">{t("accountPool.nextReset")}</p>
+                <p className="mt-1 font-semibold tabular-nums">{formatDateTime(quotaWindow?.resets_at, i18n.language)}</p>
               </div>
             </>
           )}
           {environment.supplier === "xai" &&
             environment.quota.has_grok_code_access !== null &&
             environment.quota.has_grok_code_access !== undefined && (
-              <div>
-                <p className="text-xs text-muted-foreground">{t("accountPool.grokCodeAccess")}</p>
-                <p className="mt-1 font-medium">
+              <div className="rounded-lg bg-muted/25 px-2.5 py-2">
+                <p className="text-[11px] text-muted-foreground">{t("accountPool.grokCodeAccess")}</p>
+                <p className="mt-1 font-semibold">
                   {t(environment.quota.has_grok_code_access ? "accountPool.available" : "accountPool.unavailable")}
                 </p>
               </div>

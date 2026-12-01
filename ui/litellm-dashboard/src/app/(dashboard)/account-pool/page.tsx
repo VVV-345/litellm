@@ -223,7 +223,9 @@ export default function AccountPoolPage() {
     () => cardReferenceSpend(dashboardStatsQuery.data?.reference_usage ?? [], priceIndex),
     [dashboardStatsQuery.data?.reference_usage, priceIndex],
   );
-  const priceNotice = costMap.isError ? t("models.catalog.loadFailed") : costMap.isPending ? t("models.enabledPrices.loading") : undefined;
+  let priceNotice: string | undefined;
+  if (costMap.isError) priceNotice = t("models.catalog.loadFailed");
+  else if (costMap.isPending) priceNotice = t("models.enabledPrices.loading");
   const statsByCard = useMemo(
     () =>
       new Map<string, ErrorStats>(
@@ -275,6 +277,10 @@ export default function AccountPoolPage() {
       router.push(`${pageHref("logs")}?account_id=${encodeURIComponent(environment.id)}`),
     [router],
   );
+  const handleTest = useCallback(
+    (environment: AccountPoolEnvironment) => setTestEnvironmentId(environment.id),
+    [],
+  );
   const renderCard = useCallback(
     (environment: AccountPoolEnvironment, requestStats?: ErrorStats) => {
       const policyView = policiesByCard.get(environment.id);
@@ -305,7 +311,7 @@ export default function AccountPoolPage() {
           onViewLogs={handleViewLogs}
           onRefresh={refreshCard}
           refreshing={refreshingCardIds.has(environment.id)}
-          onTest={(environment) => setTestEnvironmentId(environment.id)}
+          onTest={handleTest}
           onQuotaReset={setResetEnvironment}
           onRefreshCredentials={setRefreshCredentialEnvironment}
           onVerifyAccess={setVerifyAccessEnvironment}
@@ -328,6 +334,7 @@ export default function AccountPoolPage() {
       handleAuthorize,
       handleEnabledChange,
       handleManageKey,
+      handleTest,
       handleViewLogs,
       policiesByCard,
       referenceByCard,

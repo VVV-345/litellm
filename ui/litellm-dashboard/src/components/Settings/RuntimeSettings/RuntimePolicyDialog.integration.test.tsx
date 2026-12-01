@@ -581,4 +581,49 @@ describe("RuntimePolicyDialog", () => {
     expect(screen.getByText(/Clash 端口 7891|Clash port 7891/i)).toBeInTheDocument();
     expect(screen.getByText(/provider quota endpoint rejected/i)).toBeInTheDocument();
   });
+
+  it("toggles retryable HTTP status pills, restores defaults, and shows default compatible protection notice", async () => {
+    const user = userEvent.setup();
+    const compatCard = {
+      ...environment,
+      supplier: "openai_compatible" as const,
+      channel: "openai_compatible" as const,
+    };
+    const compatView = {
+      ...policyView,
+      capabilities: [{ name: "identity", status: "gateway" }] satisfies PolicyView["capabilities"],
+    };
+    getPolicy.mockResolvedValue(compatView);
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <RuntimePolicyDialog
+          accessToken="token"
+          environment={compatCard}
+          environments={[compatCard]}
+          policies={[compatView]}
+          onOpenRuntimeConfig={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/默认保护已生效：所有兼容卡出站时都会自动剥离/)).toBeInTheDocument();
+    const statusGroup = screen.getByRole("group", { name: "可重试 HTTP 状态码" });
+    const pill529 = within(statusGroup).getByRole("button", { name: /529/ });
+    expect(pill529).toHaveAttribute("aria-pressed", "true");
+    await user.click(pill529);
+    expect(pill529).toHaveAttribute("aria-pressed", "false");
+
+    const restore = screen.getByRole("button", { name: "恢复推荐默认" });
+    expect(restore).toBeEnabled();
+    await user.click(restore);
+    expect(pill529).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(pill529);
+    await user.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(savePolicy).toHaveBeenCalledOnce());
+    expect((savePolicy.mock.calls[0][3] as AccountPolicy).routing?.retryable_statuses).toEqual([
+      408, 429, 500, 502, 503, 504,
+    ]);
+  });
 });

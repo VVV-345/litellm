@@ -1,6 +1,6 @@
 /** 渲染认证摘要和供应商独有的单卡策略字段。 */
 
-import { useId, type ReactNode } from "react";
+import { memo, useId, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { MultiSelect } from "@/components/shared/MultiSelect";
@@ -67,10 +67,12 @@ interface MultiFieldProps {
 }
 
 const FieldCard = ({ children }: { children: ReactNode }) => (
-  <div className="min-w-0 rounded-lg border border-border bg-background p-4">{children}</div>
+  <div className="min-w-0 rounded-xl border border-border/80 bg-card/70 p-4 transition-colors hover:border-border">
+    {children}
+  </div>
 );
 
-export function AccountPoolProviderPolicyFields({
+const AccountPoolProviderPolicyFieldsComponent = ({
   environment,
   busy,
   codex,
@@ -87,7 +89,7 @@ export function AccountPoolProviderPolicyFields({
   onKimiChange,
   onXaiChange,
   onAntigravityChange,
-}: AccountPoolProviderPolicyFieldsProps) {
+}: AccountPoolProviderPolicyFieldsProps) => {
   const { t } = useTranslation();
   const verificationLabel = useId();
   const toggleField = ({ label, description, checked, onChange, disabled = false, detail }: ToggleFieldProps) => (
@@ -188,6 +190,12 @@ export function AccountPoolProviderPolicyFields({
       return (
         <>
           {summary}
+          <p
+            role="status"
+            className="rounded-xl border border-blue-500/25 bg-blue-500/5 px-3.5 py-2.5 text-xs leading-5 text-muted-foreground lg:col-span-2"
+          >
+            {t("accountPool.policy.compatibleDefaultProtectedNotice")}
+          </p>
           {toggleField(stableApp)}
           {toggleField(protectIdentifiers)}
         </>
@@ -350,4 +358,6 @@ export function AccountPoolProviderPolicyFields({
         </>
       );
   }
-}
+};
+
+export const AccountPoolProviderPolicyFields = memo(AccountPoolProviderPolicyFieldsComponent);

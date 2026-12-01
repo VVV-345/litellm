@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from copy import deepcopy
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Final
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -324,3 +324,126 @@ async def test_duplicate_finish_and_retry_attempts_do_not_double_count_spend() -
     with pytest.raises(RuntimeError):
         await sync_spend(new_lease, result, "alias", "private-key", db)
     assert len(db.ids) == 2
+
+
+def test_price_snapshot_resolves_usd_price_reference_without_cross_billing_cny_or_plans(monkeypatch) -> None:
+    import litellm
+    from litellm.utils import _invalidate_model_cost_lowercase_map
+
+    monkeypatch.setattr(
+        litellm,
+        "model_cost",
+        {
+            "zai/glm-5.3": {
+                "litellm_provider": "zai",
+                "input_cost_per_token": 0.0000014,
+                "output_cost_per_token": 0.0000044,
+                "cache_read_input_token_cost": 0.00000026,
+            },
+            "moonshot/kimi-k2.5": {
+                "litellm_provider": "moonshot",
+                "input_cost_per_token": 0.0000006,
+                "output_cost_per_token": 0.0000025,
+                "cache_read_input_token_cost": 0.00000015,
+            },
+            "openai/glm-5.3": {
+                "litellm_provider": "openai",
+                "input_cost_per_token": 0.99,
+                "output_cost_per_token": 0.99,
+            },
+        },
+    )
+    _invalidate_model_cost_lowercase_map()
+
+    class StaticLookup:
+        def __init__(self, row: Mapping[str, object]) -> None:
+            self.row = row
+
+        def get_model_info(self, id: str) -> Mapping[str, object]:
+            assert id
+            return self.row
+
+    zai_snapshot: Final = price_snapshot(
+        str(uuid4()),
+        "glm-5.3",
+        StaticLookup(
+            {
+                "litellm_params": {"model": "openai/glm-5.3"},
+                "model_info": {"managed_by": "account_pool", "account_pool_price_reference": "zai/glm-5.3"},
+            }
+        ),
+    )
+    assert zai_snapshot.source == "catalog"
+    assert zai_snapshot.rates["input_cost_per_token"] == pytest.approx(0.0000014)
+    assert zai_snapshot.rates["output_cost_per_token"] == pytest.approx(0.0000044)
+    priced: Final = estimate_cost(
+        FinishRequest(
+            lease_id=uuid4(),
+            http_status=200,
+            message="done",
+            endpoint="/v1/chat/completions",
+            input_tokens=1000,
+            output_tokens=500,
+            cache_read_input_tokens=200,
+        ),
+        zai_snapshot,
+        {"input_tokens": 1000, "output_tokens": 500},
+    )
+    assert priced.cost_usd == pytest.approx(800 * 0.0000014 + 200 * 0.00000026 + 500 * 0.0000044)
+
+    moonshot_snapshot: Final = price_snapshot(
+        str(uuid4()),
+        "kimi-k2.5",
+        StaticLookup(
+            {
+                "litellm_params": {"model": "openai/kimi-k2.5"},
+                "model_info": {"managed_by": "account_pool", "account_pool_price_reference": "moonshot/kimi-k2.5"},
+            }
+        ),
+    )
+    assert moonshot_snapshot.source == "catalog"
+    assert moonshot_snapshot.rates["input_cost_per_token"] == pytest.approx(0.0000006)
+
+    cny_snapshot: Final = price_snapshot(
+        str(uuid4()),
+        "glm-5.3",
+        StaticLookup(
+            {
+                "litellm_params": {"model": "openai/glm-5.3"},
+                "model_info": {"managed_by": "account_pool", "account_pool_price_reference": "bigmodel.cn/glm-5.3"},
+            }
+        ),
+    )
+    assert cny_snapshot.source == "unknown"
+    assert cny_snapshot.rates == {}
+
+    kimi_code_snapshot: Final = price_snapshot(
+        str(uuid4()),
+        "kimi-for-coding",
+        StaticLookup(
+            {
+                "litellm_params": {"model": "openai/kimi-for-coding"},
+                "model_info": {"managed_by": "account_pool", "account_pool_price_reference": "kimi_code/kimi-for-coding"},
+            }
+        ),
+    )
+    assert kimi_code_snapshot.source == "unknown"
+    assert kimi_code_snapshot.rates == {}
+
+    explicit_snapshot: Final = price_snapshot(
+        str(uuid4()),
+        "glm-5.3",
+        StaticLookup(
+            {
+                "litellm_params": {"model": "openai/glm-5.3", "input_cost_per_token": 0.005, "output_cost_per_token": 0.01},
+                "model_info": {
+                    "managed_by": "account_pool",
+                    "base_model": "moonshot/kimi-k2.5",
+                    "account_pool_price_reference": "zai/glm-5.3",
+                },
+            }
+        ),
+    )
+    assert explicit_snapshot.source == "configured"
+    assert explicit_snapshot.rates["input_cost_per_token"] == pytest.approx(0.005)
+    assert explicit_snapshot.rates["cache_read_input_token_cost"] == pytest.approx(0.00000015)

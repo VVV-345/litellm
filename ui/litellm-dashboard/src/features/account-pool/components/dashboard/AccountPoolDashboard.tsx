@@ -1,6 +1,6 @@
 /** 本文件渲染号池仪表盘的汇总指标和供应商分组，卡片操作由页面注入以保持权限边界。 */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
 import { ArrowLeftRight, CheckCircle2, CircleAlert, Coins, Gauge, Layers3, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -100,9 +100,14 @@ export const AccountPoolDashboard = ({
   const [pageSize, setPageSize] = useState<number>(4);
   const [pages, setPages] = useState<Partial<Record<AccountPoolFamilyKind, number>>>({});
   const [quotaDetailsOpen, setQuotaDetailsOpen] = useState(false);
+  const deferredSearch = useDeferredValue(filters.search);
+  const deferredFilters = useMemo(
+    () => ({ ...filters, search: deferredSearch }),
+    [filters, deferredSearch],
+  );
   const filtered = useMemo(
-    () => filterAccountPoolDashboardEnvironments(environments, filters, policiesByCard),
-    [environments, filters, policiesByCard],
+    () => filterAccountPoolDashboardEnvironments(environments, deferredFilters, policiesByCard),
+    [environments, deferredFilters, policiesByCard],
   );
   const visibleGroups = useMemo(() => groupAccountPoolEnvironments(filtered), [filtered]);
   const updateFilter = <K extends keyof AccountPoolDashboardFilters>(
@@ -116,7 +121,10 @@ export const AccountPoolDashboard = ({
     setFilters(DEFAULT_FILTERS);
     setPages({});
   };
-  const summary = summarizeAccountPoolDashboard(environments, statsByCard, standardSummary);
+  const summary = useMemo(
+    () => summarizeAccountPoolDashboard(environments, statsByCard, standardSummary),
+    [environments, statsByCard, standardSummary],
+  );
   const successRate =
     statsError || summary.successRate === null
       ? t("accountPool.dashboard.unknown")
@@ -161,7 +169,7 @@ export const AccountPoolDashboard = ({
           {t("accountPool.dashboardUi.statsLoadFailed")}
         </p>
       )}
-      <div className="grid grid-cols-2 divide-x divide-y overflow-hidden rounded-xl border bg-card sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 divide-x divide-y overflow-hidden rounded-xl border border-border/80 bg-card shadow-xs sm:grid-cols-3 lg:grid-cols-6">
         {[
           { label: t("accountPool.dashboard.successRate"), value: successRate, icon: CheckCircle2 },
           { label: t("accountPool.dashboard.requests"), value: metric(summary.totalRequests), icon: ArrowLeftRight },
@@ -174,18 +182,20 @@ export const AccountPoolDashboard = ({
             icon: Layers3,
           },
         ].map(({ label, value, icon: Icon }) => (
-          <div key={label} className="min-w-0 px-4 py-3">
+          <div key={label} className="min-w-0 px-4 py-3.5 transition-colors hover:bg-muted/20">
             <div className="flex items-center justify-between gap-2 text-muted-foreground">
-              <p className="text-xs">{label}</p>
-              <Icon className="size-4 shrink-0 text-blue-600/80 dark:text-blue-400" aria-hidden="true" />
+              <p className="text-xs font-medium">{label}</p>
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                <Icon className="size-3.5" aria-hidden="true" />
+              </span>
             </div>
-            <div className="mt-1 text-xl font-semibold tracking-tight tabular-nums">
+            <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums">
               {statsLoading ? <Skeleton className="h-7 w-16" /> : value}
             </div>
           </div>
         ))}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/20 px-3 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/20 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">{t("accountPool.dashboard.quotaRefresh")}</span>
           <span>
@@ -244,7 +254,7 @@ export const AccountPoolDashboard = ({
       )}
 
       {environments.length > 0 && (
-        <div className="grid gap-3">
+        <div className="grid gap-3 rounded-xl border border-border/80 bg-muted/15 p-3.5">
           <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_9.5rem_9.5rem_9.5rem_7rem_auto]">
             <div className="grid gap-1.5">
               <Label htmlFor="dashboard-card-search">{t("accountPool.dashboard.cardSearch")}</Label>

@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
@@ -13,13 +14,32 @@ import {
 import { accountPoolFamilyKind, type AccountPoolEnvironment } from "../../utils/AccountPoolTypes";
 import { useAccountPoolClock } from "../../hooks/useAccountPoolClock";
 
-export function AccountPoolCardQuota({
+const quotaBarTone = (percent: number) => {
+  if (percent <= 10) {
+    return {
+      track: "bg-rose-500/15 forced-colors:border",
+      fill: "bg-rose-600 dark:bg-rose-400 forced-colors:bg-[Highlight]",
+    };
+  }
+  if (percent <= 30) {
+    return {
+      track: "bg-amber-500/15 forced-colors:border",
+      fill: "bg-amber-600 dark:bg-amber-400 forced-colors:bg-[Highlight]",
+    };
+  }
+  return {
+    track: "bg-emerald-600/15 forced-colors:border",
+    fill: "bg-emerald-600 dark:bg-emerald-400 forced-colors:bg-[Highlight]",
+  };
+};
+
+const AccountPoolCardQuotaComponent = ({
   environment,
   maxAgeSeconds = 300,
 }: {
   environment: AccountPoolEnvironment;
   maxAgeSeconds?: number;
-}) {
+}) => {
   const { t, i18n } = useTranslation();
   const now = useAccountPoolClock();
   const family = accountPoolFamilyKind(environment);
@@ -27,7 +47,14 @@ export function AccountPoolCardQuota({
   const stale = quotaSnapshotIsStale(quota, now, maxAgeSeconds);
   const hasBalances = quota.balances.length > 0 || quota.prepaid_balance != null;
   const showResetCredits = environment.supplier === "openai_codex" || family === "glm" || quota.reset_credits_available != null;
-  const numberFormatter = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 2 });
+  const numberFormatter = useMemo(
+    () => new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 2 }),
+    [i18n.language],
+  );
+  const relativeFormatter = useMemo(
+    () => new Intl.RelativeTimeFormat(i18n.language, { numeric: "always" }),
+    [i18n.language],
+  );
   const goQuota = family === "opencode" && (quota.plan_type === "OpenCode Go" || Boolean(quota.refresh_attempted_at));
   const isPlanQuota = family === "glm" || goQuota;
   const billingLink =
@@ -63,15 +90,14 @@ export function AccountPoolCardQuota({
     const difference = new Date(value).getTime() - now;
     if (!Number.isFinite(difference)) return null;
     if (difference <= 0) return t("accountPool.quotas.awaitingRefresh");
-    const formatter = new Intl.RelativeTimeFormat(i18n.language, { numeric: "always" });
-    if (difference >= 86_400_000) return formatter.format(Math.ceil(difference / 86_400_000), "day");
-    if (difference >= 3_600_000) return formatter.format(Math.ceil(difference / 3_600_000), "hour");
-    return formatter.format(Math.ceil(difference / 60_000), "minute");
+    if (difference >= 86_400_000) return relativeFormatter.format(Math.ceil(difference / 86_400_000), "day");
+    if (difference >= 3_600_000) return relativeFormatter.format(Math.ceil(difference / 3_600_000), "hour");
+    return relativeFormatter.format(Math.ceil(difference / 60_000), "minute");
   };
 
   return (
     <section
-      className="@container/quota grid gap-2 rounded-lg border bg-muted/20 p-2.5"
+      className="@container/quota grid gap-2.5 rounded-xl border border-border/70 bg-muted/20 p-3"
       aria-label={t("accountPool.quotas.title")}
     >
       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -134,6 +160,7 @@ export function AccountPoolCardQuota({
         {quota.windows.map((window, index) => {
           const label = quotaWindowLabel(t, window.name);
           const distance = resetDistance(window.resets_at);
+          const tone = quotaBarTone(window.remaining_percent);
           return (
             <div key={`${window.name}-${index}`} role="group" aria-label={label} className="grid gap-1.5">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
@@ -148,10 +175,10 @@ export function AccountPoolCardQuota({
                 aria-valuenow={window.remaining_percent}
                 aria-valuetext={t("accountPool.quotas.remainingValue", { percent: formatQuota(t, window) })}
                 title={t("accountPool.quotas.remainingValue", { percent: formatQuota(t, window) })}
-                className="h-1.5 overflow-hidden rounded-full bg-emerald-600/15 forced-colors:border"
+                className={`h-1.5 overflow-hidden rounded-full ${tone.track}`}
               >
                 <div
-                  className="h-full rounded-full bg-emerald-600 dark:bg-emerald-400 forced-colors:bg-[Highlight]"
+                  className={`h-full rounded-full transition-[width] duration-300 ${tone.fill}`}
                   style={{ width: `${window.remaining_percent}%` }}
                 />
               </div>
@@ -190,4 +217,6 @@ export function AccountPoolCardQuota({
       ))}
     </section>
   );
-}
+};
+
+export const AccountPoolCardQuota = memo(AccountPoolCardQuotaComponent);

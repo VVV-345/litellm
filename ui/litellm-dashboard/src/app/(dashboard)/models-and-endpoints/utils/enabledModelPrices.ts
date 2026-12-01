@@ -16,6 +16,7 @@ const catalogProviders = new Map([
   ["kimi", ["moonshot"]],
   ["xai", ["xai"]],
   ["glm", ["bigmodel.cn", "zai"]],
+  ["bailian_coding", ["dashscope"]],
 ]);
 
 function priceGroupIdentity(family: string, lookupName: string, keys: readonly string[], price: PriceRow | null) {

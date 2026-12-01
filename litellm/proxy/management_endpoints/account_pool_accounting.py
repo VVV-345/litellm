@@ -9,6 +9,7 @@ import sys
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timezone
+from types import MappingProxyType
 from typing import Final, Protocol, runtime_checkable
 from uuid import NAMESPACE_URL, uuid5
 
@@ -56,6 +57,32 @@ def _deployment_price_info(router: object, model_id: str) -> Mapping[str, object
         return None
 
 
+_USD_CATALOG_PROVIDERS: Final = frozenset(
+    {"openai", "anthropic", "gemini", "vertex_ai", "zai", "moonshot", "deepseek", "xai", "dashscope"}
+)
+
+
+def _catalog_for_price_reference(catalog_map: PriceCatalog, price_reference: str) -> Mapping[str, object]:
+    provider, sep, _ = price_reference.strip().partition("/")
+    if not sep or provider not in _USD_CATALOG_PROVIDERS:
+        return MappingProxyType({})
+    exact: Final = catalog_map.get(price_reference) or catalog_map.get(price_reference.lower())
+    if isinstance(exact, Mapping):
+        return exact
+    resolved: Final = account_pool_model_cost(
+        price_reference, MappingProxyType({"base_model": price_reference})
+    )
+    resolved_provider: Final = resolved.get("litellm_provider")
+    has_cost: Final = any("cost" in key for key in resolved)
+    if not has_cost:
+        return MappingProxyType({})
+    if isinstance(resolved_provider, str) and not (
+        resolved_provider == provider or (provider == "vertex_ai" and resolved_provider.startswith("vertex_ai"))
+    ):
+        return MappingProxyType({})
+    return resolved
+
+
 def price_snapshot(account_id: str, model: str, lookup: ModelLookup | None = None) -> PriceSnapshot:
     model_id: Final = str(uuid5(NAMESPACE_URL, f"litellm-account-pool:{account_id.replace('-', '')}:{model}"))
     runtime: Final = sys.modules.get("litellm.proxy.proxy_server")
@@ -75,9 +102,16 @@ def price_snapshot(account_id: str, model: str, lookup: ModelLookup | None = Non
     if not isinstance(catalog_map, PriceCatalog):
         return PriceSnapshot(model=model, model_id=model_id)
     mapped: Final = catalog_map.get(model_id)
-    catalog: Final = account_pool_model_cost(
-        str(params.get("model") or model), {"base_model": info.get("base_model") or params.get("base_model")}
-    )
+    explicit_base: Final = info.get("base_model") or params.get("base_model")
+    price_ref: Final = info.get("account_pool_price_reference")
+    if explicit_base:
+        catalog: Mapping[str, object] = account_pool_model_cost(
+            str(params.get("model") or model), {"base_model": explicit_base}
+        )
+    elif isinstance(price_ref, str) and price_ref.strip():
+        catalog = _catalog_for_price_reference(catalog_map, price_ref.strip())
+    else:
+        catalog = account_pool_model_cost(str(params.get("model") or model), {"base_model": None})
     deployment_catalog: Final = TypeAdapter(dict[str, JsonValue]).validate_python(mapped or {})
     rates: Final = {
         key: float(value)

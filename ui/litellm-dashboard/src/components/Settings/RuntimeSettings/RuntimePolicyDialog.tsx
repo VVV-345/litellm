@@ -1,6 +1,6 @@
 /** 编辑单张号池卡片的路由、传输和供应商策略。 */
 
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { confirmDiscardChanges, useUnsavedChanges } from "@/lib/useUnsavedChanges";
 import { useTranslation } from "react-i18next";
@@ -23,6 +23,31 @@ import { Switch } from "@/components/ui/switch";
 import { toast } from "@/lib/toast";
 
 import { AccountPoolProviderPolicyFields } from "@/features/account-pool/components/providers/AccountPoolProviderPolicyFields";
+import { AccountPoolSupplierLogo } from "@/features/account-pool/components/providers/AccountPoolSupplierLogo";
+import {
+  antigravityDefaults,
+  capabilityDescriptions,
+  claudeDefaults,
+  codexDefaults,
+  compatibleIdentityDefaults,
+  kimiDefaults,
+  normalizeCompatibleIdentity,
+  POLICY_SECTION_LABELS,
+  policyForSupplier,
+  policyFormDefaults as defaults,
+  RETRYABLE_STATUSES,
+  xaiDefaults,
+  type Antigravity,
+  type Claude,
+  type Codex,
+  type CompatibleIdentity,
+  type FormPolicy,
+  type Kimi,
+  type MultiFieldProps,
+  type Routing,
+  type Transport,
+  type Xai,
+} from "./RuntimePolicyDefaults";
 import { RuntimePolicyRoutingSection } from "./RuntimePolicyRoutingSection";
 import {
   getAccountPolicy,
@@ -30,165 +55,19 @@ import {
   type AccountPolicy,
   type PolicyView,
 } from "@/features/account-pool/api/AccountPoolManagementApi";
-import type { AccountPoolEnvironment } from "@/features/account-pool/utils/AccountPoolTypes";
+import { accountPoolFamilyKind, type AccountPoolEnvironment } from "@/features/account-pool/utils/AccountPoolTypes";
 import { accountPoolQueryKeys } from "@/features/account-pool/hooks/accountPoolQueryKeys";
 import {
   buildAccountPoolPolicyOptions,
   type AccountPoolPolicyOptions,
 } from "@/features/account-pool/utils/accountPoolPolicyOptions";
 
-type Routing = NonNullable<AccountPolicy["routing"]>;
-type Transport = NonNullable<AccountPolicy["transport"]>;
-type CompatibleIdentity = NonNullable<AccountPolicy["compatible_identity"]>;
-type Codex = NonNullable<AccountPolicy["codex"]>;
-type Claude = NonNullable<AccountPolicy["claude"]>;
-type Kimi = NonNullable<AccountPolicy["kimi"]>;
-type Xai = NonNullable<AccountPolicy["xai"]>;
-type Antigravity = NonNullable<AccountPolicy["antigravity"]>;
-
-interface MultiFieldProps {
-  label: string;
-  description: string;
-  selected: string[];
-  control: {
-    entries: MultiSelectOption[];
-    change: (next: string[]) => void;
-    allowCustomValues?: boolean;
-  };
-}
-type FormPolicy = Omit<AccountPolicy, "routing" | "transport" | "codex" | "claude" | "kimi" | "xai" | "antigravity"> & {
-  routing: Routing;
-  transport: Transport;
-  codex: Codex | null;
-  claude: Claude | null;
-  kimi: Kimi | null;
-  xai: Xai | null;
-  antigravity: Antigravity | null;
-};
-
-const policyForSupplier = (
-  policy: FormPolicy,
-  supplier: AccountPoolEnvironment["supplier"],
-  canEditCompatibleIdentity: boolean,
-): AccountPolicy => {
-  const {
-    compatible_identity: compatibleIdentity,
-    codex: parsedCodex,
-    claude: parsedClaude,
-    kimi: parsedKimi,
-    xai: parsedXai,
-    antigravity: parsedAntigravity,
-    ...rest
-  } = policy;
-  return {
-    ...rest,
-    ...(canEditCompatibleIdentity && compatibleIdentity ? { compatible_identity: compatibleIdentity } : {}),
-    ...(supplier === "openai_codex" && parsedCodex ? { codex: parsedCodex } : {}),
-    ...(supplier === "anthropic_claude" && parsedClaude ? { claude: parsedClaude } : {}),
-    ...(supplier === "kimi" && parsedKimi ? { kimi: parsedKimi } : {}),
-    ...(supplier === "xai" && parsedXai ? { xai: parsedXai } : {}),
-    ...(supplier === "google_antigravity" && parsedAntigravity ? { antigravity: parsedAntigravity } : {}),
-  };
-};
-
-const compatibleIdentityDefaults: CompatibleIdentity = {
-  stable_client_identity: false,
-  protect_user_identifiers: false,
-  custom_metadata_verified: false,
-};
-const normalizeCompatibleIdentity = (
-  identity: CompatibleIdentity | null | undefined,
-): CompatibleIdentity | undefined => {
-  if (!identity) return undefined;
-  const stable = identity.stable_client_identity === true;
-  const protect = identity.protect_user_identifiers === true;
-  if (!stable && !protect) return undefined;
-  return {
-    stable_client_identity: stable,
-    protect_user_identifiers: protect,
-    custom_metadata_verified: protect && identity.custom_metadata_verified === true,
-  };
-};
-const codexDefaults: Codex = {
-  allow_valid_access_after_refresh_failure: false,
-  identity_fingerprint_mode: "off",
-  cli_only: false,
-  allow_app_server: false,
-  allow_app_server_clients: [],
-  responses_compact_enabled: false,
-  identity_confuse: false,
-  disable_codex_cloaking: false,
-};
-const claudeDefaults: Claude = {
-  fingerprint_profile: "inherit",
-  cloak_mode: "auto",
-  rebuild_mid_system_message: false,
-};
-const kimiDefaults: Kimi = { fingerprint_profile: "inherit" };
-const xaiDefaults: Xai = { inject_x_search: false };
-const antigravityDefaults: Antigravity = {
-  sensitive_words: [],
-  signature_cache_enabled: true,
-  signature_bypass_strict: false,
-};
-const capabilityDescriptions: Partial<Record<NonNullable<PolicyView["capabilities"]>[number]["name"], string>> = {
-  routing: "使用 LiteLLM 原生设置；旧卡片路由字段不决定当前跨卡路由",
-  retry: "使用 LiteLLM 原生重试设置",
-  plan_expiry: "在 LiteLLM Router Settings 中设置套餐、额度和到期时间偏好",
-  provider_settings: "同步到供应商运行环境，以上方同步结果为准",
-};
-const defaults: FormPolicy = {
-  tags: [],
-  group: "",
-  account_ids: [],
-  excluded_models: [],
-  model_aliases: [],
-  routing: {
-    strategy: "auto",
-    priority: 0,
-    weight: 1,
-    is_backup: false,
-    preferred_account_ids: [],
-    session_affinity: false,
-    session_affinity_ttl: 3600,
-    quota_reserve_percent: 0,
-    quota_reserve_5h_percent: null,
-    quota_reserve_weekly_percent: null,
-    quota_snapshot_max_age: 300,
-    token_budget_limit: null,
-    token_budget_window_seconds: 3600,
-    max_attempts: 1,
-    retryable_statuses: [408, 429, 500, 502, 503, 504, 529],
-    backoff_ms: 1000,
-    fallback_enabled: true,
-  },
-  transport: {
-    supported_protocols: null,
-    passthrough_enabled: false,
-    image_generation: "inherit",
-    websocket: "inherit",
-    request_timeout_seconds: 120,
-    read_timeout_seconds: null,
-    debug_log_enabled: false,
-  },
-  codex: null,
-  claude: null,
-  kimi: null,
-  xai: null,
-  antigravity: null,
-};
-
-const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
-const POLICY_SECTION_LABELS = {
-  overview: "accountPool.policy.sectionOverview",
-  routing: "accountPool.policy.sectionRouting",
-  quotaModels: "accountPool.policy.sectionQuotaModels",
-  transport: "accountPool.policy.transport",
-  provider: "accountPool.policy.provider",
-} as const;
-
 const FieldCard = ({ children, className = "" }: { children: ReactNode; className?: string }) => (
-  <div className={`min-w-0 rounded-lg border border-border bg-background p-4 ${className}`}>{children}</div>
+  <div
+    className={`min-w-0 rounded-xl border border-border/80 bg-card/70 p-4 transition-colors hover:border-border ${className}`}
+  >
+    {children}
+  </div>
 );
 
 export function RuntimePolicyDialog({
@@ -208,6 +87,7 @@ export function RuntimePolicyDialog({
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const family = accountPoolFamilyKind(environment);
   const queryOptions = {
     queryKey: accountPoolQueryKeys.policy(accessToken, environment.id),
     queryFn: () => getAccountPolicy(accessToken, environment.id),
@@ -218,7 +98,10 @@ export function RuntimePolicyDialog({
     initialDataUpdatedAt: 0,
   };
   const query = useQuery(queryOptions);
-  const options = buildAccountPoolPolicyOptions(environment, environments, policies);
+  const options = useMemo(
+    () => buildAccountPoolPolicyOptions(environment, environments, policies),
+    [environment, environments, policies],
+  );
   const save = async (policy: AccountPolicy, version: number) => {
     try {
       const saved = await saveAccountPolicy(accessToken, environment.id, version, policy);
@@ -234,20 +117,29 @@ export function RuntimePolicyDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && confirmDiscardChanges() && onClose()}>
       <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
-        <DialogHeader className="shrink-0 border-b border-border px-6 pt-5 pb-3 pr-12">
-          <DialogTitle>{t("accountPool.policy.title", { name: environment.name })}</DialogTitle>
-          <DialogDescription>{t("accountPool.policy.cardScopedDescription")}</DialogDescription>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="w-fit"
-            onClick={() => {
-              if (confirmDiscardChanges()) onOpenRuntimeConfig();
-            }}
-          >
-            {t("accountPool.policy.openRuntimeConfig")}
-          </Button>
+        <DialogHeader className="shrink-0 border-b border-border bg-muted/15 px-6 pt-5 pb-4 pr-12">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-3">
+              <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background">
+                <AccountPoolSupplierLogo supplier={family} className="size-5 shrink-0" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <DialogTitle>{t("accountPool.policy.title", { name: environment.name })}</DialogTitle>
+                <DialogDescription>{t("accountPool.policy.cardScopedDescription")}</DialogDescription>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-fit shrink-0"
+              onClick={() => {
+                if (confirmDiscardChanges()) onOpenRuntimeConfig();
+              }}
+            >
+              {t("accountPool.policy.openRuntimeConfig")}
+            </Button>
+          </div>
         </DialogHeader>
         <div className="min-h-0 overflow-y-auto overscroll-contain px-6 scroll-pt-24 scroll-pb-20 max-[360px]:scroll-pt-36 sm:scroll-pt-16">
           {query.isPending && <p className="py-6">{t("accountPool.management.loading")}</p>}
@@ -306,6 +198,7 @@ function PolicyForm({
   };
   const [policy, setPolicy] = useState<FormPolicy>(initial);
   const [busy, setBusy] = useState(false);
+  const [activeSection, setActiveSection] = useState<keyof typeof POLICY_SECTION_LABELS>("overview");
   const [aliases, setAliases] = useState(policy.model_aliases.map((item) => `${item.alias}=${item.target}`).join(", "));
   const [base, setBase] = useState(value);
   const [baseline, setBaseline] = useState(initial);
@@ -324,43 +217,71 @@ function PolicyForm({
   const kimi = policy.kimi ?? kimiDefaults;
   const xai = policy.xai ?? xaiDefaults;
   const antigravity = policy.antigravity ?? antigravityDefaults;
-  const groupOptions = options.groups.map((value) => ({
-    label: value,
-    value,
-  }));
+  const groupOptions = useMemo(
+    () =>
+      options.groups.map((item) => ({
+        label: item,
+        value: item,
+      })),
+    [options.groups],
+  );
   const selectedGroup = groupOptions.find((option) => option.value === policy.group) ?? null;
   const list = (input: string) =>
     input
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean);
-  const updateRouting = <K extends keyof Routing>(field: K, next: Routing[K]) =>
-    setPolicy((current) => ({ ...current, routing: { ...current.routing, [field]: next } }));
-  const updateTransport = <K extends keyof Transport>(field: K, next: Transport[K]) =>
-    setPolicy((current) => ({ ...current, transport: { ...current.transport, [field]: next } }));
-  const updateCodex = <K extends keyof Codex>(field: K, next: Codex[K]) =>
-    setPolicy((current) => ({ ...current, codex: { ...(current.codex ?? codexDefaults), [field]: next } }));
-  const updateCompatibleIdentity = (field: keyof CompatibleIdentity, next: boolean) =>
-    setPolicy((current) => ({
-      ...current,
-      compatible_identity: normalizeCompatibleIdentity({
-        ...compatibleIdentityDefaults,
-        ...current.compatible_identity,
-        [field]: next,
-        ...(field === "protect_user_identifiers" ? { custom_metadata_verified: false } : {}),
-      }),
-    }));
-  const updateClaude = <K extends keyof Claude>(field: K, next: Claude[K]) =>
-    setPolicy((current) => ({ ...current, claude: { ...(current.claude ?? claudeDefaults), [field]: next } }));
-  const updateKimi = <K extends keyof Kimi>(field: K, next: Kimi[K]) =>
-    setPolicy((current) => ({ ...current, kimi: { ...(current.kimi ?? kimiDefaults), [field]: next } }));
-  const updateXai = <K extends keyof Xai>(field: K, next: Xai[K]) =>
-    setPolicy((current) => ({ ...current, xai: { ...(current.xai ?? xaiDefaults), [field]: next } }));
-  const updateAntigravity = <K extends keyof Antigravity>(field: K, next: Antigravity[K]) =>
-    setPolicy((current) => ({
-      ...current,
-      antigravity: { ...(current.antigravity ?? antigravityDefaults), [field]: next },
-    }));
+  const updateRouting = useCallback(
+    <K extends keyof Routing>(field: K, next: Routing[K]) =>
+      setPolicy((current) => ({ ...current, routing: { ...current.routing, [field]: next } })),
+    [],
+  );
+  const updateTransport = useCallback(
+    <K extends keyof Transport>(field: K, next: Transport[K]) =>
+      setPolicy((current) => ({ ...current, transport: { ...current.transport, [field]: next } })),
+    [],
+  );
+  const updateCodex = useCallback(
+    <K extends keyof Codex>(field: K, next: Codex[K]) =>
+      setPolicy((current) => ({ ...current, codex: { ...(current.codex ?? codexDefaults), [field]: next } })),
+    [],
+  );
+  const updateCompatibleIdentity = useCallback(
+    (field: keyof CompatibleIdentity, next: boolean) =>
+      setPolicy((current) => ({
+        ...current,
+        compatible_identity: normalizeCompatibleIdentity({
+          ...compatibleIdentityDefaults,
+          ...current.compatible_identity,
+          [field]: next,
+          ...(field === "protect_user_identifiers" ? { custom_metadata_verified: false } : {}),
+        }),
+      })),
+    [],
+  );
+  const updateClaude = useCallback(
+    <K extends keyof Claude>(field: K, next: Claude[K]) =>
+      setPolicy((current) => ({ ...current, claude: { ...(current.claude ?? claudeDefaults), [field]: next } })),
+    [],
+  );
+  const updateKimi = useCallback(
+    <K extends keyof Kimi>(field: K, next: Kimi[K]) =>
+      setPolicy((current) => ({ ...current, kimi: { ...(current.kimi ?? kimiDefaults), [field]: next } })),
+    [],
+  );
+  const updateXai = useCallback(
+    <K extends keyof Xai>(field: K, next: Xai[K]) =>
+      setPolicy((current) => ({ ...current, xai: { ...(current.xai ?? xaiDefaults), [field]: next } })),
+    [],
+  );
+  const updateAntigravity = useCallback(
+    <K extends keyof Antigravity>(field: K, next: Antigravity[K]) =>
+      setPolicy((current) => ({
+        ...current,
+        antigravity: { ...(current.antigravity ?? antigravityDefaults), [field]: next },
+      })),
+    [],
+  );
   const description = (field: string) => t(`accountPool.policy.descriptions.${field}`);
   const textField = (label: string, descriptionText: string, current: string, change: (next: string) => void) => (
     <FieldCard>
@@ -557,27 +478,45 @@ function PolicyForm({
       setBusy(false);
     }
   };
-  const jumpToSection = (section: string) => {
+  const jumpToSection = (section: keyof typeof POLICY_SECTION_LABELS) => {
+    setActiveSection(section);
     const heading = document.getElementById(`${sectionId}-${section}`);
-    heading?.scrollIntoView?.({ block: "start" });
+    heading?.scrollIntoView?.({ block: "start", behavior: "smooth" });
     heading?.focus({ preventScroll: true });
   };
   const sectionHeading = (section: keyof typeof POLICY_SECTION_LABELS) => (
-    <h3 id={`${sectionId}-${section}`} tabIndex={-1} className="font-medium">
+    <h3 id={`${sectionId}-${section}`} tabIndex={-1} className="text-sm font-semibold tracking-tight">
       {t(POLICY_SECTION_LABELS[section])}
     </h3>
   );
+  const resetDraft = () => {
+    setPolicy(baseline);
+    setAliases(initialAliases(baseline));
+  };
   return (
     <form className="grid gap-4" onSubmit={handleSubmit}>
       <nav
         aria-label={t("accountPool.policy.sectionNavigation")}
-        className="sticky top-0 z-sticky -mx-6 flex flex-wrap gap-1.5 border-b border-border bg-popover px-6 py-2"
+        className="sticky top-0 z-sticky -mx-6 flex flex-wrap gap-1.5 border-b border-border bg-popover/95 px-6 py-2.5 backdrop-blur"
       >
-        {Object.entries(POLICY_SECTION_LABELS).map(([section, label]) => (
-          <Button key={section} type="button" variant="outline" size="sm" onClick={() => jumpToSection(section)}>
-            {t(label)}
-          </Button>
-        ))}
+        {(Object.entries(POLICY_SECTION_LABELS) as [keyof typeof POLICY_SECTION_LABELS, string][]).map(
+          ([section, label]) => (
+            <Button
+              key={section}
+              type="button"
+              variant="outline"
+              size="sm"
+              className={
+                activeSection === section
+                  ? "border-blue-500/50 bg-blue-500/10 text-blue-700 hover:bg-blue-500/15 dark:text-blue-300"
+                  : undefined
+              }
+              onClick={() => jumpToSection(section)}
+            >
+              {t(label)}
+            </Button>
+          ),
+        )}
       </nav>
       {sectionHeading("overview")}
       <div className="grid gap-3 sm:grid-cols-2">
@@ -796,11 +735,26 @@ function PolicyForm({
           />
         </div>
       </section>
-      <div className="sticky bottom-0 z-sticky -mx-6 flex items-center justify-between gap-3 border-t border-border bg-popover/95 px-6 py-4 backdrop-blur">
-        <p className="text-xs text-muted-foreground">{t("accountPool.policy.version", { version: base.version })}</p>
-        <Button type="submit" disabled={busy}>
-          {t(busy ? "accountPool.config.saving" : "accountPool.config.save")}
-        </Button>
+      <div className="sticky bottom-0 z-sticky -mx-6 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-popover/95 px-6 py-3.5 backdrop-blur">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
+          <span>{t("accountPool.policy.version", { version: base.version })}</span>
+          {edited && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-800 dark:text-amber-300">
+              <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+              {t("accountPool.policy.unsavedChanges")}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {edited && (
+            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={resetDraft}>
+              {t("accountPool.policy.discardDraft")}
+            </Button>
+          )}
+          <Button type="submit" disabled={busy}>
+            {t(busy ? "accountPool.config.saving" : "accountPool.config.save")}
+          </Button>
+        </div>
       </div>
     </form>
   );

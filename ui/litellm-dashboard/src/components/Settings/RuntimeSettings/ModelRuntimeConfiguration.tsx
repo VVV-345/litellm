@@ -45,6 +45,7 @@ export default function ModelRuntimeConfiguration({ accountId }: { accountId: st
           environment={account}
           open
           onOpenChange={(open) => !open && setEditing(null)}
+          onOpenPolicy={() => setEditing("policy")}
           onRefresh={() => void accounts.refetch()}
           onSaved={() => {
             setEditing(null);

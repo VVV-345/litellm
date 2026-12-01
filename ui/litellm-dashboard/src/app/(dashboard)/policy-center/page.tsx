@@ -31,7 +31,8 @@ import { accountPoolPolicyOptions } from "@/features/account-pool/hooks/accountP
 import { accountPoolQueryKeys } from "@/features/account-pool/hooks/accountPoolQueryKeys";
 import { useAccountPoolQuery } from "@/features/account-pool/hooks/useAccountPoolQuery";
 import { canManageAccountPool } from "@/features/account-pool/utils/AccountPoolPermissions";
-import type { AccountPoolEnvironment } from "@/features/account-pool/utils/AccountPoolTypes";
+import { accountPoolFamilyKind, type AccountPoolEnvironment } from "@/features/account-pool/utils/AccountPoolTypes";
+import { AccountPoolSupplierLogo } from "@/features/account-pool/components/providers/AccountPoolSupplierLogo";
 import { toast } from "@/lib/toast";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -521,23 +522,33 @@ export default function PolicyCenterPage() {
                   {cards.map((card) => {
                     const policy = policyByCard.get(card.id);
                     const independentCard = (policy?.version ?? 0) > 0;
+                    const failoverDisabled = policy?.policy?.routing?.fallback_enabled === false;
                     return (
                       <div
                         key={card.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded border px-3 py-2"
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-card/60 px-3.5 py-2.5 transition-colors hover:border-border"
                       >
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <AccountPoolSupplierLogo supplier={accountPoolFamilyKind(card)} className="size-4 shrink-0" />
                           <span className="font-medium">{card.name}</span>
                           <Badge variant={independentCard ? "secondary" : "outline"}>
                             {independentCard ? `独立配置 v${policy?.version}` : "继承全局"}
                           </Badge>
+                          {failoverDisabled && (
+                            <Badge
+                              variant="outline"
+                              className="border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                            >
+                              未开换卡
+                            </Badge>
+                          )}
                         </div>
                         <div className="flex flex-wrap gap-2">
-                          <Button variant="outline" onClick={() => setPolicyCard(card)}>
+                          <Button variant="outline" size="sm" onClick={() => setPolicyCard(card)}>
                             {independentCard ? "编辑独立配置" : "设为独立配置"}
                           </Button>
                           {independentCard && (
-                            <Button variant="outline" onClick={() => resetPolicy(card.id, card.name)}>
+                            <Button variant="outline" size="sm" onClick={() => resetPolicy(card.id, card.name)}>
                               回归全局
                             </Button>
                           )}
@@ -578,6 +589,10 @@ export default function PolicyCenterPage() {
           environment={runtimeCard}
           open
           onOpenChange={(open) => !open && setRuntimeCard(null)}
+          onOpenPolicy={() => {
+            setPolicyCard(runtimeCard);
+            setRuntimeCard(null);
+          }}
           onRefresh={async () => {
             await queryClient.invalidateQueries({ queryKey: accountPoolQueryKeys.environmentsRoot });
           }}

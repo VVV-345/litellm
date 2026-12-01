@@ -38,7 +38,8 @@ import {
   validateProxyProfileSelection,
 } from "@/features/account-pool/utils/AccountPoolValidation";
 import { toUpdateRequest } from "@/features/account-pool/utils/AccountPoolTypes";
-import type { AccountPoolEnvironment, AccountPoolUpdateRequest } from "@/features/account-pool/utils/AccountPoolTypes";
+import { accountPoolFamilyKind, type AccountPoolEnvironment, type AccountPoolUpdateRequest } from "@/features/account-pool/utils/AccountPoolTypes";
+import { AccountPoolSupplierLogo } from "@/features/account-pool/components/providers/AccountPoolSupplierLogo";
 import { useProxyGatewayQuery } from "@/features/account-pool/hooks/useProxyGateways";
 import { accountPoolProxyProfileOptions } from "@/features/account-pool/hooks/accountPoolOptions";
 import { RuntimeModelChoices, useRuntimeModelCatalog } from "./RuntimeModelChoices";
@@ -50,6 +51,7 @@ interface RuntimeConfigDialogProps {
   onOpenChange: (open: boolean) => void;
   onRefresh: () => void;
   onSaved: (environment: AccountPoolEnvironment) => void;
+  onOpenPolicy?: () => void;
 }
 
 export const RuntimeConfigDialog = ({
@@ -59,8 +61,10 @@ export const RuntimeConfigDialog = ({
   onOpenChange,
   onRefresh,
   onSaved,
+  onOpenPolicy,
 }: RuntimeConfigDialogProps) => {
   const { t, i18n } = useTranslation();
+  const family = accountPoolFamilyKind(environment);
   const [form, setForm] = useState<AccountPoolUpdateRequest>(() => toUpdateRequest(environment));
   const [saving, setSaving] = useState(false);
   const [initialForm, setInitialForm] = useState(() => toUpdateRequest(environment));
@@ -150,31 +154,55 @@ export const RuntimeConfigDialog = ({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{t("accountPool.config.title")}</DialogTitle>
-          <DialogDescription>{t("accountPool.config.description")}</DialogDescription>
-        </DialogHeader>
-        {lifecycleDisabled && (
-          <p
-            className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm text-muted-foreground"
-            role="status"
-          >
-            {t("accountPool.config.lifecycleDisabled")}
-          </p>
-        )}
-        {
-          <div className="grid gap-6">
-            <div className="grid gap-2">
-              <Label htmlFor="account-pool-config-name">{t("accountPool.config.name")}</Label>
-              <Input
-                id="account-pool-config-name"
-                value={form.name}
-                onChange={(event) => update("name", event.target.value)}
-                disabled={saving || lifecycleDisabled}
-                maxLength={80}
-              />
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+        <DialogHeader className="shrink-0 border-b border-border bg-muted/15 px-6 pt-5 pb-4 pr-12">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-3">
+              <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background">
+                <AccountPoolSupplierLogo supplier={family} className="size-5 shrink-0" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <DialogTitle>{t("accountPool.config.title")}</DialogTitle>
+                <DialogDescription>{t("accountPool.config.description")}</DialogDescription>
+              </div>
             </div>
+            {onOpenPolicy && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-fit shrink-0"
+                onClick={() => {
+                  if (confirmDiscardChanges()) onOpenPolicy();
+                }}
+              >
+                {t("accountPool.policy.openCardPolicy")}
+              </Button>
+            )}
+          </div>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5">
+          {lifecycleDisabled && (
+            <p
+              className="mb-4 rounded-xl border border-border bg-muted/30 px-3.5 py-2.5 text-sm text-muted-foreground"
+              role="status"
+            >
+              {t("accountPool.config.lifecycleDisabled")}
+            </p>
+          )}
+          <div className="grid gap-5">
+            <section className="grid gap-4 rounded-xl border border-border/80 bg-card/60 p-4">
+              <h3 className="text-sm font-semibold tracking-tight">{t("accountPool.config.sectionBasic")}</h3>
+              <div className="grid gap-2">
+                <Label htmlFor="account-pool-config-name">{t("accountPool.config.name")}</Label>
+                <Input
+                  id="account-pool-config-name"
+                  value={form.name}
+                  onChange={(event) => update("name", event.target.value)}
+                  disabled={saving || lifecycleDisabled}
+                  maxLength={80}
+                />
+              </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="grid gap-2">
                 <Label htmlFor="account-pool-concurrency">{concurrencyLimitLabel(t)}</Label>
@@ -215,7 +243,7 @@ export const RuntimeConfigDialog = ({
                 />
               </div>
             </div>
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-3">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-3">
               <div>
                 <Label htmlFor="account-pool-cooldown">{t("accountPool.config.manualCooldown")}</Label>
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -229,7 +257,9 @@ export const RuntimeConfigDialog = ({
                 disabled={saving || lifecycleDisabled}
               />
             </div>
-            <div className="grid gap-2">
+            </section>
+            <section className="grid gap-2 rounded-xl border border-border/80 bg-card/60 p-4">
+              <h3 className="text-sm font-semibold tracking-tight">{t("accountPool.config.sectionProxy")}</h3>
               <Label>{t("accountPool.config.outboundProxy")}</Label>
               <Select value={form.proxy_mode} onValueChange={handleProxyModeChange}>
                 <SelectTrigger className="w-full" disabled={saving || lifecycleDisabled}>
@@ -294,22 +324,24 @@ export const RuntimeConfigDialog = ({
                   </Select>
                 </>
               )}
-            </div>
-            <RuntimeModelChoices
-              catalog={modelCatalog}
-              selected={form.enabled_models}
-              disabled={saving || lifecycleDisabled || accessToken === null}
-              onChange={(models) => update("enabled_models", models)}
-            />
-            <div className="grid gap-3 rounded-md border border-border p-3">
-              <div className="flex items-center justify-between gap-3">
+            </section>
+            <section className="rounded-xl border border-border/80 bg-card/60 p-4">
+              <RuntimeModelChoices
+                catalog={modelCatalog}
+                selected={form.enabled_models}
+                disabled={saving || lifecycleDisabled || accessToken === null}
+                onChange={(models) => update("enabled_models", models)}
+              />
+            </section>
+            <section className="grid gap-3 rounded-xl border border-border/80 bg-muted/15 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="text-sm font-medium">{t("accountPool.config.currentQuota")}</p>
+                  <p className="text-sm font-semibold">{t("accountPool.config.currentQuota")}</p>
                   <p className="text-xs text-muted-foreground">
                     {t("accountPool.config.mostConstrainedWindow", { quota: formatQuota(t, quotaWindow) })}
                   </p>
                 </div>
-                <p className="text-sm text-muted-foreground">
+                <p className="text-xs tabular-nums text-muted-foreground">
                   {t("accountPool.config.resetsAt", {
                     time: formatDateTime(quotaWindow?.resets_at, i18n.language),
                   })}
@@ -319,7 +351,7 @@ export const RuntimeConfigDialog = ({
                 <div key={row.key} className="grid gap-2">
                   <div className="flex justify-between text-xs">
                     <span>{row.label}</span>
-                    <span>
+                    <span className="tabular-nums">
                       {row.quota.windows.length
                         ? formatQuota(t, row.quota.windows[0])
                         : t("accountPool.config.notObserved")}
@@ -328,7 +360,7 @@ export const RuntimeConfigDialog = ({
                   {row.quota.windows.map((window) => (
                     <div
                       key={`${row.key}-${window.name}`}
-                      className="flex justify-between text-xs text-muted-foreground"
+                      className="flex justify-between text-xs tabular-nums text-muted-foreground"
                     >
                       <span>{window.name}</span>
                       <span>
@@ -339,21 +371,38 @@ export const RuntimeConfigDialog = ({
                   ))}
                 </div>
               ))}
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => { if (confirmDiscardChanges()) onOpenChange(false); }} disabled={saving}>
-                {t("accountPool.cancel")}
-              </Button>
-              <Button
-                type="button"
-                onClick={() => void handleSave()}
-                disabled={saving || lifecycleDisabled || profilesLoading || !form.name.trim()}
-              >
-                {saving ? t("accountPool.config.saving") : t("accountPool.config.save")}
-              </Button>
-            </DialogFooter>
+            </section>
           </div>
-        }
+        </div>
+        <DialogFooter className="shrink-0 items-center justify-between border-t border-border bg-popover/95 px-6 py-3.5 backdrop-blur sm:justify-between">
+          <div>
+            {dirty && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300">
+                <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                {t("accountPool.policy.unsavedChanges")}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                if (confirmDiscardChanges()) onOpenChange(false);
+              }}
+              disabled={saving}
+            >
+              {t("accountPool.cancel")}
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void handleSave()}
+              disabled={saving || lifecycleDisabled || profilesLoading || !form.name.trim()}
+            >
+              {saving ? t("accountPool.config.saving") : t("accountPool.config.save")}
+            </Button>
+          </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
