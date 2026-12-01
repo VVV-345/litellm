@@ -51,11 +51,11 @@ GLM 标准与 Coding 地址的 Chat 请求都会把 `max_completion_tokens` 等�
 
 | 入口 | 工具调用 | 推理参数 | 验收边界 |
 | --- | --- | --- | --- |
-| Chat | 原生 Chat 结构透传，工具字段及流式工具事件回归通过 | 标准 GLM 受管部署允许 `reasoning_effort`、`thinking`，后者使用 OpenAI SDK 的 `extra_body` 原值进入 JSON 请求体，不丢弃 `clear_thinking` 等嵌套字段 | 普通 Chat、流式和卡片 Chat 模型测试本地通过；推理字段本地传输回归通过，实际模型可接受的取值仍由上游校验 |
+| Chat | 原生 Chat 结构透传，工具字段及流式工具事件回归通过 | 标准 GLM 与 Coding Plan 受管部署均放行 `reasoning_effort`、`thinking`，后者使用 OpenAI SDK 的 `extra_body` 原值进入 JSON 请求体，不丢弃 `clear_thinking` 等嵌套字段 | 普通 Chat、流式和卡片 Chat 模型测试本地通过；推理字段本地传输回归通过，实际模型可接受的取值仍由上游校验 |
 | Responses | 本预设未获支持验证，无 Chat 协议转换 | 同样未获支持验证；请求原样转发，不能静默丢弃 | 模拟上游拒绝必须返回失败，不冒充成功；真实上游未验收 |
-| Messages | 网关转换：虚拟 Key 经 LiteLLM 转为 Responses，工具结构随之转换；直接卡片 Key 则原样转发 Messages | 不再把精确 `thinking.budget_tokens` 悄悄近似为推理强度；此标准 GLM 部署在无法无损转换 `thinking` 时明确返回 400，建议改用 Chat | 本预设不承诺支持；模拟上游拒绝必须返回失败，真实上游未验收 |
+| Messages | 网关转换：即使未手动配置 `supported_protocols`，标准 GLM 与 Coding Plan 的虚拟 Key `/v1/messages`（不带 `thinking`）默认转为 Chat Completions，工具结构随之转换；直接卡片 Key 或显式启用 `/v1/messages` 透传时原样转发 | 不再把精确 `thinking.budget_tokens` 悄悄近似为推理强度；标准 GLM 与 Coding Plan 部署在无法无损转换 `thinking` 时均在发送上游前明确返回 400，建议改用 Chat | 本预设不承诺支持；模拟上游拒绝必须返回失败，真实上游未验收 |
 
-[Z.AI Chat 参数文档](https://docs.z.ai/api-reference/llm/chat-completion)描述了工具及模型相关的思考参数，但文档支持不等于本项目全链路实测。仅标准 GLM 地址的受管部署自动放行两个推理字段，不按模型名称猜测，不设置 `drop_params`；普通兼容卡片、Coding 地址不自动放行。切换回通用地址时撤销本次自动放行并恢复原有白名单，保留原来的其他参数。后续如需三协议完整适配，应单独设计并以获准的标准测试 Key 验证
+[Z.AI Chat 参数文档](https://docs.z.ai/api-reference/llm/chat-completion)描述了工具及模型相关的思考参数，但文档支持不等于本项目全链路实测。当前标准 GLM 与 Coding Plan 地址的受管部署自动放行两个推理字段，不按模型名称猜测，不设置 `drop_params`；普通兼容卡片不自动放行。切换回通用地址时撤销本次自动放行并恢复原有白名单，保留原来的其他参数。后续如需三协议完整适配，应单独设计并以获准的标准测试 Key 验证
 
 真实上游未验收：此次没有获准使用的 GLM 标准测试 Key，实际打到 GLM 上游的调用为 0。没有 Docker 构建、生产部署或配置修改
 
@@ -77,5 +77,5 @@ Chat 测试把 `finish_reason` 为 `stop` 或 `length`、且响应里存在可�
 
 连接失败同样给出可操作信息：消息里附上脱敏后的上游摘要（URL 整体替换为 `[url]`，`Bearer`、`sk-` 前缀和 `key=` / `token=` 之类赋值一律脱敏，最长 400 字符）。上游的具体 400 原因（例如不支持的参数或请求头）会直接出现在卡片的测试结果里，不再只有「检查请求日志」
 
-`max_completion_tokens` 到标准 GLM `max_tokens` 的转换现在同时覆盖 `/api/paas/v4` 与 `/api/coding/paas/v4`；推理字段 `reasoning_effort` / `thinking` 的白名单仍只对标准地址生效，Coding 地址不会因此自动放行推理参数
+`max_completion_tokens` 到标准 GLM `max_tokens` 的转换以及 `reasoning_effort` / `thinking` 白名单与默认 Messages -> Chat 保护现在同时覆盖 `/api/paas/v4` 与 `/api/coding/paas/v4`（无原生 Messages 路由时带 `thinking` 仍会返回 400 提示改用 Chat，避免静默丢失精确思考预算）。
 

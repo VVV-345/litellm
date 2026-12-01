@@ -7166,6 +7166,7 @@ class Router:
         from litellm.proxy.management_endpoints.account_pool_failover import exception_failure, exception_header
         from litellm.proxy.management_endpoints.account_pool_integration import pool_identity
         from litellm.proxy.management_endpoints.account_pool_native_routing import (
+            cooldown_failed_deployment,
             deplete_failed_deployment,
             exhausted_snapshot,
             preflight_rejected,
@@ -7305,6 +7306,8 @@ class Router:
             # 仅在真实额度耗尽时立即标记零额度，避免并发满或短暂异常把健康卡误打死。
             if failure_kind == "quota_exhausted" or (depleted_settings is not None and not preflight):
                 deplete_failed_deployment(e, quota_deployments, original_model_group)
+            elif unavailable_settings is not None:
+                cooldown_failed_deployment(e, quota_deployments, original_model_group)
             # 网关执行前拒绝说明该卡当下不可用，即使未开启额度换卡也应排除它并重试其他卡。
             switch_cards: Final = (
                 (quota_settings.quota_switch_project or preflight)

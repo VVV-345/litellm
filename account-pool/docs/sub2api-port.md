@@ -23,17 +23,17 @@ Cloudflare 1010 对照 [e0fa4b94f9b962949da039c09e63968358324e26](https://github
 | 情况 | 行为 |
 | --- | --- |
 | 明确额度耗尽、Codex 窗口用量达到 100%、429 返回重置时间 | 跳过同卡重试，按照已有额度切换开关选下一张授权卡片，保留上游 reset 冷却 |
-| 普通 429 | 按原有 `max_attempts` 先重试同卡，等待 Retry-After，不再一律先写 60 秒冷却 |
+| 普通 429 | 按原有 `max_attempts` 先重试同卡，等待 Retry-After，不再一律先写 60 秒冷却；多卡池耗尽预算切换后触发短期快照隔离 |
 | 容量降载（`upstream_unavailable`、同卡、冷却为 0） | 同卡重试，等待请求级 Retry-After 或 Retry-After-Ms，向上取整后封顶 8 秒 |
 | 403 且命中 Cloudflare 1010 或 browser_signature_banned | 记为 `upstream_unavailable`、同卡、冷却 0，但 403 不在可重试状态里，所以不发起下一次请求，也不换号。`upstream_code` 写成 `cloudflare_1010`，`retry_after_seconds` 写成 0。管理面 finish 不写 300 秒账号冷却，也不写模型冷却 |
-| 连接失败或已确认的临时上游错误 | 在安全边界内重试，同卡预算耗尽后按 `fallback_enabled` 换号 |
-| model_not_found、CLIProxyAPI auth_unavailable/auth_not_found/model_cooldown | 该卡当前不可用，避免消耗无意义的同卡重试，允许已有范围内换号 |
+| 连接失败或已确认的临时上游错误 | 默认 `retryable_statuses` 含 `(408, 429, 500, 502, 503, 504, 529)`；响应开始前的连接错误与 `RemoteProtocolError` 及可重放/客户端工具可重放请求在同卡预算耗尽后按 `fallback_enabled` 换号，并为故障卡写入 15 秒短冷却 |
+| model_not_found、CLIProxyAPI auth_unavailable/auth_not_found/model_cooldown | 该卡当前不可用，避免消耗无意义的同卡重试，允许已有范围内换号，并为 `model_unavailable` 写入 60 秒模型冷却（`account_unavailable` 若来自 401/402/403 由控制面写 300 秒整卡冷却） |
 | 上下文超限、内容或 cyber policy 拒绝 | 不换号，不把拒绝计为账号健康故障 |
 | Manager 预检没有候选 | 保留原 HTTP 状态和消息，新增具体 code，区分额度、订阅、模型、策略和未知可用性 |
 | 额度未知或快照过期且保留额度策略要求新数据 | 不标记为已确认额度耗尽 |
 | 没有备用卡、绑定单卡、关闭相应切换开关 | 返回当前错误，不扩大密钥授权范围 |
 
-保留项目已有单卡 1 至 5 次、内部转发链最多 10 次的限制，跨卡仍受 Router `max_fallbacks` 限制。2 分钟是允许继续重试的窗口，带签名的内部票据传递同一个截止时间，换卡不能重置它；到期不再发起尝试。已经开始正常输出的流仍遵守原请求总超时和 read timeout，不因为重试窗口到期而截断。Provider Retry-After 超过剩余重试窗口时直接停止，不截短等待后强行请求
+保留项目已有单卡 1 至 5 次、内部转发链最多 10 次的限制，跨卡仍受 Router `max_fallbacks` 限制（默认策略弹窗与后端同样默认开启 `fallback_enabled=true`）。2 分钟是允许继续重试的窗口，带签名的内部票据传递同一个截止时间，换卡不能重置它；到期不再发起尝试。已经开始正常输出的流仍遵守原请求总超时和 read timeout，不因为重试窗口到期而截断。Provider Retry-After 超过剩余重试窗口时直接停止，不截短等待后强行请求
 
 指数退避上限为 8 秒，起始退避仍使用本项目原有配置，没有把上游 500 毫秒默认值强加到用户配置。持久化瞬时限流冷却在预算耗尽后取已有观察值、Retry-After 和 5 秒保守回退中的最大值；没有新分类字段的旧 Manager 请求保留旧行为。已知额度重置和管理员手动停用不被清除
 

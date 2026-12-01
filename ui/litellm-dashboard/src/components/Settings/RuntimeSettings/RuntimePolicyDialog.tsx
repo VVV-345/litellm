@@ -158,9 +158,9 @@ const defaults: FormPolicy = {
     token_budget_limit: null,
     token_budget_window_seconds: 3600,
     max_attempts: 1,
-    retryable_statuses: [429, 502, 503, 504],
+    retryable_statuses: [408, 429, 500, 502, 503, 504, 529],
     backoff_ms: 1000,
-    fallback_enabled: false,
+    fallback_enabled: true,
   },
   transport: {
     supported_protocols: null,
@@ -178,7 +178,7 @@ const defaults: FormPolicy = {
   antigravity: null,
 };
 
-const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
 const POLICY_SECTION_LABELS = {
   overview: "accountPool.policy.sectionOverview",
   routing: "accountPool.policy.sectionRouting",

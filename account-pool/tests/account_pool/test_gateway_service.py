@@ -1434,3 +1434,56 @@ async def test_completed_api_hook_uses_actual_lease_and_never_replaces_accountin
     await service.finish(request)
     assert calls == ([(card.id, "gpt-5", lease.request_id)] if expected else [])
     assert len(logs.events) == 1 and not leases.leases
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,reason,expected_cooldown",
+    [
+        (502, "upstream_unavailable", 15),
+        (404, "model_unavailable", 60),
+    ],
+)
+async def test_exhausted_unavailable_failure_sets_minimum_model_cooldown(
+    status: int, reason: Literal["upstream_unavailable", "model_unavailable"], expected_cooldown: int
+) -> None:
+    card: Final = _record(status=EnvironmentStatus.READY)
+    keys: Final = CardKeyService(MemoryKeys())
+    issued: Final = await keys.issue(card.id)
+    assert isinstance(issued, Success)
+    leases: Final = MemoryLeases()
+    service: Final = GatewayService(
+        keys,
+        MemoryRepository(card),
+        MemoryPolicies(),
+        leases,
+        ErrorLogService(MemoryLogs()),
+        gateway,
+    )
+    resolved: Final = await service.resolve(ResolveRequest(card_key=issued.value.key))
+    account: Final = resolved.candidates[0]
+    lease: Final = await service.acquire(
+        AcquireRequest(
+            card_key=issued.value.key,
+            account_id=card.id,
+            request_id=uuid4(),
+            model="gpt-5",
+            card_version=resolved.card_version,
+            policy_version=resolved.policy_version,
+            account_version=account.environment_version,
+            account_policy_version=account.policy_version,
+            timeout_seconds=30,
+            attempt=1,
+        )
+    )
+    await service.finish(
+        FinishRequest(
+            lease_id=lease.lease_id,
+            http_status=status,
+            message="upstream failed",
+            endpoint="/v1/responses",
+            failure_reason=reason,
+            retryable=False,
+        )
+    )
+    assert leases.model_cooldowns.get((card.id, "gpt-5"), 0) == expected_cooldown

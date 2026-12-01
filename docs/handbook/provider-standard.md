@@ -45,18 +45,18 @@ Dashboard 负责交互，LiteLLM 负责管理员鉴权和数据面入口，Manag
 
 已知例子：号池受管的 GLM 标准部署没有原生 Messages 路由时，经 LiteLLM Messages 处理器的请求只要携带非 `None` 的 `thinking`，就会在发往上游前返回 400，包括显式关闭；改 effort 或换同一部署上的模型都绕不过此判断。见 [GLM 三种入口的验证边界](account-pool-compact-ui.md)
 
-其他卡不共用这条 GLM 报错。例如 OpenCode 的兼容卡允许虚拟 Key 发 Messages，不等于一定转到 Chat：在默认 OpenAI 路由下，卡片协议快照明确排除 Responses 时走 Chat，没有快照时可能走 Responses。应将实际出口与[供应商为该模型列出的端点](https://opencode.ai/docs/console/models/)比对；先确定错误来自网关还是上游，再查套餐权限或限额
+其他卡不共用这条 GLM 报错。例如 OpenCode 的兼容卡允许虚拟 Key 发 Messages，不等于一定转到 Chat：在默认 OpenAI 路由下，卡片协议快照明确排除 Responses 时走 Chat，没有快照时可能走 Responses；而 GLM 标准站与 Coding Plan 的受管部署在虚拟 Key `/v1/messages`（不带 `thinking`）下默认走 Chat，不再依赖手工设置 `supported_protocols`。应将实际出口与[供应商为该模型列出的端点](https://opencode.ai/docs/console/models/)比对；先确定错误来自网关还是上游，再查套餐权限或限额
 
 ### 十一项风险：除了首轮成功还要测什么
 
 | 场景 | 验收点 |
 | --- | --- |
-| GLM 标准/Coding Messages | 无原生路由时带 `thinking` 在发送上游前返回 400；另测原生路由确实保留该字段 |
-| GLM Coding Plan | 检查实际 Base 和完整出口；错路径的模拟 404 不能当成官网实测；Chat `max_completion_tokens` 映射为 `max_tokens` |
-| 仅 Chat 的兼容卡 | 需在卡片策略中配置 `supported_protocols` 排除 `responses` 以确保 Messages 转 Chat；检查精确预算是否变成档位，服务端工具是否实际执行 |
-| Claude 旧会话 | 签名无效时，只在尚未输出且历史可安全重建时允许受限恢复 |
-| Codex / Responses 旧会话 | 分开测无效密文、过期服务端引用和压缩历史；不能丢弃唯一上下文后伪报恢复 |
-| Kimi 工具轮次 | 检查历史 assistant 工具调用的 `reasoning_content`；占位值不等于找回原思考 |
+| GLM 标准/Coding Messages | 无原生路由时带 `thinking` 在发送上游前返回 400；不带 `thinking` 的虚拟 Key Messages 默认走 Chat；另测原生路由确实保留该字段 |
+| GLM Coding Plan | 检查实际 Base 和完整出口；错路径的模拟 404 不能当成官网实测；Chat `max_completion_tokens` 映射为 `max_tokens`，且与标准站共用 Chat `reasoning_effort`/`thinking` 白名单 |
+| 仅 Chat 的兼容卡 | GLM 标准/Coding 站默认排除 Messages -> Responses；其余仅 Chat 兼容卡需在 `supported_protocols` 排除 `responses` 以确保 Messages 转 Chat；检查精确预算与服务端工具限制 |
+| Claude 旧会话 | 签名无效时，在尚未输出且历史可安全重建时允许受限恢复（含 Anthropic 客户端内建工具 `bash_*`/`text_editor_*`/`computer_*`），并记录失效 `thinking` 签名供同会话后续轮次精确前置清理 |
+| Codex / Responses 旧会话 | 分开测无效密文、过期服务端引用、网关内压缩与外站压缩历史；网关经手 `/v1/responses/compact` 记录短期可见影史供跨卡展开重建，外站陌生压缩密文与过期引用继续拒绝 |
+| Kimi 工具轮次 | 网关短期缓存自身观察到的真实 `reasoning_content`（含流式 delta），并在同 Key 下轮漏传时原值回补；缓存未命中或外站历史绝不填充假占位符 |
 | 入口协议禁用 | 区分选中卡拒绝（403）与虚拟 Key 预筛跳过该卡 |
 | 开启透传却发生转换 | 可信内部转发的入口与出口协议类别不一致时应为 400；不要外推到直接卡片 Key |
 | 工具历史不完整 | 工具调用与结果必须配对、顺序正确；有副作用或已输出时不要自动重放 |
@@ -121,14 +121,14 @@ Dashboard 调用 `POST /account_pool/environments/{id}/model-catalog`，由原�
 
 ### GLM、OpenCode 与通用兼容卡的出站身份
 
-在卡片的运行策略中单独保存以下选项，默认都关闭。它们在选中卡的 `openai_compatible` 推理出口生效，不需要换到 CLIProxyAPI，也不会改变其他卡。卡片 Key 和虚拟 Key 都要用实际出口验收
+无论是否开启下述选项，`openai_compatible` 推理出口**默认无条件剥离**网关私有路由头（`x-litellm-session-id`、`x-session-affinity`）、顶层 `litellm_metadata`，以及 `user_api_key*`、`account_pool_*`、`litellm_*`、`spend_logs_metadata` 等全部网关内部元数据键。在此基础上，可在卡片的运行策略中单独开启以下两项（默认关闭，不影响 CLIProxyAPI 与其他卡；卡片 Key 和虚拟 Key 均需用实际出口验收）：
 
 | 设置 | 开启后的行为 |
 | --- | --- |
-| 使用网关应用标识（`compatible_identity.stable_client_identity`） | HTTP 与 WebSocket 握手只发送一个真实的 `User-Agent: LiteLLM-Account-Pool`，并移除入站客户端 SDK 特征头（`x-stainless-*`、`originator`、`x-app`），保留卡片显式自定义的其余头。关闭后恢复原优先级。不模拟设备，不更改 TLS 指纹或认证方式 |
-| 保护网关私有元数据（`compatible_identity.protect_user_identifiers`） | 移除网关私有路由头（`x-litellm-session-id`、`x-session-affinity`），不向供应商发送顶层 `litellm_metadata`；其他网关内部键（`user_api_key*`、`account_pool_*`、`litellm_*`、`spend_logs_metadata`）始终省略。默认省略下述五个标识键；只有管理员确认该卡支持自定义元数据（`custom_metadata_verified`）后，才在受支持的 Chat、Responses 或 Realtime 元数据位置将已有非空字符串替换为按卡化名。已知 GLM 标准/Coding Base 和 Messages 始终省略这些键，不添加新字段 |
+| 使用网关应用标识（`compatible_identity.stable_client_identity`） | 推理请求与 WebSocket 握手以及 Manager 侧目录 `/models`、套餐额度刷新统一发送真实 `User-Agent: LiteLLM-Account-Pool`，并移除入站客户端 SDK 特征头（`x-stainless-*`、`originator`、`x-app`），保留卡片显式自定义的其余头。关闭后恢复原优先级。不模拟设备，不更改 TLS 指纹或认证方式 |
+| 保护网关私有元数据（`compatible_identity.protect_user_identifiers`） | 在默认已剥离网关私有头与额外内部键的前提下，配合“已验证自定义元数据（`custom_metadata_verified`）”，在受支持的 Chat、Responses 或 Realtime 元数据位置将下述五个标识键的已有非空字符串替换为按卡化名。已知 GLM 标准/Coding Base 和 Messages 始终省略这些键，不添加新字段 |
 
-支持按卡化名的标识键仅限 `user_api_key_user_id`、`account_pool_card_id`、`account_pool_environment_id`、`litellm_device_id`、`litellm_user_id`；其余带有 `user_api_key*`、`account_pool_*`、`litellm_*` 前缀或 `spend_logs_metadata` 的网关内部键即使开启“已验证”也始终省略。化名由服务端密钥与选中卡、字段名、原值共同决定，同卡重启后仍一致；轮换 Manager 服务密钥会改变后续化名。只处理声明的元数据位置，不扫描提示词、工具参数或任意业务字段。供应商的 `user`、`user_id`、`safety_identifier`、认证、会话引用、签名和加密推理内容保留原样；这不是匿名化保证
+支持按卡化名的标识键仅限 `user_api_key_user_id`、`account_pool_card_id`、`account_pool_environment_id`、`litellm_device_id`、`litellm_user_id`；其余带有 `user_api_key*`、`account_pool_*`、`litellm_*` 前缀或 `spend_logs_metadata` 的网关内部键即使开启“已验证”也始终省略。化名优先使用独立环境变量 `ACCOUNT_POOL_IDENTITY_SIGNING_KEY`（要求至少 32 字节），未配置时回退 `ACCOUNT_POOL_MANAGER_TOKEN`，与选中卡、字段名、原值共同决定，避免单独轮换 Manager 认证 Token 导致兼容卡化名漂移。只处理声明的元数据位置，不扫描提示词、工具参数或任意业务字段。供应商的 `user`、`user_id`、`safety_identifier`、认证、会话引用、签名和加密推理内容保留原样；这不是匿名化保证
 
 “已验证”是整张卡的声明，不是按模型自动探测。同卡启用的模型或入口支持不一致时，保留“省略”；更换上游或启用新模型前先取消声明，验证后再开启。升级时先保持两项关闭，更新全部网关、Manager 和管理界面后再逐卡开启。降级前先在新版关闭并保存所有已启用卡，确认旧格式中没有 `compatible_identity`。验收时分别检查两项单开、同时开启、关闭恢复和不同卡之间的隔离
 

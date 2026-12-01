@@ -73,7 +73,7 @@ class RoutingPolicy(BaseModel):
     token_budget_limit: int | None = Field(default=None, ge=1, le=1000000000000)
     token_budget_window_seconds: int = Field(default=3600, ge=60, le=2592000)
     max_attempts: int = Field(default=1, ge=1, le=5)
-    retryable_statuses: tuple[int, ...] = (429, 502, 503, 504)
+    retryable_statuses: tuple[int, ...] = (408, 429, 500, 502, 503, 504, 529)
     backoff_ms: int = Field(default=1000, ge=0, le=60000)
     fallback_enabled: bool = True
 

@@ -37,6 +37,8 @@ from litellm.proxy.management_endpoints.account_pool_failover import (
 from litellm.proxy.management_endpoints.account_pool_integration import PoolIdentity, pool_identity
 from litellm.proxy.management_endpoints.account_pool_native_routing import (
     RoutingSnapshot,
+    cooldown_failed_deployment,
+    deplete_failed_deployment,
     deployment_blocked,
     exhausted_snapshot,
     now_utc,
@@ -164,6 +166,76 @@ class ConversationStore:
             await self.cache.async_set_cache(self.key(identity, model, response_id), encrypted, ttl=_TTL)  # pyright: ignore[reportUnknownMemberType]  # Existing cache accepts typed string values and TTL.
         except Exception:
             verbose_proxy_logger.warning("Account pool conversation cache write failed; response not retained")
+
+
+class CompactionHistoryCache:
+    """短期缓存本网关经手的 /v1/responses/compact 可见历史，跨卡时可无损展开本网关生成的压缩块。"""
+
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        max_entries: int = 256,
+        ttl_seconds: float = _TTL,
+    ) -> None:
+        self.clock: Final = clock
+        self.max_entries: Final = max_entries
+        self.ttl_seconds: Final = ttl_seconds
+        self.entries: Mapping[str, tuple[tuple[Mapping[str, JsonValue], ...], float]] = MappingProxyType({})
+
+    @staticmethod
+    def _entry_key(scope: str, encrypted_content: str) -> str:
+        digest: Final = hashlib.sha256(encrypted_content.encode()).hexdigest()
+        return hashlib.sha256(f"{scope}:{digest}".encode()).hexdigest()
+
+    def remember(
+        self,
+        scope: str,
+        encrypted_content: str,
+        items: tuple[Mapping[str, JsonValue], ...],
+    ) -> None:
+        if not scope or not encrypted_content or not items:
+            return
+        serialized: Final = _INPUT.dump_json([dict(item) for item in items])
+        if len(serialized) > _conversation_max_bytes():
+            return
+        now: Final = self.clock()
+        active: Final = {
+            key: entry for key, entry in self.entries.items() if entry[1] > now
+        }  # mutable-ok: bounded snapshot rebuilt into MappingProxyType
+        active[self._entry_key(scope, encrypted_content)] = (items, now + self.ttl_seconds)
+        trimmed: Final = tuple(active.items())[-self.max_entries :]
+        self.entries = MappingProxyType(dict(trimmed))
+
+    def expand(self, scope: str, raw_input: object) -> list[dict[str, JsonValue]] | None:
+        if not scope or not isinstance(raw_input, list):
+            return None
+        compactions: Final = tuple(
+            item
+            for item in raw_input
+            if isinstance(item, dict) and item.get("type") in ("compaction", "context_compaction")
+        )
+        if not compactions:
+            return None
+        now: Final = self.clock()
+        expanded: Final[list[dict[str, JsonValue]]] = []
+        for item in raw_input:
+            if isinstance(item, dict) and item.get("type") in ("compaction", "context_compaction"):
+                ciphertext: Final = item.get("encrypted_content")
+                if not isinstance(ciphertext, str) or not ciphertext:
+                    return None
+                cached: Final = self.entries.get(self._entry_key(scope, ciphertext))
+                if cached is None or cached[1] <= now:
+                    return None
+                expanded.extend(dict(entry) for entry in cached[0])
+            elif isinstance(item, dict):
+                expanded.append(dict(item))
+            else:
+                return None
+        return expanded
+
+
+compaction_history: Final = CompactionHistoryCache()
 
 
 def _visible_item(item: Mapping[str, JsonValue]) -> Mapping[str, JsonValue] | None:
@@ -309,10 +381,21 @@ class Conversation:
             visible_input(_INPUT.validate_python(record.input), allow_web_search=True) if record is not None else None
         )
         raw_input: Final = request.get("input")
-        replay_input: Final = [
-            item for item in raw_input
-            if not isinstance(item, dict) or item.get("type") not in ("compaction", "context_compaction")
-        ] if cached is not None and isinstance(raw_input, list) else raw_input
+        expanded_compaction: Final = (
+            compaction_history.expand(identity.key_hash, raw_input)
+            if cached is None and isinstance(raw_input, list)
+            else None
+        )
+        replay_input: Final = (
+            [
+                item for item in raw_input
+                if not isinstance(item, dict) or item.get("type") not in ("compaction", "context_compaction")
+            ]
+            if cached is not None and isinstance(raw_input, list)
+            else expanded_compaction
+            if expanded_compaction is not None
+            else raw_input
+        )
         current: Final = visible_input(replay_input, lenient=relaxed, allow_web_search=True)
         history: Final = (
             None
@@ -458,6 +541,10 @@ class Conversation:
                 return None
             if not self._history_replayable() or self.history is None:
                 raise ConversationUnavailableError() from error
+            if exception_failure(error) == "quota_exhausted":
+                deplete_failed_deployment(error, deployments, self.model)
+            else:
+                cooldown_failed_deployment(error, deployments, self.model)
             input_items: Final = self.history
             verbose_proxy_logger.warning(
                 "Account pool conversation degraded migration; request_id=%s degraded=%s",
@@ -495,6 +582,10 @@ class Conversation:
         history: Final = self.history if self._history_replayable() else ()
         if not history:
             return None
+        if quota_migration or exception_failure(error) == "quota_exhausted":
+            deplete_failed_deployment(error, deployments, self.model)
+        else:
+            cooldown_failed_deployment(error, deployments, self.model)
         verbose_proxy_logger.info("Account pool conversation migration; request_id=%s", self.identity.request_id)
         return self._rebuilt(payload, history, excluded)
 
@@ -504,6 +595,8 @@ class Conversation:
         snapshot: RoutingSnapshot | None,
     ) -> bool:
         if isinstance(error, MidStreamFallbackError) and (not error.is_pre_first_chunk or error.generated_content):
+            return False
+        if exception_header(error, "x-account-pool-rebuild") == "disabled":
             return False
         if exception_header(error, "x-account-pool-preflight") == "rejected":
             return True
@@ -522,7 +615,19 @@ class Conversation:
         if failure == "request_rejected":
             return False
         raw_failure: Final = exception_header(error, "x-account-pool-failure")
-        if failure in ("quota_exhausted", "rate_limit") or raw_failure in ("rate_limit", "rate_limited", "budget_exhausted"):
+        if (
+            failure
+            in (
+                "quota_exhausted",
+                "rate_limit",
+                "account_unavailable",
+                "model_unavailable",
+                "subscription_expired",
+            )
+            or raw_failure in ("rate_limit", "rate_limited", "budget_exhausted")
+        ):
+            return True
+        if failure == "upstream_unavailable" and retry_exhausted(error):
             return True
         return (
             isinstance(error, ServiceUnavailableError)

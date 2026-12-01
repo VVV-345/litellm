@@ -1849,3 +1849,142 @@ async def test_preempt_skips_when_ordinary_key_has_single_cooled_card_and_no_his
         pool_identity.reset(token)
         snapshots.replace(before)
         router.discard()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,failure_header,rebuild_header,expected_calls",
+    [
+        (403, "account_unavailable", None, 2),
+        (404, "model_unavailable", None, 2),
+        (502, "upstream_unavailable", "retry-exhausted", 2),
+        (400, "request_rejected", None, 1),
+    ],
+)
+async def test_relaxed_recovery_switches_on_account_model_unavailable_and_exhausted_upstream(
+    degraded, status, failure_header, rebuild_header, expected_calls
+):
+    import httpx
+
+    from litellm.exceptions import APIError
+
+    router, (first, second) = degraded
+    attempts = []
+
+    async def provider(**kwargs):
+        card = chosen(kwargs)
+        attempts.append(card)
+        if card == str(first):
+            headers = {"x-account-pool-failure": failure_header}
+            if rebuild_header:
+                headers["x-account-pool-rebuild"] = rebuild_header
+            err = APIError(
+                status_code=status,
+                message="failed",
+                llm_provider="openai",
+                model="shared",
+            )
+            err.response = httpx.Response(status, headers=headers, request=httpx.Request("POST", "http://local"))
+            err.failed_deployment_id = str(first)
+            raise err
+        return response(card, "recovered")
+
+    if expected_calls == 2:
+        result = await router._aresponses_with_streaming_fallbacks(original_function=provider, model="shared", input="hi")
+        assert result.output[0]["content"] == "recovered"
+        assert attempts == [str(first), str(second)]
+    else:
+        with pytest.raises(APIError):
+            await router._aresponses_with_streaming_fallbacks(original_function=provider, model="shared", input="hi")
+        assert attempts == [str(first)]
+
+
+@pytest.mark.asyncio
+async def test_multicard_unavailable_writes_immediate_local_cooldown_and_diverts_next_turn(monkeypatch):
+    import httpx
+
+    from litellm.exceptions import ServiceUnavailableError
+    from litellm.proxy.management_endpoints.account_pool_native_routing import (
+        cooldown_failed_deployment,
+        now_utc,
+        unavailable_reason,
+    )
+
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "test-conversation-secret-" * 2)
+    monkeypatch.setenv("ACCOUNT_POOL_DEGRADED_CONTINUATION", "1")
+    cards = (uuid4(), uuid4())
+    router = Router(
+        model_list=[
+            {
+                "model_name": "shared",
+                "model_info": {"id": str(card), "account_pool_environment_id": str(card)},
+                "litellm_params": {"model": "openai/test-model", "api_key": "test", "order": index},
+            }
+            for index, card in enumerate(cards)
+        ],
+        num_retries=0,
+        max_fallbacks=2,
+    )
+    before = snapshots.values
+    snapshots.replace({str(card): RoutingSnapshot() for card in cards})
+    try:
+        err = ServiceUnavailableError(
+            message="upstream failed",
+            model="shared",
+            llm_provider="openai",
+            response=httpx.Response(
+                502,
+                headers={"x-account-pool-failure": "upstream_unavailable", "x-account-pool-rebuild": "retry-exhausted"},
+                request=httpx.Request("POST", "http://local"),
+            ),
+        )
+        err.failed_deployment_id = str(cards[0])
+        assert cooldown_failed_deployment(err, router.get_model_list(model_name="shared"), "shared") is True
+        assert unavailable_reason(snapshots.values[str(cards[0])], "shared", now_utc()) == "model_cooldown"
+        assert unavailable_reason(snapshots.values[str(cards[1])], "shared", now_utc()) is None
+    finally:
+        snapshots.replace(before)
+        router.discard()
+
+
+@pytest.mark.asyncio
+async def test_gateway_compaction_shadow_history_migrates_and_foreign_ciphertext_stays_rejected(degraded):
+    import httpx
+
+    from litellm.exceptions import ServiceUnavailableError
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation, compaction_history
+
+    router, (first, second) = degraded
+    compaction_history.remember("caller", "enc_gw_compact_1", ({"role": "user", "content": "remember my secret 42"},))
+    attempts = []
+
+    async def provider(**kwargs):
+        card = chosen(kwargs)
+        attempts.append((card, kwargs.get("input")))
+        if card == str(first):
+            raise ServiceUnavailableError(
+                message="quota",
+                model="shared",
+                llm_provider="openai",
+                response=httpx.Response(503, headers={"x-account-pool-failure": "quota_exhausted"}, request=httpx.Request("POST", "http://local")),
+            )
+        return response(card, "expanded ok")
+
+    migrated = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider,
+        model="shared",
+        input=[{"type": "compaction", "encrypted_content": "enc_gw_compact_1"}, {"role": "user", "content": "next"}],
+    )
+    assert migrated.output[0]["content"] == "expanded ok"
+    assert attempts[1][0] == str(second)
+    assert attempts[1][1] == [
+        {"role": "user", "content": "remember my secret 42"},
+        {"role": "user", "content": "next"},
+    ]
+
+    foreign_conv = await Conversation.start(
+        router,
+        {"model": "shared", "input": [{"type": "compaction", "encrypted_content": "enc_foreign_unknown"}, {"role": "user", "content": "next"}]},
+    )
+    assert foreign_conv is not None
+    assert foreign_conv.history is None

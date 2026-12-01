@@ -36,6 +36,7 @@ from litellm.proxy.management_endpoints.account_pool_compatible_identity import 
     identity_client_headers,
     identity_headers,
 )
+from litellm.proxy.management_endpoints.account_pool_conversation import compaction_history, visible_input
 from litellm.proxy.management_endpoints.account_pool_failover import (
     RETRY_WINDOW_SECONDS,
     Failure,
@@ -59,6 +60,7 @@ from litellm.proxy.management_endpoints.account_pool_gateway_contracts import (
     RoutingReason,
 )
 from litellm.proxy.management_endpoints.account_pool_gateway_resources import managed_cleanup, upstream_client
+from litellm.proxy.management_endpoints.account_pool_reasoning_cache import ReasoningCache
 from litellm.proxy.management_endpoints.account_pool_request_log import RequestLog
 from litellm.proxy.management_endpoints.account_pool_retry import (
     RetryStream,
@@ -175,7 +177,12 @@ _RESPONSE_HEADER_PREFIXES: Final = ("x-ratelimit-", "ratelimit-", "anthropic-rat
 _SENSITIVE_ERROR_FIELDS: Final = frozenset(
     ("authorization", "api-key", "api_key", "token", "access_token", "refresh_token", "secret", "cookie")
 )
-_SAFE_CONNECT_FAILURES: Final = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+_SAFE_CONNECT_FAILURES: Final = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.RemoteProtocolError,
+)
 _UPSTREAM_TLS_HANDSHAKE_FAILED: Final = "upstream_tls_handshake_failed"
 _MESSAGES: Final = TypeAdapter(list[AllMessageValues])
 _CHAT_TOOLS: Final = TypeAdapter(list[ChatCompletionToolParam])
@@ -422,6 +429,64 @@ def rebuild_headers(request: Request, resolution: Resolution, retryable: bool) -
 def degraded_headers(request: Request) -> dict[str, str]:
     value = getattr(request.state, "account_pool_degraded_continuation", None)
     return {"x-account-pool-degraded-continuation": str(value)} if value else {}
+
+
+def _reasoning_scope(request: Request, key_id: UUID) -> str:
+    key_hash: Final = getattr(request.state, "account_pool_key_hash", None)
+    return str(key_hash) if isinstance(key_hash, str) and key_hash else str(key_id)
+
+
+def _restore_chat_reasoning(
+    request: Request, key_id: UUID, body: dict[str, JsonValue]
+) -> dict[str, JsonValue]:
+    if request.url.path != "/v1/chat/completions":
+        return body
+    cache: Final[object] = getattr(request.state, "account_pool_reasoning_cache", None)
+    model: Final = body.get("model")
+    if not isinstance(cache, ReasoningCache) or not isinstance(model, str):
+        return body
+    raw_model: Final = getattr(request.state, "account_pool_request_model", None) or model
+    restored: Final = cache.restore(_reasoning_scope(request, key_id), str(raw_model), body)
+    return restored if restored is not None else body
+
+
+def _remember_chat_reasoning(
+    request: Request, key_id: UUID, model: object, message: object
+) -> None:
+    if request.url.path != "/v1/chat/completions" or not isinstance(model, str) or not isinstance(message, Mapping):
+        return
+    cache: Final[object] = getattr(request.state, "account_pool_reasoning_cache", None)
+    if isinstance(cache, ReasoningCache):
+        cache.remember(
+            _reasoning_scope(request, key_id),
+            model,
+            cast(Mapping[str, JsonValue], message),  # cast-ok: JSON assistant message read for reasoning cache
+        )
+
+
+def _remember_compaction_snapshot(
+    request: Request, key_id: UUID, payload: Mapping[str, JsonValue], parsed: Mapping[str, JsonValue]
+) -> None:
+    if request.url.path != "/v1/responses/compact":
+        return
+    scope: Final = _reasoning_scope(request, key_id)
+    expanded: Final = compaction_history.expand(scope, payload.get("input"))
+    source_input: Final = expanded if expanded is not None else payload.get("input")
+    visible: Final = visible_input(source_input, allow_web_search=True)
+    if not visible:
+        return
+    for container_key in ("output", "items"):
+        entries: Final = parsed.get(container_key)
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
+            if (
+                isinstance(item, dict)
+                and item.get("type") in ("compaction", "context_compaction")
+                and isinstance(ciphertext := item.get("encrypted_content"), str)
+                and ciphertext
+            ):
+                compaction_history.remember(scope, ciphertext, visible)
 
 
 async def forward(
@@ -853,11 +918,14 @@ async def execute(
             status_code=400,
         )(request.scope, request.receive, attempt.emit)
         return True
-    body: Final = {  # mutable-ok: JSON encoding requires a concrete object
+    if isinstance(payload.get("model"), str):
+        request.state.account_pool_request_model = payload["model"]
+    raw_body: Final = {  # mutable-ok: JSON encoding requires a concrete object
         **{name: value for name, value in payload.items() if not glm_limit or name != "max_completion_tokens"},
         **({"max_tokens": payload["max_completion_tokens"]} if glm_limit else {}),
         "model": upstream_model,
     }
+    body: Final = _restore_chat_reasoning(request, attempt.key_id, raw_body)
     credential_session: Final = session_identifier(request.headers, payload)
     credential_identity: Final = (
         uuid5(NAMESPACE_URL, f"{attempt.key_id}:{credential_session}") if credential_session else attempt.request_id
@@ -971,10 +1039,14 @@ async def execute(
                         "account_unavailable",
                         "model_unavailable",
                     )
+                    transient_failover: Final = (
+                        failure.reason in ("rate_limit", "upstream_unavailable")
+                        and retry_allowed(resolution, public_status)
+                    )
                     cross_allowed: Final = (
                         not (retry_target is not None and retry_target != route.account.id)
                         or replay_safe(payload)
-                        or (failover_ready and pre_execution)
+                        or (failover_ready and (pre_execution or transient_failover))
                     )
                     retryable: Final = (
                         not signature_error(error_payload)
@@ -996,7 +1068,7 @@ async def execute(
                                 "rate_limit_error",
                                 "model_not_found",
                             )
-                            or (failover_ready and pre_execution)
+                            or (failover_ready and (pre_execution or transient_failover))
                         )
                         and cross_allowed
                         and asyncio.get_running_loop().time() < deadline
@@ -1131,6 +1203,13 @@ async def execute(
                 else:
                     data: Final = await bounded_body(response, 32 * 1024 * 1024)
                     parsed: Final = _JSON.validate_json(data)
+                    if 200 <= response.status_code < 300:
+                        _remember_compaction_snapshot(request, attempt.key_id, payload, parsed)
+                        choices: Final = parsed.get("choices")
+                        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                            _remember_chat_reasoning(
+                                request, attempt.key_id, payload.get("model"), choices[0].get("message")
+                            )
                     if attempt.log is not None:
                         attempt.log.capture(data)
                         attempt.log.observe(parsed)
@@ -1508,10 +1587,14 @@ async def guarded_stream_response(
                 "account_unavailable",
                 "model_unavailable",
             )
+            transient_failover: Final = (
+                failure.reason in ("rate_limit", "upstream_unavailable")
+                and retry_allowed(resolution, bootstrap.state.error_status)
+            )
             cross_allowed: Final = (
                 not (retry_target is not None and retry_target != route.account.id)
                 or replay_safe(payload)
-                or (failover_ready and pre_execution)
+                or (failover_ready and (pre_execution or transient_failover))
             )
             retryable: Final = (
                 failure.retryable
@@ -1532,7 +1615,7 @@ async def guarded_stream_response(
                         "rate_limit_error",
                         "model_not_found",
                     )
-                    or (failover_ready and pre_execution)
+                    or (failover_ready and (pre_execution or transient_failover))
                 )
                 and cross_allowed
                 and asyncio.get_running_loop().time() < deadline
@@ -1666,6 +1749,14 @@ async def stream_response(
                 cache_creation_input_tokens=state.cache_creation_input_tokens,
                 cost_usd=cost_usd,
             )
+            captured_message: Final = state.captured_assistant_message()
+            if captured_message is not None:
+                _remember_chat_reasoning(
+                    request,
+                    attempt.key_id,
+                    getattr(request.state, "account_pool_request_model", None) or attempt.result.model,
+                    captured_message,
+                )
 
     async def receive() -> Message:
         message: Final = await request.receive()

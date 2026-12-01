@@ -42,6 +42,7 @@ from litellm.proxy.management_endpoints.account_pool_integration import (
     pool_identity,
     verify_ticket,
 )
+from litellm.proxy.management_endpoints.account_pool_reasoning_cache import ReasoningCache
 from litellm.proxy.management_endpoints.account_pool_routing import Rejected, routes
 from litellm.proxy.management_endpoints.account_pool_session import session_identifier
 from litellm.proxy.management_endpoints.account_pool_signature import SignatureLineage
@@ -171,12 +172,14 @@ class AccountPoolGatewayMiddleware:
         signature_lineage: SignatureLineage | None = None,
         resources: GatewayHTTPResources | None = None,
         health: ControlHealth | None = None,
+        reasoning_cache: ReasoningCache | None = None,
     ) -> None:
         self.app: Final = app
         self.control_factory: Final = control_factory
         self.client_factory: Final = client_factory
         self.websocket_dialer: Final = websocket_dialer or DefaultWebSocketDialer()
         self.signature_lineage: Final = signature_lineage or SignatureLineage()
+        self.reasoning_cache: Final = reasoning_cache or ReasoningCache()
         self.resources = resources
         self.health: Final = health or ControlHealth(
             failures=_env_int("ACCOUNT_POOL_CONTROL_BREAKER_FAILURES", 3),
@@ -218,6 +221,7 @@ class AccountPoolGatewayMiddleware:
             dict[str, object], scope.setdefault("state", {})
         )  # cast-ok: ASGI state is a mutable string-keyed mapping.
         state.setdefault("account_pool_signature_lineage", self.signature_lineage)
+        state.setdefault("account_pool_reasoning_cache", self.reasoning_cache)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -291,6 +295,7 @@ class AccountPoolGatewayMiddleware:
                     "account_pool_attempt_limit": ticket.identity.attempt_limit,
                     "account_pool_model_test": ticket.identity.model_test,
                     "account_pool_conversation_replay": ticket.conversation_replay,
+                    "account_pool_key_hash": ticket.identity.key_hash,
                 },
             }
             gateway: Final = AccountPoolGatewayMiddleware(
@@ -301,6 +306,7 @@ class AccountPoolGatewayMiddleware:
                 self.signature_lineage,
                 resources=self.resources,
                 health=self.health,
+                reasoning_cache=self.reasoning_cache,
             )
             if scope["type"] == "websocket":
                 await gateway._dispatch_websocket(forwarded_scope, receive, send, "internal-forward-key")

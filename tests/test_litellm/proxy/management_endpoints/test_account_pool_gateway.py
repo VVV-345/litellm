@@ -141,23 +141,21 @@ def test_compatible_identity_http_wire(compatible_identity_http, base, path, ver
     }
     agents, sent = compatible_identity_http(base, path, body, stable, protect, uuid4(), internal, verified)
     assert agents == ["LiteLLM-Account-Pool" if stable else "card-specific-client"]
-    if not protect:
-        assert sent == body
-        return
     assert "litellm_metadata" not in sent
     assert {k: v for k, v in sent.items() if k != "metadata"} == {
         k: v for k, v in body.items() if k not in ("metadata", "litellm_metadata")
     }
     metadata = sent["metadata"]
+    expect_pseudonyms = protect and pseudonyms
     assert {k: metadata[k] for k in public} == public
-    assert set(metadata) == (set(public) | set(private) if pseudonyms else set(public))
-    if pseudonyms:
+    assert set(metadata) == (set(public) | set(private) if expect_pseudonyms else set(public))
+    if expect_pseudonyms:
         assert all(isinstance(metadata[k], str) and metadata[k] and v not in metadata[k] for k, v in private.items())
 
 
 def test_compatible_identity_http_restarts_and_disabled_policy(compatible_identity_http):
     base, path, card = "https://compatible.test/v1", "/v1/chat/completions", uuid4()
-    body = {"model": "model-a", "metadata": {"litellm_user_id": "alpha"}, "messages": []}
+    body = {"model": "model-a", "metadata": {"litellm_user_id": "alpha", "custom": "keep"}, "messages": []}
 
     def send(identifier, payload, protect=True):
         return compatible_identity_http(base, path, payload, False, protect, identifier, verified=True)[1]
@@ -165,15 +163,16 @@ def test_compatible_identity_http_restarts_and_disabled_policy(compatible_identi
     alias = send(card, body)["metadata"]["litellm_user_id"]
     assert alias != "alpha" and send(card, body)["metadata"]["litellm_user_id"] == alias
     assert send(uuid4(), body)["metadata"]["litellm_user_id"] != alias
-    assert send(card, {**body, "metadata": {"litellm_user_id": "beta"}})["metadata"]["litellm_user_id"] != alias
-    assert send(card, body, False) == body
+    assert send(card, {**body, "metadata": {"litellm_user_id": "beta", "custom": "keep"}})["metadata"]["litellm_user_id"] != alias
+    disabled_sent = send(card, body, False)
+    assert disabled_sent["metadata"] == {"custom": "keep"}
     bare = {"model": "model-a", "messages": []}
     assert send(card, bare) == bare
     for restricted_base, restricted_path in (
         ("https://api.z.ai/api/coding/paas/v4", path), (base, "/v1/messages"),
     ):
         sent = compatible_identity_http(restricted_base, restricted_path, body, False, True, card)[1]
-        assert "metadata" not in sent
+        assert sent["metadata"] == {"custom": "keep"}
 
 
 def test_compatible_identity_http_returns_503_when_signing_key_is_unconfigured(monkeypatch):
@@ -271,17 +270,16 @@ def test_compatible_identity_strips_sdk_and_private_gateway_headers_and_extra_me
     for sdk_header in ("x-stainless-os", "x-stainless-lang", "originator", "x-app"):
         assert (sdk_header not in out_names) is stable
     for gw_header in ("x-litellm-session-id", "x-session-affinity"):
-        assert (gw_header not in out_names) is protect
+        assert gw_header not in out_names
+    assert "litellm_metadata" not in json.loads(seen[0].content)
     sent_metadata = json.loads(seen[0].content)["metadata"]
     assert sent_metadata["custom"] == "keep"
     for key in extra_private:
-        assert (key not in sent_metadata) is protect
+        assert key not in sent_metadata
     if protect and verified:
         assert sent_metadata["litellm_user_id"] != "alpha"
-    elif protect:
-        assert "litellm_user_id" not in sent_metadata
     else:
-        assert sent_metadata["litellm_user_id"] == "alpha"
+        assert "litellm_user_id" not in sent_metadata
     assert out_headers is not None
 
 
@@ -2716,8 +2714,8 @@ def test_tool_retry_requires_explicit_transient_error(code: str) -> None:
             "model": "model-a", "input": "hello", "tools": [{"type": "function", "name": "lookup"}],
         }, headers={"Authorization": f"Bearer {_KEY}"})
     assert response.status_code == 503
-    assert len(control.acquisitions) == (3 if code == "server_is_overloaded" else 1)
-    assert {item.account_id for item in control.acquisitions} == {control.resolution.card_id}
+    assert len(control.acquisitions) == 6
+    assert len({item.account_id for item in control.acquisitions}) == 2
 
 
 @pytest.mark.parametrize("tls_failure", [True, False])
@@ -2744,8 +2742,8 @@ def test_cliproxy_tls_handshake_diagnostic_preserves_retry_policy(tls_failure: b
 
     assert response.status_code == 500
     assert response.json()["error"] == error
-    assert len(control.finished) == 2
-    assert {item.account_id for item in control.acquisitions} == {control.resolution.card_id}
+    assert len(control.finished) == 4
+    assert len({item.account_id for item in control.acquisitions}) == 2
     assert all(item.model_cooldown_seconds == 1 for item in control.finished)
     assert {item.upstream_code for item in control.finished} == {code if tls_failure else "internal_server_error"}
     assert {item.message for item in control.finished} == {message if tls_failure else "Upstream HTTP 500"}
@@ -2892,14 +2890,11 @@ def test_codex_retries_obey_card_budget_and_tool_replay_boundary(stream_error, t
     assert response.status_code == (200 if stream_error else 503)
     if stream_error:
         assert json.loads(response.text.strip().removeprefix("data: "))["error"]["status_code"] == 502
-    assert len(control.acquisitions) == len(control.finished) == (5 if tools else 10)
+    assert len(control.acquisitions) == len(control.finished) == 10
     assert control.acquisitions[0].account_id == control.resolution.card_id
     assert not control.finished[-1].retryable
-    if not tools:
-        assert len({entry.account_id for entry in control.acquisitions}) == 2
-        assert [entry.attempt for entry in control.acquisitions] == list(range(1, 11))
-    else:
-        assert {entry.account_id for entry in control.acquisitions} == {control.resolution.card_id}
+    assert len({entry.account_id for entry in control.acquisitions}) == 2
+    assert [entry.attempt for entry in control.acquisitions] == list(range(1, 11))
 
 
 @pytest.mark.parametrize(
@@ -5433,3 +5428,248 @@ async def test_websocket_disconnect_cleanup_preserves_parent_cancel_scope(endpoi
     assert scope.cancelled_caught
     assert drained.is_set()
     assert len(control.finished) == 1
+
+
+def test_compatible_identity_dedicated_signing_key_survives_manager_token_rotation(compatible_identity_http, monkeypatch):
+    base, path, card = "https://compatible.test/v1", "/v1/chat/completions", uuid4()
+    body = {"model": "model-a", "metadata": {"litellm_user_id": "alpha"}, "messages": []}
+    monkeypatch.setenv("ACCOUNT_POOL_IDENTITY_SIGNING_KEY", "dedicated-identity-key-" * 2)
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "manager-token-one-" * 4)
+    _, first = compatible_identity_http(base, path, body, False, True, card, verified=True)
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "manager-token-two-" * 4)
+    _, second = compatible_identity_http(base, path, body, False, True, card, verified=True)
+    assert first["metadata"]["litellm_user_id"] == second["metadata"]["litellm_user_id"]
+
+
+@pytest.mark.parametrize("status", [500, 502, 529, 429])
+def test_client_tool_failover_switches_cards_on_transient_errors(status: int) -> None:
+    calls: list[str] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if len(calls) <= 2:
+            return httpx.Response(status, json={"error": {"message": "upstream transient error"}})
+        return httpx.Response(200, json={"id": "resp_ok"})
+
+    client, control = setup_gateway(upstream, retry=True, max_attempts=2)
+    payload = {
+        "model": "model-a",
+        "input": [{"role": "user", "content": "hi"}],
+        "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}],
+    }
+    with client:
+        result = client.post("/v1/responses", json=payload, headers={"Authorization": f"Bearer {_KEY}"})
+    assert result.status_code == 200
+    assert len(calls) == 3
+    assert calls[0] == calls[1] and calls[1] != calls[2]
+    assert control.finished[1].switched_account is True
+
+
+def test_internal_forward_client_tool_generic_502_exposes_retry_exhausted(monkeypatch) -> None:
+    from litellm.proxy.management_endpoints.account_pool_integration import (
+        INTERNAL_PREFIX,
+        ForwardRetryPolicy,
+        PoolIdentity,
+        create_ticket,
+    )
+
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "test-only-manager-token-" * 3)
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, json={"error": {"message": "bad gateway without code"}})
+
+    _, original = setup_gateway(upstream, retry=True, max_attempts=1)
+
+    class InternalControl(Control):
+        async def resolve(self, request: ResolveRequest) -> Resolution:
+            return self.resolution
+
+    control = InternalControl(original.resolution)
+    account = control.resolution.candidates[0]
+    ticket = create_ticket(
+        PoolIdentity(key_hash="caller", request_id=uuid4(), protocol="chat"),
+        account.id,
+        ForwardRetryPolicy(rate_limit=0, timeout=0, server_error=0, backoff_ms=0),
+    )
+    app = FastAPI()
+    app.add_middleware(
+        AccountPoolGatewayMiddleware,
+        control_factory=lambda _: control,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            f"{INTERNAL_PREFIX}{account.id}/v1/chat/completions",
+            headers={"Authorization": f"Bearer {ticket}"},
+            json={
+                "model": "model-a",
+                "messages": [{"role": "user", "content": "hi"}],
+                "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}],
+            },
+        )
+    assert response.status_code == 502
+    assert response.headers.get("x-account-pool-failure") == "upstream_unavailable"
+    assert response.headers.get("x-account-pool-rebuild") == "retry-exhausted"
+
+
+def test_remote_protocol_error_before_response_switches_cards() -> None:
+    calls: list[str] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if len(calls) == 1:
+            raise httpx.RemoteProtocolError("peer closed connection without sending response", request=request)
+        return httpx.Response(200, json={"id": "resp_ok"})
+
+    client, control = setup_gateway(upstream, retry=True, max_attempts=1)
+    with client:
+        result = client.post(
+            "/v1/responses", json={"model": "model-a", "input": "hello"}, headers={"Authorization": f"Bearer {_KEY}"}
+        )
+    assert result.status_code == 200
+    assert len(calls) == 2 and calls[0] != calls[1]
+    assert control.finished[0].switched_account is True
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_kimi_reasoning_cache_restores_observed_content_without_fabricating(stream: bool) -> None:
+    sent_bodies: list[dict[str, object]] = []
+    turn = 0
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        nonlocal turn
+        turn += 1
+        body = json.loads(request.content)
+        sent_bodies.append(body)
+        if turn == 1:
+            if stream:
+                sse = (
+                    'data: {"id":"1","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Step 1 reasoning","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":""}}]}}]}\n\n'
+                    'data: {"id":"1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"q\\":\\"x\\"}"}}]}}]}\n\n'
+                    'data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+                    'data: [DONE]\n\n'
+                )
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode())
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chat_1",
+                    "choices": [{
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "reasoning_content": "Step 1 reasoning",
+                            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": '{"q":"x"}'}}],
+                        },
+                        "finish_reason": "tool_calls",
+                    }],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"id": "chat_2", "choices": [{"index": 0, "message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]},
+        )
+
+    client, _ = setup_gateway(upstream)
+    with client:
+        r1 = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {_KEY}"},
+            json={"model": "model-a", "stream": stream, "messages": [{"role": "user", "content": "go"}]},
+        )
+        assert r1.status_code == 200
+        if stream:
+            _ = r1.text
+        r2 = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {_KEY}"},
+            json={
+                "model": "model-a",
+                "messages": [
+                    {"role": "user", "content": "go"},
+                    {"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": '{"q":"x"}'}}]},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+                    {"role": "assistant", "content": "unseen", "tool_calls": [{"id": "call_unseen", "type": "function", "function": {"name": "other", "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": "call_unseen", "content": "ok2"},
+                ],
+            },
+        )
+        assert r2.status_code == 200
+    second_msgs = sent_bodies[1]["messages"]
+    assert second_msgs[1]["reasoning_content"] == "Step 1 reasoning"
+    assert "reasoning_content" not in second_msgs[3]
+
+
+def test_claude_signature_lineage_remembers_and_precleans_rejected_thinking_block() -> None:
+    sent_bodies: list[dict[str, object]] = []
+    attempt_no = 0
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        nonlocal attempt_no
+        attempt_no += 1
+        body = json.loads(request.content)
+        sent_bodies.append(body)
+        if attempt_no == 1:
+            return httpx.Response(
+                400,
+                json={"error": {"type": "invalid_request_error", "message": "Invalid signature in thinking block"}},
+            )
+        return httpx.Response(
+            200,
+            json={"id": "msg_ok", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"},
+        )
+
+    client, _ = setup_gateway(upstream)
+    headers = {"Authorization": f"Bearer {_KEY}", "x-claude-code-session-id": "claude-sess-1"}
+    tools = [{"type": "bash_20250124", "name": "bash"}, {"type": "text_editor_20250429", "name": "str_replace_based_edit_tool"}]
+    with client:
+        r1 = client.post(
+            "/v1/messages",
+            headers=headers,
+            json={
+                "model": "model-a",
+                "max_tokens": 1024,
+                "thinking": {"type": "enabled", "budget_tokens": 512},
+                "tools": tools,
+                "messages": [
+                    {"role": "user", "content": "run"},
+                    {"role": "assistant", "content": [
+                        {"type": "thinking", "thinking": "stale", "signature": "sig_bad_1"},
+                        {"type": "tool_use", "id": "tu_1", "name": "bash", "input": {"command": "pwd"}},
+                    ]},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": "/"}]},
+                ],
+            },
+        )
+        assert r1.status_code == 200
+        assert len(sent_bodies) == 2
+        r2 = client.post(
+            "/v1/messages",
+            headers=headers,
+            json={
+                "model": "model-a",
+                "max_tokens": 1024,
+                "thinking": {"type": "enabled", "budget_tokens": 512},
+                "tools": tools,
+                "messages": [
+                    {"role": "user", "content": "run"},
+                    {"role": "assistant", "content": [
+                        {"type": "thinking", "thinking": "stale", "signature": "sig_bad_1"},
+                        {"type": "tool_use", "id": "tu_1", "name": "bash", "input": {"command": "pwd"}},
+                    ]},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": "/"}]},
+                    {"role": "assistant", "content": [
+                        {"type": "thinking", "thinking": "fresh", "signature": "sig_good_2"},
+                        {"type": "tool_use", "id": "tu_2", "name": "str_replace_based_edit_tool", "input": {}},
+                    ]},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_2", "content": "done"}]},
+                ],
+            },
+        )
+        assert r2.status_code == 200
+    assert len(sent_bodies) == 3
+    third_body = sent_bodies[2]
+    assert third_body["thinking"] == {"type": "enabled", "budget_tokens": 512}
+    assert third_body["messages"][1]["content"] == [{"type": "tool_use", "id": "tu_1", "name": "bash", "input": {"command": "pwd"}}]
+    assert third_body["messages"][3]["content"][0]["signature"] == "sig_good_2"

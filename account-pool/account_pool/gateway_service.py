@@ -461,6 +461,10 @@ class GatewayService:
                 request.retry_after_seconds,
                 60
                 if request.http_status == 429 and request.failure_reason is None
+                else 60
+                if request.failure_reason == "model_unavailable"
+                else 15
+                if request.failure_reason == "upstream_unavailable"
                 else 5
                 if request.failure_reason == "rate_limit"
                 else 0,

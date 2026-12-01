@@ -1434,3 +1434,39 @@ async def test_glm_explicit_native_messages_keeps_original_thinking():
     assert result["content"] == [{"type": "text", "text": "ok"}]
     assert len(seen) == 1
     assert seen[0]["thinking"] == {"type": "enabled", "budget_tokens": 1024}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["account_pool_glm_standard_api", "account_pool_glm_chat_api"])
+async def test_glm_messages_without_thinking_defaults_to_chat_not_responses(monkeypatch, flag: str):
+    from litellm.llms.anthropic.experimental_pass_through.messages import handler
+
+    routed_to: list[str] = []
+
+    async def fake_chat(**kwargs):
+        routed_to.append("chat")
+        return "chat-translated"
+
+    async def fail_responses(**kwargs):
+        routed_to.append("responses")
+        raise AssertionError("GLM Chat deployment must not route Messages to Responses API")
+
+    monkeypatch.setattr(handler, "_should_route_to_responses_api", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        handler.LiteLLMMessagesToResponsesAPIHandler,
+        "anthropic_messages_handler",
+        staticmethod(fail_responses),
+    )
+    monkeypatch.setattr(
+        handler.LiteLLMMessagesToCompletionTransformationHandler,
+        "anthropic_messages_handler",
+        staticmethod(fake_chat),
+    )
+    result = await handler.anthropic_messages(
+        model="openai/glm-5.3", custom_llm_provider="openai", api_key="fixture-standard-key",
+        api_base="https://fixture-glm.test/api/paas/v4",
+        max_tokens=1024, messages=[{"role": "user", "content": "hi"}],
+        model_info={"managed_by": "account_pool", flag: True},
+    )
+    assert result == "chat-translated"
+    assert routed_to == ["chat"]

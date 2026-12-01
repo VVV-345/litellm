@@ -555,6 +555,8 @@ describe("RuntimePolicyDialog", () => {
     const saved = savePolicy.mock.calls[0][3] as AccountPolicy;
 
     expect(saved.routing?.strategy).toBe("plan");
+    expect(saved.routing?.fallback_enabled).toBe(true);
+    expect(saved.routing?.retryable_statuses).toEqual([408, 429, 500, 502, 503, 504, 529]);
     expect(saved.transport?.websocket).toBe("enabled");
     expect(saved.transport?.debug_log_enabled).toBe(true);
   });

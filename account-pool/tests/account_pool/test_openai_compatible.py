@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1059,3 +1060,60 @@ async def test_request_models_caps_unbounded_model_list_and_refresh_preserves_cu
             bounded=False,
         )
         assert oversized is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stable", [False, True])
+async def test_manager_model_discovery_and_quota_align_user_agent_with_stable_client_identity(stable: bool) -> None:
+    from account_pool.policies import AccountPolicy, CompatibleIdentityPolicy, PolicyView
+
+    class _StubPolicies:
+        def __init__(self, policy: AccountPolicy) -> None:
+            self._policy = policy
+
+        async def get(self, card_id) -> PolicyView:
+            return PolicyView(card_id=card_id, version=0, policy=self._policy, metadata_status="saved")
+
+    secrets: Final = EnvironmentSecretDeriver("s" * 32)
+    base: Final = _compatible_card("https://api.z.ai/api/coding/paas/v4", secrets)
+    assert base.openai_compatible is not None
+    cipher: Final = StateCipher(secrets)
+    record: Final = base.model_copy(
+        update={
+            "openai_compatible": base.openai_compatible.model_copy(
+                update={"headers_ciphertext": cipher.seal(base.id, json.dumps([["User-Agent", "card-custom-ua"]]))}
+            )
+        }
+    )
+    policies: Final = _StubPolicies(
+        AccountPolicy(compatible_identity=CompatibleIdentityPolicy(stable_client_identity=stable))
+    )
+    seen: list[tuple[str, str | None]] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), request.headers.get("User-Agent")))
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "glm-5.3"}]})
+        return httpx.Response(
+            200,
+            json={
+                "code": 200,
+                "success": True,
+                "data": {"limits": [{"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 10}]},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        channel: Final = OpenAICompatibleChannel(secrets, http, public_resolver, policies=policies)
+        catalog: Final = await channel.discover_model_catalog(record)
+        observed: Final = await channel.read_account(record, refresh_quota=True)
+
+    assert catalog == ("glm-5.3",)
+    assert observed.display_quota is not None and observed.display_quota.refresh_status == "complete"
+    assert len(seen) == 2
+    if stable:
+        assert seen[0][1] == "LiteLLM-Account-Pool"
+        assert seen[1][1] == "LiteLLM-Account-Pool"
+    else:
+        assert seen[0][1] == "card-custom-ua"
+        assert seen[1][1] != "LiteLLM-Account-Pool"

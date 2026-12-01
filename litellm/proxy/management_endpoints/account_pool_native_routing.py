@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal, TypeAlias, TypeVar, cast
 from uuid import UUID
@@ -197,6 +197,64 @@ def deplete_failed_deployment(
         if target_model in current.model_quotas
         else current.model_copy(update={"quota": depleted})
     )
+    snapshots.replace({**snapshots.values, environment: updated})
+    return True
+
+
+def cooldown_failed_deployment(
+    error: Exception, deployments: Sequence[Mapping[str, object]], model: str
+) -> bool:
+    """对多卡池中刚失效的部署写入本地短期模型冷却，避免后续请求仍优先撞在同一张故障卡上。"""
+    failed: Final = getattr(error, "failed_deployment_id", None)
+    reason: Final = exception_failure(error)
+    if (
+        not isinstance(failed, str)
+        or not failed
+        or exception_header(error, "x-account-pool-rebuild") == "disabled"
+        or reason
+        not in ("account_unavailable", "model_unavailable", "subscription_expired", "rate_limit", "upstream_unavailable")
+    ):
+        return False
+    if reason == "upstream_unavailable" and not (
+        preflight_rejected(error) or exception_header(error, "x-account-pool-rebuild") == "retry-exhausted"
+    ):
+        return False
+    environments: Final = {
+        str(info["account_pool_environment_id"])
+        for deployment in deployments
+        if isinstance(info := deployment.get("model_info"), Mapping) and info.get("account_pool_environment_id")
+    }
+    if len(environments) <= 1:
+        return False
+    environment: Final = next(
+        (
+            str(info["account_pool_environment_id"])
+            for deployment in deployments
+            if isinstance(info := deployment.get("model_info"), Mapping)
+            and info.get("id") == failed
+            and info.get("account_pool_environment_id")
+        ),
+        None,
+    )
+    current: Final = None if environment is None else snapshots.values.get(environment)
+    if environment is None or current is None:
+        return False
+    raw_retry_after: Final = exception_header(error, "retry-after")
+    retry_after_seconds: Final = (
+        min(3600, max(0, int(raw_retry_after.strip())))
+        if raw_retry_after and raw_retry_after.strip().isdecimal()
+        else 0
+    )
+    seconds: Final = max(
+        retry_after_seconds,
+        60 if reason in ("account_unavailable", "model_unavailable", "subscription_expired") else 15,
+    )
+    now: Final = now_utc()
+    target_model: Final = current.model_aliases.get(model, model)
+    cooldown_until: Final = now + timedelta(seconds=seconds)
+    existing: Final = current.model_cooldowns.get(target_model)
+    effective_until: Final = max(existing, cooldown_until) if existing is not None else cooldown_until
+    updated: Final = current.model_copy(update={"model_cooldowns": {**current.model_cooldowns, target_model: effective_until}})
     snapshots.replace({**snapshots.values, environment: updated})
     return True
 

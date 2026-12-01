@@ -38,6 +38,7 @@ _DROPPABLE: Final = frozenset(("additional_tools", "configuration_update", "comp
 _THOUGHT_SEPARATOR: Final = "__thought__"
 _SIGNATURE_FIELDS: Final = frozenset(("thought_signature", "thoughtSignature"))
 _PROVIDER_SIGNATURE_FIELDS: Final = frozenset(("thought_signature", "thoughtSignature", "signature"))
+_ANTHROPIC_CLIENT_TOOL_RE: Final = re.compile(r"^(?:bash|text_editor|computer)_\d{8}$")
 
 
 def merge_visible_history(
@@ -124,6 +125,8 @@ def client_tool(tool: JsonValue) -> bool:
                 for member in members
             )
         )
+    if isinstance(kind, str) and _ANTHROPIC_CLIENT_TOOL_RE.fullmatch(kind):
+        return isinstance(tool.get("name"), str) and bool(tool.get("name"))
     if kind not in (None, "function", "custom"):
         return False
     definition: Final = tool.get("custom", tool) if kind == "custom" else tool.get("function", tool)

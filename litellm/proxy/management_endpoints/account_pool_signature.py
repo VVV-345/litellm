@@ -9,7 +9,11 @@ from typing import TYPE_CHECKING, Final
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
-from litellm.litellm_core_utils.signature_recovery import recover_signature_history, visible_reasoning
+from litellm.litellm_core_utils.signature_recovery import (
+    recover_signature_history,
+    signature_recovery_reason,
+    visible_reasoning,
+)
 from litellm.llms.anthropic.common_utils import (
     is_anthropic_invalid_thinking_block_error,
 )
@@ -39,7 +43,101 @@ class SignatureLineage:
         self.clock: Final = clock
         self.entries: Mapping[tuple[str, str], float] = MappingProxyType({})
 
+    def _thinking_signatures(self, payload: Mapping[str, JsonValue]) -> tuple[str, ...]:
+        messages: Final = payload.get("messages")
+        if not isinstance(messages, list):
+            return ()
+        return tuple(
+            signature
+            for message in messages
+            if isinstance(message, dict)
+            and message.get("role") == "assistant"
+            and isinstance(content := message.get("content"), list)
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") == "thinking"
+            and isinstance(signature := block.get("signature"), str)
+            and signature
+        )
+
+    def _clean_messages(self, scope: str, payload: Mapping[str, JsonValue]) -> dict[str, JsonValue] | None:
+        messages: Final = payload.get("messages")
+        if not isinstance(messages, list):
+            return None
+        now: Final = self.clock()
+        rejected: Final = {
+            signature
+            for signature in self._thinking_signatures(payload)
+            if self.entries.get((scope, "thinking:" + hashlib.sha256(signature.encode()).hexdigest()), 0) > now
+        }
+        if not rejected or signature_recovery_reason(payload) is not None:
+            return None
+        rebuilt: Final[list[JsonValue]] = []
+        changed = False
+        for message in messages:
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                rebuilt.append(message)
+                continue
+            content: Final = message.get("content")
+            if not isinstance(content, list):
+                rebuilt.append(message)
+                continue
+            kept: Final[list[JsonValue]] = [
+                block
+                for block in content
+                if not (
+                    isinstance(block, dict)
+                    and block.get("type") == "thinking"
+                    and isinstance(sig := block.get("signature"), str)
+                    and sig in rejected
+                )
+            ]
+            if len(kept) == len(content):
+                rebuilt.append(message)
+                continue
+            changed = True
+            if kept:
+                rebuilt.append({**message, "content": kept})
+            elif message.get("tool_calls") or message.get("refusal"):
+                rebuilt.append({**message, "content": None})
+            else:
+                rebuilt.append({**message, "content": [{"type": "text", "text": ""}]})
+        if not changed:
+            return None
+        last_assistant: Final = next(
+            (
+                item
+                for item in reversed(rebuilt)
+                if isinstance(item, dict) and item.get("role") == "assistant"
+            ),
+            None,
+        )
+        last_has_tools: Final = bool(
+            last_assistant is not None
+            and (
+                last_assistant.get("tool_calls")
+                or isinstance(last_content := last_assistant.get("content"), list)
+                and any(isinstance(block, dict) and block.get("type") == "tool_use" for block in last_content)
+            )
+        )
+        last_has_thinking: Final = bool(
+            last_assistant is not None
+            and isinstance(last_content := last_assistant.get("content"), list)
+            and any(
+                isinstance(block, dict) and block.get("type") in ("thinking", "redacted_thinking")
+                for block in last_content
+            )
+        )
+        omit_top_thinking: Final = last_has_tools and not last_has_thinking
+        return {
+            **{key: value for key, value in payload.items() if not (omit_top_thinking and key == "thinking")},
+            "messages": rebuilt,
+        }
+
     def clean(self, scope: str, payload: Mapping[str, JsonValue]) -> dict[str, JsonValue] | None:
+        cleaned_messages: Final = self._clean_messages(scope, payload)
+        if cleaned_messages is not None:
+            return cleaned_messages
         history: Final = payload.get("input")
         if not isinstance(history, list):
             return None
@@ -57,8 +155,19 @@ class SignatureLineage:
         ]}
 
     def remember(self, scope: str, payload: Mapping[str, JsonValue], error: JsonValue) -> None:
+        if not signature_error(error):
+            return
+        now: Final = self.clock()
+        message_sigs: Final = self._thinking_signatures(payload)
+        if message_sigs:
+            active: Final = {key: expiry for key, expiry in self.entries.items() if expiry > now}  # mutable-ok: rebuild MappingProxyType snapshot
+            for sig in message_sigs:
+                active[(scope, "thinking:" + hashlib.sha256(sig.encode()).hexdigest())] = now + 3600
+            trimmed: Final = tuple(active.items())[-1024:]
+            self.entries = MappingProxyType(dict(trimmed))
+            return
         history: Final = payload.get("input")
-        if not isinstance(history, list) or not signature_error(error):
+        if not isinstance(history, list):
             return
         candidates: Final = tuple(
             (index, ciphertext) for index, item in enumerate(history)
@@ -74,10 +183,9 @@ class SignatureLineage:
         )
         if len(selected) != 1:
             return
-        now: Final = self.clock()
-        active: Final = tuple((key, expiry) for key, expiry in self.entries.items() if expiry > now)[-1023:]
+        active_entries: Final = tuple((key, expiry) for key, expiry in self.entries.items() if expiry > now)[-1023:]
         self.entries = MappingProxyType({
-            **dict(active), (scope, hashlib.sha256(selected[0].encode()).hexdigest()): now + 3600,
+            **dict(active_entries), (scope, hashlib.sha256(selected[0].encode()).hexdigest()): now + 3600,
         })
 
     def remember_stream(self, scope: str, payload: Mapping[str, JsonValue], data: bytes) -> None:

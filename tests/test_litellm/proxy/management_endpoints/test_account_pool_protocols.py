@@ -547,12 +547,12 @@ def test_compatible_ws_identity_only_affects_client_requests(monkeypatch, path, 
 
     def assert_metadata(sent):
         assert sent["opaque"] == "preserved" and sent["user_id"] == "vendor-id"
-        if enabled and not verified:
-            assert sent == {"opaque": "preserved", "user_id": "vendor-id"}
+        if enabled and verified:
+            assert set(sent) == set(metadata)
+            assert isinstance(sent["account_pool_card_id"], str) and sent["account_pool_card_id"]
+            assert sent["account_pool_card_id"] != "private-id"
             return
-        assert set(sent) == set(metadata)
-        assert isinstance(sent["account_pool_card_id"], str) and sent["account_pool_card_id"]
-        assert (sent["account_pool_card_id"] != "private-id") == enabled
+        assert sent == {"opaque": "preserved", "user_id": "vendor-id"}
 
     with client.websocket_connect(path + "?model=model-a", headers={"Authorization": f"Bearer {_KEY}"}) as ws:
         control_frame = {"type": "response.cancel", "response_id": "supplier-response", "metadata": metadata,
@@ -564,10 +564,7 @@ def test_compatible_ws_identity_only_affects_client_requests(monkeypatch, path, 
             assert ws.receive_text() == reply
             sent = dialer.upstream.sent[-1]
             assert isinstance(sent, bytes)
-            if enabled:
-                assert json.loads(sent) == {k: v for k, v in control_frame.items() if k != "litellm_metadata"}
-            else:
-                assert sent == raw
+            assert json.loads(sent) == {k: v for k, v in control_frame.items() if k != "litellm_metadata"}
 
         send_control()
         if path == "/v1/responses":
@@ -602,8 +599,6 @@ def test_compatible_ws_identity_only_affects_client_requests(monkeypatch, path, 
                 fields = locate(json.loads(sent))
                 assert_metadata(fields["metadata"])
                 assert fields == {**locate(frame), "metadata": fields["metadata"]}
-                if not enabled:
-                    assert sent == raw
             for raw in (
                 b'{ "type":"response.cancel", "response_id":"provider" }',
                 b'{ "type":"input_audio_buffer.append", "audio":"opaque" }',

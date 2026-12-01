@@ -51,3 +51,11 @@ def test_identity_capability_matches_suppliers_that_write_auth_metadata() -> Non
     )
     xai_identity = next(item.status for item in policy_capabilities(SupplierKind.XAI) if item.name == "identity")
     assert xai_identity == "unsupported"
+
+
+def test_routing_policy_defaults_enable_failover_and_retryable_statuses() -> None:
+    from account_pool.policies import RoutingPolicy
+
+    policy = RoutingPolicy()
+    assert policy.fallback_enabled is True
+    assert policy.retryable_statuses == (408, 429, 500, 502, 503, 504, 529)

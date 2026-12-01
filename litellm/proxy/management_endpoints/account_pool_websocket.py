@@ -1136,12 +1136,10 @@ def _rewrite_model(
         payload: Final = _FRAME.validate_json(raw)
     except ValueError:
         return message
-    policy: Final = outbound_account.policy.compatible_identity if outbound_account else None
     envelope: Final[Mapping[str, JsonValue]] = (
         MappingProxyType({k: v for k, v in payload.items() if k != "litellm_metadata"})
         if "litellm_metadata" in payload and (realtime or payload.get("type") != "response.create")
         and outbound_account is not None and outbound_account.supplier == "openai_compatible"
-        and policy is not None and policy.protect_user_identifiers
         else payload
     )
     outbound: Final = _realtime_identity(outbound_account, envelope) if realtime and outbound_account else envelope

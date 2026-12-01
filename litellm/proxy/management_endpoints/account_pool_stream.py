@@ -13,6 +13,7 @@ from pydantic import JsonValue, TypeAdapter
 _JSON: Final = TypeAdapter(dict[str, JsonValue])
 _DELIMITER: Final = re.compile(rb"\r?\n\r?\n")
 _MAX_EVENT: Final = 4 * 1024 * 1024
+_MAX_REASONING_BYTES: Final = 65536
 
 
 def usage_tokens(data: dict[str, JsonValue]) -> tuple[int | None, int | None]:
@@ -82,6 +83,79 @@ class EventStream:
         self.cache_read_input_tokens: int | None = None
         self.cache_creation_input_tokens: int | None = None
         self.last_sequence_number = -1
+        self._chat_reasoning_parts: list[str] = []  # mutable-ok: bounded per-stream accumulator
+        self._chat_reasoning_bytes = 0
+        self._chat_reasoning_overflow = False
+        self._chat_content_parts: list[str] = []  # mutable-ok: bounded per-stream accumulator
+        self._chat_content_bytes = 0
+        self._chat_tool_calls: dict[int, dict[str, str]] = {}  # mutable-ok: bounded per-stream tool call accumulator
+
+    def _observe_chat_delta(self, choices: JsonValue) -> None:
+        if self.responses_api or self.anthropic_messages or not isinstance(choices, list) or not choices:
+            return
+        first: Final = choices[0]
+        if not isinstance(first, dict):
+            return
+        delta: Final = first.get("delta")
+        if not isinstance(delta, dict):
+            return
+        reasoning: Final = delta.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning and not self._chat_reasoning_overflow:
+            size: Final = len(reasoning.encode("utf-8"))
+            if self._chat_reasoning_bytes + size <= _MAX_REASONING_BYTES:
+                self._chat_reasoning_parts.append(reasoning)
+                self._chat_reasoning_bytes += size
+            else:
+                self._chat_reasoning_overflow = True
+        content: Final = delta.get("content")
+        if isinstance(content, str) and content:
+            content_size: Final = len(content.encode("utf-8"))
+            if self._chat_content_bytes + content_size <= _MAX_REASONING_BYTES:
+                self._chat_content_parts.append(content)
+                self._chat_content_bytes += content_size
+        tool_calls: Final = delta.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for entry in tool_calls:
+                if not isinstance(entry, dict):
+                    continue
+                raw_index: Final = entry.get("index", 0)
+                index: Final = raw_index if isinstance(raw_index, int) and raw_index >= 0 else 0
+                slot: Final = self._chat_tool_calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                identifier: Final = entry.get("id")
+                if isinstance(identifier, str) and identifier and len(slot["id"]) < 256:
+                    slot["id"] += identifier
+                function: Final = entry.get("function")
+                if isinstance(function, dict):
+                    name: Final = function.get("name")
+                    if isinstance(name, str) and name and len(slot["name"]) < 256:
+                        slot["name"] += name
+                    arguments: Final = function.get("arguments")
+                    if isinstance(arguments, str) and arguments and len(slot["arguments"]) + len(arguments) <= _MAX_REASONING_BYTES:
+                        slot["arguments"] += arguments
+
+    def captured_assistant_message(self) -> dict[str, JsonValue] | None:
+        if (
+            self.responses_api
+            or self.anthropic_messages
+            or self._chat_reasoning_overflow
+            or not self._chat_reasoning_parts
+        ):
+            return None
+        tool_calls: Final[list[JsonValue]] = [
+            {
+                "id": slot["id"],
+                "type": "function",
+                "function": {"name": slot["name"], "arguments": slot["arguments"]},
+            }
+            for _, slot in sorted(self._chat_tool_calls.items())
+            if slot["name"] or slot["id"]
+        ]
+        return {
+            "role": "assistant",
+            "reasoning_content": "".join(self._chat_reasoning_parts),
+            "content": "".join(self._chat_content_parts) if self._chat_content_parts else None,
+            **({"tool_calls": tool_calls} if tool_calls else {}),
+        }
 
     def feed(self, chunk: bytes) -> tuple[bytes, ...]:
         parts: Final = _DELIMITER.split(self.pending + chunk)
@@ -163,6 +237,7 @@ class EventStream:
             self.last_sequence_number = max(self.last_sequence_number, sequence_number)
         kind: Final = event.get("type")
         choices: Final = event.get("choices")
+        self._observe_chat_delta(choices)
         has_output: Final = not isinstance(choices, list) or any(
             isinstance(choice, dict)
             and (

@@ -156,6 +156,10 @@ class ManagedDeployment:
         return dict(self.routing_items)
 
     @property
+    def glm_chat_reasoning(self) -> bool:
+        return self.glm_standard_api or self.glm_chat_api
+
+    @property
     def litellm_params(self) -> dict[str, object]:
         return {
             "model": self.provider_model,
@@ -167,7 +171,7 @@ class ManagedDeployment:
             "max_retries": 0,
             **(
                 AllowedOpenAIParams(allowed_openai_params=_GLM_REASONING_PARAMS).model_dump(mode="json")
-                if self.glm_standard_api
+                if self.glm_chat_reasoning
                 else MappingProxyType({})
             ),
             **(
@@ -288,25 +292,27 @@ class LiteLLMDeploymentStore:
             if heartbeat.account_pool_sse_heartbeat is not None
             else {key: value for key, value in preserved.litellm_params.items() if key in heartbeat_keys}
         )
-        previous_glm: Final = (preserved.model_info or MappingProxyType({})).get(
-            "account_pool_glm_standard_api"
-        ) is True
+        previous_info: Final = preserved.model_info or MappingProxyType({})
+        previous_glm: Final = (
+            previous_info.get("account_pool_glm_standard_api") is True
+            or previous_info.get("account_pool_glm_chat_api") is True
+        )
         native_allowed: Final = (
             TypeAdapter(tuple[str, ...]).validate_python(
-                (preserved.model_info or MappingProxyType({})).get("account_pool_glm_native_allowed_params") or ()
+                previous_info.get("account_pool_glm_native_allowed_params") or ()
                 if previous_glm
                 else preserved.litellm_params.get("allowed_openai_params") or ()
             )
-            if previous_glm or deployment.glm_standard_api
+            if previous_glm or deployment.glm_chat_reasoning
             else ()
         )
         allowed_override: Final = (
             AllowedOpenAIParams(
                 allowed_openai_params=tuple(dict.fromkeys((*native_allowed, *_GLM_REASONING_PARAMS)))
-                if deployment.glm_standard_api
+                if deployment.glm_chat_reasoning
                 else native_allowed
             ).model_dump(mode="json")
-            if previous_glm or deployment.glm_standard_api
+            if previous_glm or deployment.glm_chat_reasoning
             else MappingProxyType({})
         )
         inherited_params: Final = {
@@ -340,11 +346,11 @@ class LiteLLMDeploymentStore:
                     MappingProxyType(
                         {
                             "account_pool_glm_native_allowed_params": native_allowed
-                            if deployment.glm_standard_api
+                            if deployment.glm_chat_reasoning
                             else None
                         }
                     )
-                    if previous_glm or deployment.glm_standard_api
+                    if previous_glm or deployment.glm_chat_reasoning
                     else MappingProxyType({})
                 ),
                 "account_pool_native_keepalive": (

@@ -1,6 +1,7 @@
-"""兼容卡出站的真实应用标识与网关私有元数据保护;不改供应商身份或会话状态。"""
+"""兼容卡出站的真实应用标识与网关私有元数据默认隔离;不改供应商身份或会话状态。"""
 
 import hmac
+import os
 from collections.abc import Mapping
 from typing import Final
 
@@ -29,6 +30,12 @@ _METADATA_PATHS: Final = frozenset({"/v1/chat/completions", "/v1/responses", "/v
 
 
 def _signing_key() -> bytes:
+    dedicated: Final = os.getenv("ACCOUNT_POOL_IDENTITY_SIGNING_KEY", "").strip()
+    if dedicated:
+        raw: Final = dedicated.encode("utf-8")
+        if len(raw) < 32:
+            raise ControlError(503, reason="configuration")
+        return raw
     try:
         return signing_key()
     except HTTPException as error:
@@ -56,15 +63,12 @@ def identity_client_headers(account: Candidate, headers: tuple[tuple[str, str], 
 
 
 def identity_headers(account: Candidate, headers: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
-    policy: Final = account.policy.compatible_identity
-    if account.supplier != "openai_compatible" or not policy:
+    if account.supplier != "openai_compatible":
         return headers
-    stripped: Final = (
-        tuple(pair for pair in headers if pair[0].lower() not in _PRIVATE_GATEWAY_HEADERS)
-        if policy.protect_user_identifiers
-        else headers
-    )
-    if not policy.stable_client_identity:
+    # 兼容卡默认剥离网关内部路由与粘性会话头，避免向外部供应商泄露网关状态。
+    stripped: Final = tuple(pair for pair in headers if pair[0].lower() not in _PRIVATE_GATEWAY_HEADERS)
+    policy: Final = account.policy.compatible_identity
+    if not policy or not policy.stable_client_identity:
         return stripped
     return (*(pair for pair in stripped if pair[0].lower() != "user-agent"), ("user-agent", "LiteLLM-Account-Pool"))
 
@@ -72,19 +76,25 @@ def identity_headers(account: Candidate, headers: tuple[tuple[str, str], ...]) -
 def identity_body(
     account: Candidate, path: str, body: Mapping[str, JsonValue]
 ) -> Mapping[str, JsonValue]:
-    policy: Final = account.policy.compatible_identity
-    if account.supplier != "openai_compatible" or not policy or not policy.protect_user_identifiers:
+    if account.supplier != "openai_compatible":
         return body
+    policy: Final = account.policy.compatible_identity
     metadata: Final = body.get("metadata")
-    if not isinstance(metadata, dict) or not any(_is_private_metadata_key(k) for k in metadata):
+    has_private_metadata: Final = isinstance(metadata, dict) and any(_is_private_metadata_key(k) for k in metadata)
+    if not has_private_metadata:
         if "litellm_metadata" not in body:
             return body
         return {  # mutable-ok: JSON serialization requires a concrete dict
             k: v for k, v in body.items() if k != "litellm_metadata"
         }
+    assert isinstance(metadata, dict)
     public: Final = tuple((k, v) for k, v in metadata.items() if not _is_private_metadata_key(k))
-    custom_metadata: Final = (
-        policy.custom_metadata_verified and path in _METADATA_PATHS and not is_glm_chat_api(account)
+    custom_metadata: Final = bool(
+        policy
+        and policy.protect_user_identifiers
+        and policy.custom_metadata_verified
+        and path in _METADATA_PATHS
+        and not is_glm_chat_api(account)
     )
     key: Final = _signing_key() if custom_metadata else b""
     aliases: Final = (

@@ -35,6 +35,7 @@ from account_pool.domain import (
     configured_proxy_url,
     utc_now,
 )
+from account_pool.policies import PolicyRepository
 from account_pool.provider_families import (
     GLM_CODING_PLAN_QUOTA_URLS,
     OPENCODE_GO_BASES,
@@ -45,6 +46,8 @@ from account_pool.provider_families import (
 from account_pool.providers.usage.glm import parse_glm_coding_quota
 from account_pool.providers.usage.opencode import OPENCODE_GO_PLAN, parse_opencode_go_quota
 from account_pool.shared.secrets import EnvironmentSecretDeriver, StateCipher
+
+_GATEWAY_USER_AGENT: Final = "LiteLLM-Account-Pool"
 
 
 class _Model(BaseModel):
@@ -152,13 +155,22 @@ class OpenAICompatibleChannel:
         client: httpx.AsyncClient | None = None,
         resolver: HostResolver = _resolve_host,
         ownership: CredentialOwnership | None = None,
+        policies: PolicyRepository | None = None,
     ) -> None:
         self._cipher: Final = StateCipher(secrets)
         self._secrets: Final = secrets
         self._ownership: Final = ownership
+        self._policies: Final = policies
         self._client: Final = client or httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False)
         self._owns_client: Final = client is None
         self._resolver: Final = resolver
+
+    async def _stable_client_identity(self, record: EnvironmentRecord) -> bool:
+        if self._policies is None:
+            return False
+        view: Final = await self._policies.get(record.id)
+        identity: Final = view.policy.compatible_identity
+        return identity is not None and identity.stable_client_identity
 
     def supplier(self, kind: SupplierKind) -> SupplierDefinition:
         if kind is not SupplierKind.OPENAI_COMPATIBLE:
@@ -320,11 +332,15 @@ class OpenAICompatibleChannel:
                     httpx.AsyncClient(proxy=proxy, timeout=10, trust_env=False, follow_redirects=False)
                 )
                 key: Final = self._cipher.open(record.id, credential.api_key_ciphertext)
+                stable_identity: Final = await self._stable_client_identity(record)
                 # 额度请求只带同卡密钥，不复用可自定义的推理请求头，也不跟随重定向。
                 async with client.stream(
                     "GET",
                     destination,
-                    headers={"Authorization": f"Bearer {key}" if opencode else key},
+                    headers={
+                        "Authorization": f"Bearer {key}" if opencode else key,
+                        **({"User-Agent": _GATEWAY_USER_AGENT} if stable_identity else {}),
+                    },
                     follow_redirects=False,
                 ) as response:
                     response.raise_for_status()
@@ -395,10 +411,18 @@ class OpenAICompatibleChannel:
 
     async def _discover_models(self, record: EnvironmentRecord) -> tuple[str, ...]:
         configuration: Final = self._configuration(record)
-        headers: Final = (
+        configured_headers: Final = (
             dict(_HEADERS.validate_json(self._cipher.open(record.id, configuration.headers_ciphertext)))
             if configuration.headers_ciphertext
             else {}
+        )
+        headers: Final = (
+            {
+                **{k: v for k, v in configured_headers.items() if k.lower() != "user-agent"},
+                "User-Agent": _GATEWAY_USER_AGENT,
+            }
+            if await self._stable_client_identity(record)
+            else configured_headers
         )
         try:
             async with asyncio.timeout(_MODEL_LIST_TIMEOUT_SECONDS):
@@ -423,9 +447,17 @@ class OpenAICompatibleChannel:
         if len(configuration.credentials) != 1:
             raise CredentialConflict("一张卡片只能使用一个 API Key，请先删除多余凭证")
         credential: Final = configuration.credentials[0]
-        headers: Final = (
+        raw_headers: Final = (
             _HEADERS.validate_json(self._cipher.open(record.id, configuration.headers_ciphertext))
             if configuration.headers_ciphertext else ()
+        )
+        headers: Final = (
+            (
+                *(pair for pair in raw_headers if pair[0].lower() != "user-agent"),
+                ("User-Agent", _GATEWAY_USER_AGENT),
+            )
+            if await self._stable_client_identity(record)
+            else raw_headers
         )
         models: Final = await self.discover_models_from_source(
             configuration.base_url, self._cipher.open(record.id, credential.api_key_ciphertext), headers,

@@ -118,7 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     reset_store: Final = PostgresResetStore(resolved.database_url)
     quota_reset: Final = QuotaResetService(reset_store, environments, ProviderResetClient(CodexResetClient(reset_http, secrets), GLMResetClient(reset_http, secrets)), ownership)
     quota_recovery: Final = QuotaRecoveryScheduler(environments.list, quota_reset.recover_due, resolved.quota_refresh_max_concurrency)
-    channels: Final = ChannelRegistry.default(resolved, secrets, ownership)
+    channels: Final = ChannelRegistry.default(resolved, secrets, ownership, policies=policies)
     channel: Final = channels.channel(ChannelKind.CLIPROXYAPI)
     cli_proxy: Final = channel
     runtime: Final = channel
