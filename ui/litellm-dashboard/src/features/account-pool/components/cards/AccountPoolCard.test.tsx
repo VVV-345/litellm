@@ -624,3 +624,48 @@ it("hides the failover-off badge when fallback_enabled is enabled", async () => 
   } as PolicyView);
   expect(screen.queryByText(i18n.t("accountPool.policy.failoverOffBadge"))).not.toBeInTheDocument();
 });
+
+it("triggers in-place policy editing when onEditPolicy is provided", async () => {
+  await i18n.changeLanguage("zh-CN");
+  const onEditPolicy = vi.fn();
+  const environment = {
+    id: "env-policy-shortcut",
+    version: 1,
+    name: "Codex Quick",
+    provider: "openai",
+    channel: "cliproxyapi",
+    supplier: "openai_codex",
+    authorization_flow: "browser_oauth",
+    status: "ready",
+    configuration_pending: false,
+    desired_configuration_version: 0,
+    observed_configuration_version: 0,
+    enabled: true,
+    manual_cooldown: false,
+    concurrency_limit: 2,
+    proxy_mode: "default_gateway",
+    proxy_profile_id: null,
+    available_models: ["gpt-5"],
+    enabled_models: ["gpt-5"],
+    quota: { observed_at: null, plan_type: null, windows: [], balances: [] },
+    model_quotas: [],
+    cooldown_until: null,
+    automatic_cooldown: false,
+    last_error: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  } as AccountPoolEnvironment;
+  render(
+    <AccountPoolCard
+      environment={environment}
+      onConfigure={vi.fn()}
+      onEditPolicy={onEditPolicy}
+      onEnabledChange={vi.fn()}
+      onAuthorize={vi.fn()}
+      onDelete={vi.fn()}
+      onManageKey={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("accountPool.policy.manage", { name: "Codex Quick" }) }));
+  expect(onEditPolicy).toHaveBeenCalledExactlyOnceWith(environment);
+});

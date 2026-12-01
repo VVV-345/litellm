@@ -173,7 +173,9 @@ describe("AccountPoolBatchPanel", () => {
     );
   });
 
-  it.each(["policy", "delete"] as const)("refreshes policy data after a completed %s batch", async (action) => {
+  it.each(["policy", "enable_failover", "delete"] as const)(
+    "refreshes policy data after a completed %s batch",
+    async (action) => {
     listBatches.mockResolvedValue([
       {
         ...submittedBatch,
@@ -254,5 +256,23 @@ describe("AccountPoolBatchPanel", () => {
 
     expect(await screen.findByDisplayValue("ABCD-1234")).toBeInTheDocument();
     expect(screen.getByDisplayValue("https://auth.example.com/device")).toBeInTheDocument();
+  });
+
+  it("quick-selects legacy cards needing failover fix and submits enable_failover", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+
+    const quickSelect = screen.getByRole("button", { name: /选中需补齐换卡的旧卡 \(2\)|Select cards needing failover fix \(2\)/i });
+    await user.click(quickSelect);
+    await user.click(screen.getByRole("button", { name: /执行 2 个账号|Run for 2 accounts/i }));
+
+    await waitFor(() =>
+      expect(submitBatch).toHaveBeenCalledWith(
+        "token",
+        "enable_failover",
+        [expectedPrimaryTarget, expectedSecondaryTarget],
+        null,
+      ),
+    );
   });
 });

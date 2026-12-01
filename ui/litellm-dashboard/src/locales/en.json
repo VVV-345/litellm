@@ -7220,6 +7220,7 @@
         "cooldown": "Start manual cooldown",
         "release": "Release manual cooldown",
         "policy": "Update policy",
+        "enable_failover": "Enable failover & 529 retry",
         "delete": "Delete accounts"
       }
     },
@@ -8107,14 +8108,14 @@
         "quota_snapshot_max_age": "Older quota data is marked stale but does not block routing by itself. Known quota exhaustion still triggers failover; the effective value is never below two refresh cycles",
         "token_budget_limit": "Limit tokens used by one account during a budget window, including estimates for active requests",
         "token_budget_window_seconds": "The fixed accounting period for the local token budget",
-        "max_attempts": "Maximum attempts for one request, including same-card retries and failover attempts, capped at 5. Stop on success; never replay after output or for stateful requests",
+        "max_attempts": "Maximum attempts on the same card (capped at 5). Setting 1 tries the current card once and immediately fails over to backup cards when failover is enabled; never replays after output or for stateful requests",
         "backoff_ms": "Base retry delay with exponential backoff and jitter; upstream cooldown takes precedence",
         "retryable_statuses": "Choose which upstream HTTP statuses trigger retry or failover; all 7 defaults (including 529 overloaded) are recommended",
         "excluded_models": "Prevent these models from routing through this card even when an account supports them",
         "model_aliases": "Map a public model name to an upstream model, for example codex=gpt-5-codex",
         "is_backup": "Place this account after primary accounts and use it only when preferred accounts are unavailable",
         "session_affinity": "Prefer the account previously selected for the same session to reduce cache misses and session drift",
-        "fallback_enabled": "After same-card attempts are exhausted or the card is unavailable, select another card for the same supplier and model. The maximum attempts value above controls the total; no new attempts after 90 seconds",
+        "fallback_enabled": "After same-card attempts are exhausted or the card is unavailable, switch to another healthy card for the same supplier and model (applies to both HTTP and WebSocket, up to 10 candidates within the 90-second deadline)",
         "image_generation": "Control whether this card accepts image generation requests. Inherit uses the global setting",
         "websocket": "Control WebSocket connections for Responses and Realtime. Inherit uses the global setting",
         "request_timeout_seconds": "Total time limit for one request, including the entire stream; data and heartbeats do not reset it",
@@ -8462,7 +8463,9 @@
       "selectAllLimit": "(Select all limit: {{max}})",
       "filterAriaLabel": "Filter batch cards",
       "filterPlaceholder": "Filter by card name or ID",
-      "overLimitAlert": "You can select up to {{max}} cards per batch operation ({{count}} currently selected)."
+      "overLimitAlert": "You can select up to {{max}} cards per batch operation ({{count}} currently selected).",
+      "selectNeedsFailoverFix": "Select cards needing failover fix ({{count}})",
+      "failoverNeedsFixTag": "Needs fix"
     },
     "proxyWorkspace": {
       "title": "Proxy layer",

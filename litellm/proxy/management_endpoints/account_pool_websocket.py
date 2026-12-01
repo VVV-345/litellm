@@ -54,6 +54,8 @@ from litellm.proxy.management_endpoints.account_pool_request_log import RequestL
 from litellm.proxy.management_endpoints.account_pool_retry import failover_rebuildable, has_server_reference
 from litellm.proxy.management_endpoints.account_pool_routing import Route, upstream_url
 
+_MAX_CROSS_CARD_ATTEMPTS: Final = 10
+
 _FRAME: Final = TypeAdapter(dict[str, JsonValue])
 _SUBPROTOCOLS: Final = TypeAdapter(tuple[str, ...])
 _MAX_MESSAGE: Final = 16 * 1024 * 1024
@@ -317,7 +319,7 @@ async def _forward_candidate(
     attempt: Final = _Attempt(lease.lease_id, websocket.url.path, debug_detail)
     fallback: Final = (
         resolution.policy.routing.fallback_enabled
-        and attempt_number < resolution.policy.routing.max_attempts
+        and attempt_number < _MAX_CROSS_CARD_ATTEMPTS
         and route_index + 1 < len(selected)
     )
     try:
@@ -755,7 +757,7 @@ class _ResponsesRelay:
         self.turn_retry_after_seconds = ()
         initial_index: Final = self.route_index
         allowed: Final = self.resolution.policy.routing.fallback_enabled
-        limit: Final = self.resolution.policy.routing.max_attempts if allowed else 1
+        limit: Final = min(len(self.selected), _MAX_CROSS_CARD_ATTEMPTS) if allowed else 1
         indices: Final = (initial_index, *(index for index in range(len(self.selected)) if index != initial_index))[
             :limit
         ]

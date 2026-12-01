@@ -38,6 +38,9 @@ class BatchExecution:
     authorization: BatchAuthorization | None = None
 
 
+_RECOMMENDED_RETRYABLE_STATUSES: Final = (408, 429, 500, 502, 503, 504, 529)
+
+
 class BatchService:
     def __init__(
         self,
@@ -188,6 +191,43 @@ class BatchService:
             return (
                 Success(BatchExecution("Policy updated"))
                 if policy is not None
+                else Failure(FailureCode.CONFLICT, "Policy changed after submission")
+            )
+        if claim.request.action == "enable_failover":
+            if record.version != claim.target.version:
+                return Failure(FailureCode.CONFLICT, "Account changed after the batch was submitted")
+            existing: Final = await self.policies.get(record.id)
+            merged_statuses: Final = tuple(
+                sorted({*existing.policy.routing.retryable_statuses, *_RECOMMENDED_RETRYABLE_STATUSES})
+            )
+            upgraded_policy: Final = existing.policy.model_copy(
+                update={
+                    "routing": existing.policy.routing.model_copy(
+                        update={"fallback_enabled": True, "retryable_statuses": merged_statuses}
+                    )
+                }
+            )
+            if upgraded_policy == existing.policy:
+                return Success(BatchExecution("Failover already enabled"))
+            failover_error: Final = await policy_validation_error(record, upgraded_policy, self.environments)
+            if failover_error is not None:
+                return Failure(FailureCode.INVALID, failover_error)
+            saved_failover: Final = await self.policies.save(
+                record.id, PolicyUpdate(version=claim.target.policy_version, policy=upgraded_policy)
+            )
+            if saved_failover is not None and self.sync_policy is not None:
+                try:
+                    await self.sync_policy(record, saved_failover.policy)
+                except Exception as failover_sync_error:
+                    sync_message: Final = (
+                        public_policy_sync_error(failover_sync_error) or "policy runtime synchronization failed"
+                    )
+                    await _set_policy_runtime_status(self.policies, saved_failover, "failed", sync_message)
+                    return Failure(FailureCode.UPSTREAM, sync_message)
+                await _set_policy_runtime_status(self.policies, saved_failover, "synced")
+            return (
+                Success(BatchExecution("Failover enabled"))
+                if saved_failover is not None
                 else Failure(FailureCode.CONFLICT, "Policy changed after submission")
             )
         configuration: Final = configuration_from_record(record)

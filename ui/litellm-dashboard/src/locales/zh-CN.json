@@ -7220,6 +7220,7 @@
         "cooldown": "进入人工冷却",
         "release": "解除人工冷却",
         "policy": "更新策略",
+        "enable_failover": "开启故障切换与 529 重试",
         "delete": "删除账号"
       }
     },
@@ -8107,14 +8108,14 @@
         "quota_snapshot_max_age": "额度数据超过该时间后标为过期，仅影响数据可信度，不单独停止路由；已知额度触线仍会换卡；实际生效值不低于两个额度刷新周期",
         "token_budget_limit": "限制单个账号在一个预算窗口内可使用的 Token 总量，并计入正在处理请求的预估用量",
         "token_budget_window_seconds": "本地 Token 预算的固定统计周期，周期结束后自动重新计算",
-        "max_attempts": "一次请求最多尝试的次数，包含同卡重试和换卡尝试，上限 5；成功即停止，已输出或有状态请求不自动重放",
+        "max_attempts": "同一张卡片上最多重试的次数（上限 5）。设为 1 表示同卡仅尝试一次，若开启故障切换会直接切往下一张可用卡；已输出或有状态请求不自动重放",
         "backoff_ms": "重试的基础等待时间，连续失败时指数退避并加入随机抖动；上游要求的冷却时间优先",
         "retryable_statuses": "勾选触发重试或换卡的上游状态码，推荐保留全部 7 项（含 529 过载）",
         "excluded_models": "这些模型不会通过当前卡片路由，即使账号本身支持它们",
         "model_aliases": "把对外模型名映射到实际上游模型，例如 codex=gpt-5-codex",
         "is_backup": "将此账号放在普通账号之后，仅在首选账号不可用时使用",
         "session_affinity": "同一会话会优先继续使用之前选中的账号，减少上下文缓存失效和会话漂移",
-        "fallback_enabled": "同卡尝试耗尽或不可用时，按策略切换到同供应商、同模型的其他卡片；最多尝试次数由上方设置决定，请求开始 90 秒后不再启动新尝试",
+        "fallback_enabled": "同卡尝试耗尽或不可用时，按策略切换到同供应商、同模型的其他可用卡片（HTTP 与 WebSocket 均生效，单次最多切换 10 个候选且请求开始 90 秒后不再新起尝试）",
         "image_generation": "控制当前卡片是否允许图片生成请求；继承默认会沿用全局设置",
         "websocket": "控制 Responses 和 Realtime 的 WebSocket 连接；继承默认会沿用全局设置",
         "request_timeout_seconds": "单次请求的总时限，包含流式输出全过程；收到数据或心跳不会重置",
@@ -8462,7 +8463,9 @@
       "selectAllLimit": "（全选上限 {{max}}）",
       "filterAriaLabel": "筛选批量卡片",
       "filterPlaceholder": "按卡片名称或 ID 筛选",
-      "overLimitAlert": "单次批量操作最多选择 {{max}} 张卡片，当前已选 {{count}} 张。"
+      "overLimitAlert": "单次批量操作最多选择 {{max}} 张卡片，当前已选 {{count}} 张。",
+      "selectNeedsFailoverFix": "选中需补齐换卡的旧卡 ({{count}})",
+      "failoverNeedsFixTag": "需开启/补齐"
     },
     "proxyWorkspace": {
       "title": "代理层",

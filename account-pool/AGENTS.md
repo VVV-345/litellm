@@ -37,6 +37,8 @@ An environment is complete only after the user finishes authorization, the requi
 
 ## Refactoring Boundaries
 
+> **Scope note**: The "keep defaults and behavior unchanged" rule below applies **only to pure structural refactoring**. When fixing bugs, multi-card failover defects, pricing/billing gaps, or UI ergonomics issues, fix flawed defaults/designs directly and update docs and tests alongside the change.
+
 - Extract pure calculations into `application/` and provider quota parsing into `providers/usage/`; keep CLIProxyAPI protocol and transport code under `channels/cliproxyapi/`. Add a shared helper only when existing callers need the same semantics
 - Keep transactions, locks, idempotency keys, compensation, and network call order with their current orchestration owner during a structural refactor. Parsing helpers must not import service orchestration or construct network clients
 - Environment operations live in `application/environments/` and receive explicit typed dependencies from `EnvironmentService`. Move complete operations with their lock and compensation scopes; keep the shared lock registry and client lifetime at the existing owner. Check extracted method names for collisions before replacing private names

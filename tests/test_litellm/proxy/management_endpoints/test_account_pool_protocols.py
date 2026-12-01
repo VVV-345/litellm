@@ -726,3 +726,214 @@ def test_compatible_ws_identity_closes_with_1013_when_signing_key_unconfigured(m
     assert exc.value.code == 1013
     assert dialer.upstream.sent == []
     assert len(control.acquisitions) == len(control.finished) == 1
+
+
+@pytest.mark.parametrize("fallback_enabled", [True, False])
+@pytest.mark.asyncio
+async def test_websocket_failover_with_max_attempts_one_honors_fallback_enabled(fallback_enabled: bool) -> None:
+    import asyncio
+    import json
+    from contextlib import asynccontextmanager
+
+    from starlette.datastructures import Headers
+    from starlette.websockets import WebSocket
+
+    from litellm.proxy.management_endpoints.account_pool_management_models import RoutingPolicy, TransportPolicy
+    from litellm.proxy.management_endpoints.account_pool_routing import routes
+    from litellm.proxy.management_endpoints.account_pool_websocket import forward_websocket
+    from tests.test_litellm.proxy.management_endpoints.test_account_pool_gateway import (
+        Control,
+        setup_gateway,
+    )
+
+    _, original = setup_gateway(lambda _: None, retry=fallback_enabled, max_attempts=1)
+    policy = original.resolution.policy.model_copy(
+        update={
+            "routing": RoutingPolicy(fallback_enabled=fallback_enabled, max_attempts=1),
+            "transport": TransportPolicy(websocket="enabled"),
+        }
+    )
+    raw_accounts = original.resolution.candidates[:2]
+    accounts = tuple(account.model_copy(update={"policy": policy, "websocket_enabled": True}) for account in raw_accounts)
+    control = Control(
+        original.resolution.model_copy(update={"policy": policy, "candidates": accounts, "websocket_enabled": True})
+    )
+
+    class BackupUpstream:
+        subprotocol = None
+
+        def __init__(self) -> None:
+            self.events: asyncio.Queue[str] = asyncio.Queue()
+
+        async def send(self, message: str) -> None:
+            payload = json.loads(message)
+            await self.events.put(
+                json.dumps(
+                    {
+                        "type": "response.completed",
+                        "response": {
+                            "id": "resp_backup",
+                            "model": payload["model"],
+                            "output": [{"type": "message", "role": "assistant", "content": "ok"}],
+                        },
+                    }
+                )
+            )
+
+        async def recv(self) -> str:
+            return await self.events.get()
+
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            del code, reason
+
+    class Dialer:
+        def __init__(self) -> None:
+            self.attempts = 0
+
+        @asynccontextmanager
+        async def connect(self, request):
+            del request
+            self.attempts += 1
+            if self.attempts == 1:
+                raise OSError("primary dial unavailable")
+            upstream = BackupUpstream()
+            try:
+                yield upstream
+            finally:
+                await upstream.close()
+
+    dialer = Dialer()
+    inbound, outbound = asyncio.Queue(), asyncio.Queue()
+    await inbound.put({"type": "websocket.connect"})
+    socket = WebSocket(
+        {"type": "websocket", "path": "/v1/responses", "query_string": b"model=model-a", "headers": [], "scheme": "ws"},
+        inbound.get,
+        outbound.put,
+    )
+    selected = routes(control.resolution, "model-a", "/v1/responses", Headers(), websocket=True)
+    assert not isinstance(selected, object) or hasattr(selected, "__len__")
+    assert len(selected) == 2
+
+    task = asyncio.create_task(
+        forward_websocket(socket, "test", "model-a", None, control.resolution, selected, control, dialer)
+    )
+    first_frame = await asyncio.wait_for(outbound.get(), 3)
+    if fallback_enabled:
+        assert first_frame["type"] == "websocket.accept"
+        await inbound.put(
+            {
+                "type": "websocket.receive",
+                "text": json.dumps({"type": "response.create", "model": "model-a", "input": "hello"}),
+            }
+        )
+        second_frame = await asyncio.wait_for(outbound.get(), 3)
+        assert second_frame["type"] == "websocket.send"
+        assert json.loads(second_frame["text"])["response"]["id"] == "resp_backup"
+        assert [item.account_id for item in control.acquisitions] == [accounts[0].id, accounts[1].id]
+    else:
+        assert first_frame == {"type": "websocket.close", "code": 1011, "reason": "WebSocket upstream connection failed"}
+        assert [item.account_id for item in control.acquisitions] == [accounts[0].id]
+    await inbound.put({"type": "websocket.disconnect", "code": 1000})
+    await asyncio.wait_for(task, 3)
+
+
+@pytest.mark.asyncio
+async def test_websocket_turn_failover_switches_cards_when_max_attempts_is_one() -> None:
+    import asyncio
+    import json
+    from contextlib import asynccontextmanager
+
+    from starlette.datastructures import Headers
+    from starlette.websockets import WebSocket
+
+    from litellm.proxy.management_endpoints.account_pool_management_models import RoutingPolicy, TransportPolicy
+    from litellm.proxy.management_endpoints.account_pool_routing import routes
+    from litellm.proxy.management_endpoints.account_pool_websocket import forward_websocket
+    from tests.test_litellm.proxy.management_endpoints.test_account_pool_gateway import (
+        Control,
+        candidate,
+        setup_gateway,
+    )
+
+    _, original = setup_gateway(lambda _: None, retry=True, max_attempts=1)
+    policy = original.resolution.policy.model_copy(
+        update={
+            "routing": RoutingPolicy(fallback_enabled=True, max_attempts=1),
+            "transport": TransportPolicy(websocket="enabled"),
+        }
+    )
+    raw_accounts = (*original.resolution.candidates, candidate(uuid4()))
+    accounts = tuple(account.model_copy(update={"policy": policy, "websocket_enabled": True}) for account in raw_accounts)
+    control = Control(
+        original.resolution.model_copy(update={"policy": policy, "candidates": accounts, "websocket_enabled": True})
+    )
+
+    class Upstream:
+        subprotocol = None
+
+        def __init__(self, index: int) -> None:
+            self.index = index
+            self.events: asyncio.Queue[str] = asyncio.Queue()
+
+        async def send(self, message: str) -> None:
+            payload = json.loads(message)
+            event = (
+                {"type": "error", "error": {"code": "usage_limit_reached"}}
+                if self.index == 0
+                else {
+                    "type": "response.completed",
+                    "response": {
+                        "id": "resp_second",
+                        "model": payload["model"],
+                        "output": [{"type": "message", "role": "assistant", "content": "switched"}],
+                    },
+                }
+            )
+            await self.events.put(json.dumps(event))
+
+        async def recv(self) -> str:
+            return await self.events.get()
+
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            del code, reason
+
+    class Dialer:
+        def __init__(self) -> None:
+            self.requests: list[object] = []
+
+        @asynccontextmanager
+        async def connect(self, request):
+            self.requests.append(request)
+            upstream = Upstream(len(self.requests) - 1)
+            try:
+                yield upstream
+            finally:
+                await upstream.close()
+
+    dialer = Dialer()
+    inbound, outbound = asyncio.Queue(), asyncio.Queue()
+    await inbound.put({"type": "websocket.connect"})
+    socket = WebSocket(
+        {"type": "websocket", "path": "/v1/responses", "query_string": b"model=model-a", "headers": [], "scheme": "ws"},
+        inbound.get,
+        outbound.put,
+    )
+    selected = routes(control.resolution, "model-a", "/v1/responses", Headers(), websocket=True)
+    task = asyncio.create_task(
+        forward_websocket(socket, "test", "model-a", None, control.resolution, selected, control, dialer)
+    )
+    await asyncio.wait_for(outbound.get(), 3)
+    try:
+        await inbound.put(
+            {
+                "type": "websocket.receive",
+                "text": json.dumps({"type": "response.create", "model": "model-a", "input": "hello"}),
+            }
+        )
+        frame = await asyncio.wait_for(outbound.get(), 3)
+        assert frame["type"] == "websocket.send"
+        assert json.loads(frame["text"])["response"]["id"] == "resp_second"
+        assert [item.account_id for item in control.acquisitions] == [accounts[0].id, accounts[1].id]
+    finally:
+        await inbound.put({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(task, 3)

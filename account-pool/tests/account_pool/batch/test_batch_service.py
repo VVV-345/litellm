@@ -457,3 +457,70 @@ async def test_batch_policy_reuses_card_scope_validation(case: str) -> None:
     assert await service.run_once()
     assert batches.finished is not None and batches.finished[0] is False
     assert policies.records == {}
+
+
+@pytest.mark.asyncio
+async def test_batch_enable_failover_upgrades_legacy_policy_and_preserves_other_fields() -> None:
+    record: Final = _record(status=EnvironmentStatus.READY)
+    legacy_policy: Final = AccountPolicy(
+        tags=("prod",),
+        group="team-a",
+        routing=RoutingPolicy(fallback_enabled=False, retryable_statuses=(429, 503), max_attempts=2),
+    )
+    request: Final = BatchRequest(
+        job_id=uuid4(),
+        action="enable_failover",
+        targets=(BatchTarget(account_id=record.id, version=record.version, policy_version=1),),
+    )
+    batches: Final = MemoryBatches(BatchClaim(request=request, target=request.targets[0], token=uuid4()))
+    environments: Final = MemoryRepository(record)
+    policies: Final = MemoryPolicies()
+    policies.records[record.id] = PolicyView(card_id=record.id, version=1, policy=legacy_policy)
+    synchronized: list[tuple[UUID, AccountPolicy]] = []
+
+    async def sync_policy(card: EnvironmentRecord, saved: AccountPolicy) -> None:
+        synchronized.append((card.id, saved))
+
+    service: Final = BatchService(
+        batches,
+        environments,
+        UpdatingService(environments),
+        policies,
+        ErrorLogService(MemoryLogs()),
+        sync_policy=sync_policy,
+    )
+
+    assert await service.run_once()
+    assert batches.finished == (True, "Failover enabled", None)
+    saved_view: Final = policies.records[record.id]
+    assert saved_view.version == 2
+    assert saved_view.policy.tags == ("prod",)
+    assert saved_view.policy.group == "team-a"
+    assert saved_view.policy.routing.max_attempts == 2
+    assert saved_view.policy.routing.fallback_enabled is True
+    assert saved_view.policy.routing.retryable_statuses == (408, 429, 500, 502, 503, 504, 529)
+    assert synchronized == [(record.id, saved_view.policy)]
+
+
+@pytest.mark.asyncio
+async def test_batch_enable_failover_keeps_inheriting_cards_unchanged() -> None:
+    record: Final = _record(status=EnvironmentStatus.READY)
+    request: Final = BatchRequest(
+        job_id=uuid4(),
+        action="enable_failover",
+        targets=(BatchTarget(account_id=record.id, version=record.version, policy_version=0),),
+    )
+    batches: Final = MemoryBatches(BatchClaim(request=request, target=request.targets[0], token=uuid4()))
+    environments: Final = MemoryRepository(record)
+    policies: Final = MemoryPolicies()
+    service: Final = BatchService(
+        batches,
+        environments,
+        UpdatingService(environments),
+        policies,
+        ErrorLogService(MemoryLogs()),
+    )
+
+    assert await service.run_once()
+    assert batches.finished == (True, "Failover already enabled", None)
+    assert policies.records == {}

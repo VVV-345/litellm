@@ -18,8 +18,9 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
+import type { PolicyView } from "../../api/AccountPoolManagementApi";
 import type { AutomationJob } from "../../api/AccountPoolAutomationApi";
-import { loadAccountPoolCreateDialog, loadRuntimeConfigDialog } from "../../preloadModules";
+import { loadAccountPoolCreateDialog, loadRuntimeConfigDialog, loadRuntimePolicyDialog } from "../../preloadModules";
 import type {
   AccountPoolAuthorization,
   AccountPoolCreationSupplier,
@@ -30,6 +31,7 @@ const AccountPoolAutomationPanel = dynamic(() =>
   import("../onboarding/AccountPoolAutomationPanel").then((module) => module.AccountPoolAutomationPanel),
 );
 const RuntimeConfigDialog = dynamic(loadRuntimeConfigDialog, { loading: ModuleLoading });
+const RuntimePolicyDialog = dynamic(loadRuntimePolicyDialog, { loading: ModuleLoading });
 const AccountPoolCreateDialog = dynamic(loadAccountPoolCreateDialog, { loading: ModuleLoading });
 const AccountPoolModelTestDialog = dynamic(
   () => import("../cards/AccountPoolModelTestDialog").then((module) => module.AccountPoolModelTestDialog),
@@ -61,6 +63,11 @@ interface AccountPoolPageDialogsProps {
   onCloseVerifyAccessEnvironment: () => void;
   configEnvironment: AccountPoolEnvironment | null;
   onCloseConfigEnvironment: () => void;
+  policies?: readonly PolicyView[];
+  policyEnvironment?: AccountPoolEnvironment | null;
+  onClosePolicyEnvironment?: () => void;
+  onOpenPolicyFromConfig?: (environment: AccountPoolEnvironment) => void;
+  onOpenConfigFromPolicy?: (environment: AccountPoolEnvironment) => void;
   deleteEnvironment: AccountPoolEnvironment | null;
   onCloseDeleteEnvironment: () => void;
   deleting: boolean;
@@ -88,6 +95,11 @@ export function AccountPoolPageDialogs({
   onCloseVerifyAccessEnvironment,
   configEnvironment,
   onCloseConfigEnvironment,
+  policies = [],
+  policyEnvironment = null,
+  onClosePolicyEnvironment,
+  onOpenPolicyFromConfig,
+  onOpenConfigFromPolicy,
   deleteEnvironment,
   onCloseDeleteEnvironment,
   deleting,
@@ -168,11 +180,22 @@ export function AccountPoolPageDialogs({
           environment={configEnvironment}
           open
           onOpenChange={(open) => !open && onCloseConfigEnvironment()}
+          onOpenPolicy={onOpenPolicyFromConfig ? () => onOpenPolicyFromConfig(configEnvironment) : undefined}
           onRefresh={onRefetchEnvironments}
           onSaved={() => {
             onCloseConfigEnvironment();
             onRefetchEnvironments();
           }}
+        />
+      )}
+      {policyEnvironment && accessToken && onClosePolicyEnvironment && (
+        <RuntimePolicyDialog
+          accessToken={accessToken}
+          environment={policyEnvironment}
+          environments={environments}
+          policies={policies}
+          onOpenRuntimeConfig={() => onOpenConfigFromPolicy?.(policyEnvironment)}
+          onClose={onClosePolicyEnvironment}
         />
       )}
 

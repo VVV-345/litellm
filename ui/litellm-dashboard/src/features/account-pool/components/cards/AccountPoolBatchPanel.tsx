@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -43,6 +44,7 @@ const ACTIONS: readonly BatchAction[] = [
   "cooldown",
   "release",
   "policy",
+  "enable_failover",
   "delete",
 ];
 
@@ -107,7 +109,22 @@ export function AccountPoolBatchPanel({
   const completedJobSignature = completedJobs
     .map((job) => `${job.job_id}:${job.items.map((item) => `${item.account_id}:${item.status}`).join(",")}`)
     .join("|");
-  const hasCompletedPolicyChange = completedJobs.some((job) => job.action === "policy" || job.action === "delete");
+  const hasCompletedPolicyChange = completedJobs.some(
+    (job) => job.action === "policy" || job.action === "enable_failover" || job.action === "delete",
+  );
+  const needsFailoverFixIds = useMemo(
+    () =>
+      environments
+        .filter((environment) => {
+          const policy = policiesByCard.get(environment.id);
+          if ((policy?.version ?? 0) === 0) return false;
+          const routing = policy?.policy?.routing;
+          return routing?.fallback_enabled === false || !(routing?.retryable_statuses ?? []).includes(529);
+        })
+        .map((environment) => environment.id),
+    [environments, policiesByCard],
+  );
+  const needsFailoverFixSet = useMemo(() => new Set(needsFailoverFixIds), [needsFailoverFixIds]);
   useEffect(() => {
     if (!completedJobSignature) return;
     void queryClient.invalidateQueries({ queryKey: ACCOUNT_POOL_ENVIRONMENTS_QUERY_KEY });
@@ -223,22 +240,37 @@ export function AccountPoolBatchPanel({
         </div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox
-            checked={allSelected}
-            onCheckedChange={(checked) =>
-              setSelected(
-                checked === true ? new Set(selectableCap.map((environment) => environment.id)) : new Set(),
-              )
-            }
-          />
-          {t("accountPool.batch.selectAll")}
-          {selectableEnvironments.length > MAX_BATCH_TARGETS && (
-            <span className="text-xs text-muted-foreground">
-              {t("accountPool.batchUi.selectAllLimit", { max: MAX_BATCH_TARGETS })}
-            </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox
+              checked={allSelected}
+              onCheckedChange={(checked) =>
+                setSelected(
+                  checked === true ? new Set(selectableCap.map((environment) => environment.id)) : new Set(),
+                )
+              }
+            />
+            {t("accountPool.batch.selectAll")}
+            {selectableEnvironments.length > MAX_BATCH_TARGETS && (
+              <span className="text-xs text-muted-foreground">
+                {t("accountPool.batchUi.selectAllLimit", { max: MAX_BATCH_TARGETS })}
+              </span>
+            )}
+          </label>
+          {needsFailoverFixSet.size > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSelected(new Set(needsFailoverFixIds.slice(0, MAX_BATCH_TARGETS)));
+                setAction("enable_failover");
+              }}
+            >
+              {t("accountPool.batchUi.selectNeedsFailoverFix", { count: needsFailoverFixSet.size })}
+            </Button>
           )}
-        </label>
+        </div>
         <Input
           aria-label={t("accountPool.batchUi.filterAriaLabel")}
           placeholder={t("accountPool.batchUi.filterPlaceholder")}
@@ -260,6 +292,14 @@ export function AccountPoolBatchPanel({
               onCheckedChange={(checked) => toggle(environment.id, checked === true)}
             />
             <span className="truncate">{environment.name}</span>
+            {needsFailoverFixSet.has(environment.id) && (
+              <Badge
+                variant="outline"
+                className="ml-auto shrink-0 border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+              >
+                {t("accountPool.batchUi.failoverNeedsFixTag")}
+              </Badge>
+            )}
           </label>
         ))}
       </div>

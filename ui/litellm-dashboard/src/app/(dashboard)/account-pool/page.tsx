@@ -118,6 +118,7 @@ export default function AccountPoolPage() {
   );
   const [deleteEnvironment, setDeleteEnvironment] = useState<AccountPoolEnvironment | null>(null);
   const [configEnvironment, setConfigEnvironment] = useState<AccountPoolEnvironment | null>(null);
+  const [policyEnvironment, setPolicyEnvironment] = useState<AccountPoolEnvironment | null>(null);
   const [tabSelection, setTabSelection] = useState<{ query: string; value: string } | null>(null);
   const selectedTab = tabSelection?.query === requestedTab ? tabSelection.value : requestedTab;
   const activeTab = POOL_TABS.includes(selectedTab) ? selectedTab : "dashboard";
@@ -304,6 +305,7 @@ export default function AccountPoolPage() {
           proxyDelay={gateway ? delaysByPort.get(gateway.port) : undefined}
           ispProbe={!gateway ? ispProfile?.last_probe : undefined}
           onConfigure={setConfigEnvironment}
+          onEditPolicy={setPolicyEnvironment}
           onEnabledChange={handleEnabledChange}
           onAuthorize={handleAuthorize}
           onDelete={setDeleteEnvironment}
@@ -714,6 +716,17 @@ export default function AccountPoolPage() {
         onCloseVerifyAccessEnvironment={() => setVerifyAccessEnvironment(null)}
         configEnvironment={configEnvironment}
         onCloseConfigEnvironment={() => setConfigEnvironment(null)}
+        policies={policies}
+        policyEnvironment={policyEnvironment}
+        onClosePolicyEnvironment={() => setPolicyEnvironment(null)}
+        onOpenPolicyFromConfig={(environment) => {
+          setConfigEnvironment(null);
+          setPolicyEnvironment(environment);
+        }}
+        onOpenConfigFromPolicy={(environment) => {
+          setPolicyEnvironment(null);
+          setConfigEnvironment(environment);
+        }}
         deleteEnvironment={deleteEnvironment}
         onCloseDeleteEnvironment={() => setDeleteEnvironment(null)}
         deleting={deleteMutation.isPending}

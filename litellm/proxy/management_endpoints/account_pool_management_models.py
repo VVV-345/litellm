@@ -84,7 +84,17 @@ RoutingReason = Literal[
     "same_account_retry",
 ]
 
-BatchAction = Literal["refresh", "authorize", "enable", "disable", "cooldown", "release", "policy", "delete"]
+BatchAction = Literal[
+    "refresh",
+    "authorize",
+    "enable",
+    "disable",
+    "cooldown",
+    "release",
+    "policy",
+    "enable_failover",
+    "delete",
+]
 
 
 class BatchTarget(BaseModel):

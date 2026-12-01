@@ -1,6 +1,6 @@
 /** 本文件渲染单个号池环境卡片，负责展示状态与触发页面级操作。 */
 
-import { PlugZap, KeyRound, RefreshCw, ShieldCheck, Trash2, Settings2 } from "lucide-react";
+import { PlugZap, KeyRound, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2, Settings2 } from "lucide-react";
 import Link from "next/link";
 import { memo, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -55,6 +55,7 @@ interface AccountPoolCardProps {
   proxyDelay?: AccountPoolProxyGatewayDelay;
   ispProbe?: AccountPoolISPProbe | null;
   onConfigure: (environment: AccountPoolEnvironment) => void;
+  onEditPolicy?: (environment: AccountPoolEnvironment) => void;
   onEnabledChange: (environment: AccountPoolEnvironment, enabled: boolean) => void;
   onAuthorize: (environment: AccountPoolEnvironment) => void;
   onDelete: (environment: AccountPoolEnvironment) => void;
@@ -125,6 +126,7 @@ const AccountPoolCardComponent = ({
   proxyDelay,
   ispProbe,
   onConfigure,
+  onEditPolicy,
   onEnabledChange,
   onAuthorize,
   onDelete,
@@ -379,6 +381,19 @@ const AccountPoolCardComponent = ({
             >
               <Settings2 />
             </Button>
+            {onEditPolicy && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => onEditPolicy(environment)}
+                disabled={disabled}
+                aria-label={t("accountPool.policy.manage", { name: environment.name })}
+                title={t("accountPool.policy.manageShort")}
+              >
+                <SlidersHorizontal />
+              </Button>
+            )}
             {canAuthorizeEnvironment(environment) && (
               <Button
                 type="button"

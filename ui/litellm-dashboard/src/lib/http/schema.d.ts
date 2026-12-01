@@ -28077,7 +28077,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "refresh" | "authorize" | "enable" | "disable" | "cooldown" | "release" | "policy" | "delete";
+            action: "refresh" | "authorize" | "enable" | "disable" | "cooldown" | "release" | "policy" | "enable_failover" | "delete";
             /**
              * Created At
              * Format: date-time
@@ -28097,7 +28097,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "refresh" | "authorize" | "enable" | "disable" | "cooldown" | "release" | "policy" | "delete";
+            action: "refresh" | "authorize" | "enable" | "disable" | "cooldown" | "release" | "policy" | "enable_failover" | "delete";
             /**
              * Job Id
              * Format: uuid

@@ -10,7 +10,17 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, model
 from account_pool.domain import AuthorizationInstructionFlow
 from account_pool.policies import AccountPolicy
 
-BatchAction = Literal["refresh", "authorize", "enable", "disable", "cooldown", "release", "policy", "delete"]
+BatchAction = Literal[
+    "refresh",
+    "authorize",
+    "enable",
+    "disable",
+    "cooldown",
+    "release",
+    "policy",
+    "enable_failover",
+    "delete",
+]
 
 
 class BatchTarget(BaseModel):
