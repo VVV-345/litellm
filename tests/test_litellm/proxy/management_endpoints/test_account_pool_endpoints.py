@@ -1484,7 +1484,7 @@ def test_browser_static_assets_keep_relative_paths_and_do_not_forward_credential
     assert "authorization" not in calls[0].headers and "cookie" not in calls[0].headers
     expected_relay_token = hmac.new(
         _MANAGER_TOKEN.encode("utf-8"),
-        f"oauth-browser-relay:{session_id.hex}".encode("utf-8"),
+        f"oauth-browser-relay:{session_id.hex}".encode(),
         hashlib.sha256,
     ).hexdigest()
     assert calls[0].headers["x-account-pool-relay-auth"] == expected_relay_token
@@ -1605,14 +1605,16 @@ def test_browser_websocket_forwards_derived_relay_auth_header() -> None:
     import hashlib
     import hmac
     import threading
+
     from websockets.sync.server import serve
+
     import litellm.proxy.management_endpoints.account_pool_endpoints as endpoints
 
     session_id = uuid4()
     seen_headers: list[dict[str, str]] = []
     expected_token = hmac.new(
         _MANAGER_TOKEN.encode("utf-8"),
-        f"oauth-browser-relay:{session_id.hex}".encode("utf-8"),
+        f"oauth-browser-relay:{session_id.hex}".encode(),
         hashlib.sha256,
     ).hexdigest()
 

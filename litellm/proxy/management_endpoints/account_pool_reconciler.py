@@ -23,7 +23,11 @@ from litellm.proxy.management_endpoints.account_pool_native_routing import (
     RoutingSnapshot,
     snapshots,
 )
-from litellm.proxy.management_endpoints.account_pool_routing import is_glm_standard_api_base, plan_priority
+from litellm.proxy.management_endpoints.account_pool_routing import (
+    is_glm_chat_api_base,
+    is_glm_standard_api_base,
+    plan_priority,
+)
 from litellm.repositories.model_repository import ModelRepository
 
 _MANAGED_BY: Final = "account_pool"
@@ -135,6 +139,7 @@ class ManagedDeployment:
     supported_endpoints: tuple[str, ...] = ()
     sse_heartbeat_interval_seconds: float | None = None
     glm_standard_api: bool = False
+    glm_chat_api: bool = False
     price_reference: str | None = None
     synced_routing: tuple[tuple[str, int], ...] | None = field(default=None, compare=False)
 
@@ -180,6 +185,7 @@ class ManagedDeployment:
             "account_pool_environment_id": self.environment_id,
             "account_pool_model": self.model_name,
             "account_pool_glm_standard_api": self.glm_standard_api,
+            "account_pool_glm_chat_api": self.glm_chat_api,
             "account_pool_price_reference": self.price_reference,
             "account_pool_native_routing": self.native_routing_migrated,
             "supported_endpoints": self.supported_endpoints,
@@ -566,6 +572,7 @@ def _deployment(environment: GatewayEnvironment, model: str) -> ManagedDeploymen
         or None,
         sse_heartbeat_interval_seconds=environment.sse_heartbeat_interval_seconds,
         glm_standard_api=is_glm_standard_api_base(environment.api_base),
+        glm_chat_api=is_glm_chat_api_base(environment.api_base),
         price_reference=_price_reference(environment, model_name),
     )
 
@@ -643,6 +650,7 @@ def _from_row(row: LiteLLM_ProxyModelTable) -> ManagedDeployment | None:
         supported_endpoints=TypeAdapter(tuple[str, ...]).validate_python(info.get("supported_endpoints", ())),
         sse_heartbeat_interval_seconds=heartbeat.account_pool_sse_heartbeat,
         glm_standard_api=info.get("account_pool_glm_standard_api") is True,
+        glm_chat_api=info.get("account_pool_glm_chat_api") is True,
         price_reference=price_reference if isinstance(price_reference, str) else None,
         synced_routing=(
             _parse_synced_routing(info.get("account_pool_synced_routing"))

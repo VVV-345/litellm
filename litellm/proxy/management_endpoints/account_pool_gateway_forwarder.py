@@ -31,7 +31,11 @@ from litellm.litellm_core_utils import token_counter as token_counter_module
 from litellm.litellm_core_utils.signature_recovery import signature_recovery_reason
 from litellm.litellm_core_utils.url_utils import validate_url
 from litellm.proxy.common_utils.sse_keepalive import wrap_passthrough_sse_bytes_with_keepalive_pings
-from litellm.proxy.management_endpoints.account_pool_compatible_identity import identity_body, identity_headers
+from litellm.proxy.management_endpoints.account_pool_compatible_identity import (
+    identity_body,
+    identity_client_headers,
+    identity_headers,
+)
 from litellm.proxy.management_endpoints.account_pool_failover import (
     RETRY_WINDOW_SECONDS,
     Failure,
@@ -824,10 +828,13 @@ async def execute(
     )
     attempt.stream_state.signature_recovery_reason = recovery_reason
     provider_header_names: Final = frozenset(name.lower() for name, _ in route.account.headers)
-    client_headers: Final = tuple(
-        (name, value)
-        for name, value in upstream_request_headers(request.headers)
-        if name.lower() not in provider_header_names
+    client_headers: Final = identity_client_headers(
+        route.account,
+        tuple(
+            (name, value)
+            for name, value in upstream_request_headers(request.headers)
+            if name.lower() not in provider_header_names
+        ),
     )
     upstream_model: Final = (
         route.model.removeprefix(route.account.model_prefix)

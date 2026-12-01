@@ -203,6 +203,88 @@ def test_compatible_identity_http_returns_503_when_signing_key_is_unconfigured(m
     assert len(control.acquisitions) == len(control.finished) == 1
 
 
+@pytest.mark.parametrize("stable,protect,verified", [
+    (False, False, False),
+    (True, False, False),
+    (False, True, False),
+    (True, True, True),
+])
+def test_compatible_identity_strips_sdk_and_private_gateway_headers_and_extra_metadata(
+    monkeypatch, stable, protect, verified
+):
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "only-for-tests-" * 4)
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.validate_url", lambda url: (url, None)
+    )
+    seen = []
+
+    def upstream(request):
+        seen.append(request)
+        return httpx.Response(200, json={"id": "fixture", "model": "model-a"})
+
+    client, control = setup_gateway(upstream)
+    policy = AccountPolicy.model_validate({
+        "compatible_identity": {
+            "stable_client_identity": stable,
+            "protect_user_identifiers": protect,
+            "custom_metadata_verified": verified,
+        }
+    })
+    account = candidate(control.resolution.card_id).model_copy(update={
+        "channel": "openai_compatible",
+        "supplier": "openai_compatible",
+        "api_base": "https://compatible.test/v1",
+        "headers": (("User-Agent", "card-custom-ua"), ("X-Card-Custom", "keep-card")),
+        "policy": policy,
+    })
+    control.resolution = control.resolution.model_copy(update={"candidates": (account,)})
+    extra_private = {
+        "user_api_key_hash": "hash-secret",
+        "user_api_key_user_email": "alice@example.test",
+        "user_api_key_team_id": "team-1",
+        "user_api_key_alias": "alias-1",
+        "account_pool_request_id": "req-1",
+        "spend_logs_metadata": {"secret": "internal"},
+    }
+    body = {
+        "model": "model-a",
+        "metadata": {"litellm_user_id": "alpha", "custom": "keep", **extra_private},
+        "messages": [{"role": "user", "content": "hi"}],
+    }
+    inbound_headers = {
+        "Authorization": f"Bearer {_KEY}",
+        "User-Agent": "inbound-ua",
+        "x-stainless-os": "Windows",
+        "x-stainless-lang": "python",
+        "originator": "codex_cli_rs",
+        "x-app": "cursor",
+        "x-litellm-session-id": "gw-sess-1",
+        "x-session-affinity": "aff-1",
+    }
+    with client:
+        response = client.post("/v1/chat/completions", headers=inbound_headers, json=body)
+    assert response.status_code == 200 and len(seen) == 1
+    out_headers = {k.lower(): v for k, v in seen[0].headers.raw}
+    out_names = {k.lower().decode() for k, _ in seen[0].headers.raw}
+    assert seen[0].headers.get("x-card-custom") == "keep-card"
+    assert seen[0].headers.get_list("user-agent") == ["LiteLLM-Account-Pool" if stable else "card-custom-ua"]
+    for sdk_header in ("x-stainless-os", "x-stainless-lang", "originator", "x-app"):
+        assert (sdk_header not in out_names) is stable
+    for gw_header in ("x-litellm-session-id", "x-session-affinity"):
+        assert (gw_header not in out_names) is protect
+    sent_metadata = json.loads(seen[0].content)["metadata"]
+    assert sent_metadata["custom"] == "keep"
+    for key in extra_private:
+        assert (key not in sent_metadata) is protect
+    if protect and verified:
+        assert sent_metadata["litellm_user_id"] != "alpha"
+    elif protect:
+        assert "litellm_user_id" not in sent_metadata
+    else:
+        assert sent_metadata["litellm_user_id"] == "alpha"
+    assert out_headers is not None
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("internal", [False, True])
 def test_rejected_reasoning_lineage_skips_only_known_ciphertext_on_later_turns(stream, internal, monkeypatch):
@@ -4864,10 +4946,9 @@ def test_gateway_lifespan_reuses_clients_and_resolves_session_once():
 
 @pytest.mark.asyncio
 async def test_finish_attempt_times_out_logging_but_still_reports(monkeypatch):
-    from litellm.proxy.management_endpoints.account_pool_gateway_resources import managed_cleanup
-
     from litellm.proxy.management_endpoints import account_pool_gateway_forwarder as module
     from litellm.proxy.management_endpoints.account_pool_gateway_contracts import AcquireRequest
+    from litellm.proxy.management_endpoints.account_pool_gateway_resources import managed_cleanup
 
     _, control = setup_gateway(lambda _: httpx.Response(200))
     lease = await control.acquire(AcquireRequest(
@@ -4936,7 +5017,6 @@ async def test_gateway_absolute_deadline_covers_dns_before_upstream_send(monkeyp
 @pytest.mark.asyncio
 async def test_internal_gateway_uses_one_shared_admission_slot(monkeypatch):
     from litellm.proxy.management_endpoints.account_pool_gateway_resources import GatewayHTTPResources
-
     from litellm.proxy.management_endpoints.account_pool_integration import INTERNAL_PREFIX, PoolIdentity, create_ticket
 
     monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "test-only-manager-token-" * 3)
@@ -5111,9 +5191,8 @@ async def test_gateway_slow_body_cannot_exhaust_shared_admission():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("valid_key", (False, True))
 async def test_gateway_body_timeout_is_bounded_and_keeps_auth_error_priority(valid_key, monkeypatch):
-    from litellm.proxy.management_endpoints.account_pool_gateway_resources import GatewayHTTPResources
-
     from litellm.proxy.management_endpoints import account_pool_gateway as module
+    from litellm.proxy.management_endpoints.account_pool_gateway_resources import GatewayHTTPResources
 
     _, original = setup_gateway(lambda _: httpx.Response(200))
     resolutions = []
@@ -5161,10 +5240,10 @@ def test_gateway_invalid_key_keeps_priority_over_body_model_validation(body):
 
 @pytest.mark.asyncio
 async def test_gateway_repeated_cancellation_drains_http_response_close_once():
-    from litellm.proxy.management_endpoints.account_pool_gateway_resources import GatewayHTTPResources
     from starlette.requests import Request
 
     from litellm.proxy.management_endpoints.account_pool_gateway_forwarder import forward
+    from litellm.proxy.management_endpoints.account_pool_gateway_resources import GatewayHTTPResources
 
     delivered = asyncio.Event()
     closing = asyncio.Event()

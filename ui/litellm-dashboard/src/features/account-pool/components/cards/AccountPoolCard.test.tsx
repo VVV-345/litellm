@@ -16,9 +16,12 @@ const renderCard = (
   overrides: Partial<AccountPoolEnvironment> = {},
   proxyGateway?: AccountPoolProxyGateway,
   policy?: PolicyView,
-  requestStats?: ErrorStats,
-  referenceSpend?: CardEstimate,
+  statsOrExtras?: ErrorStats | { requestStats?: ErrorStats; referenceSpend?: CardEstimate },
 ) => {
+  const { requestStats, referenceSpend } =
+    statsOrExtras && !("total_requests" in statsOrExtras)
+      ? statsOrExtras
+      : { requestStats: statsOrExtras, referenceSpend: undefined };
   const actions = {
     onRefreshCredentials: vi.fn(),
     onVerifyAccess: vi.fn(),
@@ -258,8 +261,12 @@ describe("AccountPoolCard", () => {
     await i18n.changeLanguage("zh-CN");
     renderCard(
       { supplier: "openai_compatible", provider_family: "glm", catalog_providers: ["bigmodel.cn"], enabled_models: ["openai/glm-5.3", "glm-5.4"] },
-      undefined, undefined, { ...createCostStats(0, 1), total_requests: 2 },
-      { requests: 1, totals: new Map([["CNY", 20.5]]) },
+      undefined,
+      undefined,
+      {
+        requestStats: { ...createCostStats(0, 1), total_requests: 2 },
+        referenceSpend: { requests: 1, totals: new Map([["CNY", 20.5]]) },
+      },
     );
     expect(screen.getByText("日志费用：$0.00")).toBeInTheDocument();
     expect(screen.getByText("API 参考估算：CNY 20.5 · 1 笔未估价")).toBeInTheDocument();

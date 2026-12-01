@@ -645,13 +645,22 @@ async def test_default_ws_dialer_handshake_emits_single_user_agent():
         update={
             "supplier": "openai_compatible",
             "channel": "openai_compatible",
-            "headers": (("User-Agent", "private-client"),),
-            "policy": AccountPolicy.model_validate({"compatible_identity": {"stable_client_identity": True}}),
+            "headers": (("User-Agent", "private-client"), ("X-Card-Custom", "keep-card")),
+            "policy": AccountPolicy.model_validate({
+                "compatible_identity": {"stable_client_identity": True, "protect_user_identifiers": True}
+            }),
         }
     )
 
     class FakeWS:
-        headers = StarletteHeaders({"user-agent": "inbound-client"})
+        headers = StarletteHeaders({
+            "user-agent": "inbound-client",
+            "x-stainless-os": "Windows",
+            "originator": "codex_cli_rs",
+            "x-app": "cursor",
+            "x-litellm-session-id": "gw-sess",
+            "x-session-affinity": "aff-1",
+        })
 
     wire_headers = _websocket_request_headers(FakeWS(), Route(account, "model-a", "single_account"), "secret")
     async with serve(handle, "127.0.0.1", 0) as server:
@@ -670,6 +679,10 @@ async def test_default_ws_dialer_handshake_emits_single_user_agent():
             except Exception:
                 pass
     assert [v for k, v in seen_headers if k.lower() == "user-agent"] == ["LiteLLM-Account-Pool"]
+    lower_headers = {k.lower(): v for k, v in seen_headers}
+    assert lower_headers.get("x-card-custom") == "keep-card"
+    for blocked in ("x-stainless-os", "originator", "x-app", "x-litellm-session-id", "x-session-affinity"):
+        assert blocked not in lower_headers
 
 
 def test_compatible_ws_identity_closes_with_1013_when_signing_key_unconfigured(monkeypatch):

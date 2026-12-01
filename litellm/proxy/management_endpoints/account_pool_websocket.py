@@ -22,7 +22,11 @@ from websockets.typing import Subprotocol
 from litellm._logging import verbose_proxy_logger
 from litellm.litellm_core_utils.signature_recovery import merge_visible_history, recover_signature_history
 from litellm.litellm_core_utils.url_utils import validate_url
-from litellm.proxy.management_endpoints.account_pool_compatible_identity import identity_body, identity_headers
+from litellm.proxy.management_endpoints.account_pool_compatible_identity import (
+    identity_body,
+    identity_client_headers,
+    identity_headers,
+)
 from litellm.proxy.management_endpoints.account_pool_failover import (
     ACCOUNT_POOL_QUOTA_CODES,
     QUOTA_CODES,
@@ -1210,10 +1214,13 @@ def _safe_debug_detail(websocket: WebSocket, route: Route) -> str:
 
 def _websocket_request_headers(websocket: WebSocket, route: Route, api_key: str) -> tuple[tuple[str, str], ...]:
     provider_header_names: Final = frozenset(name.lower() for name, _ in route.account.headers)
-    client_headers: Final = tuple(
-        (name, value)
-        for name, value in upstream_request_headers(websocket.headers)
-        if name.lower() not in provider_header_names
+    client_headers: Final = identity_client_headers(
+        route.account,
+        tuple(
+            (name, value)
+            for name, value in upstream_request_headers(websocket.headers)
+            if name.lower() not in provider_header_names
+        ),
     )
     provider_headers: Final = tuple(
         (name, value) for name, value in route.account.headers if name.lower() != "authorization"

@@ -1388,7 +1388,8 @@ async def test_anthropic_messages_leaves_non_provider_failures_unmapped():
 
 
 @pytest.mark.asyncio
-async def test_glm_messages_rejects_lossy_thinking_conversion_before_network():
+@pytest.mark.parametrize("flag", ["account_pool_glm_standard_api", "account_pool_glm_chat_api"])
+async def test_glm_messages_rejects_lossy_thinking_conversion_before_network(flag: str):
     from litellm.llms.anthropic.experimental_pass_through.messages import handler
 
     upstream = AsyncHTTPHandler()
@@ -1400,7 +1401,7 @@ async def test_glm_messages_rejects_lossy_thinking_conversion_before_network():
             model="openai/glm-5.3", custom_llm_provider="openai", api_key="fixture-standard-key", client=upstream,
             max_tokens=2048, messages=[{"role": "user", "content": "hi"}],
             thinking={"type": "enabled", "budget_tokens": 1024},
-            model_info={"managed_by": "account_pool", "account_pool_glm_standard_api": True},
+            model_info={"managed_by": "account_pool", flag: True},
         )
     assert excinfo.value.status_code == 400
     await upstream.client.aclose()

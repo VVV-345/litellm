@@ -573,10 +573,11 @@ def anthropic_messages_handler(
     if (anthropic_messages_provider_config is None and thinking is not None
             and isinstance(deployment_info, dict)
             and deployment_info.get("managed_by") == "account_pool"
-            and deployment_info.get("account_pool_glm_standard_api") is True):
+            and (deployment_info.get("account_pool_glm_standard_api") is True
+                 or deployment_info.get("account_pool_glm_chat_api") is True)):
         raise litellm.UnsupportedParamsError(
             status_code=400, model=model, llm_provider=custom_llm_provider or "openai",
-            message="GLM standard API cannot losslessly convert Messages thinking; use Chat thinking and reasoning_effort",
+            message="GLM Chat API cannot losslessly convert Messages thinking; use Chat thinking and reasoning_effort",
         )
     if anthropic_messages_provider_config is None:
         pool_chat_only = False

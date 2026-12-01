@@ -51,9 +51,9 @@ Dashboard 负责交互，LiteLLM 负责管理员鉴权和数据面入口，Manag
 
 | 场景 | 验收点 |
 | --- | --- |
-| GLM 标准 Messages | 无原生路由时带 `thinking` 在发送上游前返回 400；另测原生路由确实保留该字段 |
-| GLM Coding Plan | 检查实际 Base 和完整出口；错路径的模拟 404 不能当成官网实测 |
-| 仅 Chat 的兼容卡 | 检查精确预算是否变成档位，服务端工具是否实际执行；不以 200 或出现工具字段作结论 |
+| GLM 标准/Coding Messages | 无原生路由时带 `thinking` 在发送上游前返回 400；另测原生路由确实保留该字段 |
+| GLM Coding Plan | 检查实际 Base 和完整出口；错路径的模拟 404 不能当成官网实测；Chat `max_completion_tokens` 映射为 `max_tokens` |
+| 仅 Chat 的兼容卡 | 需在卡片策略中配置 `supported_protocols` 排除 `responses` 以确保 Messages 转 Chat；检查精确预算是否变成档位，服务端工具是否实际执行 |
 | Claude 旧会话 | 签名无效时，只在尚未输出且历史可安全重建时允许受限恢复 |
 | Codex / Responses 旧会话 | 分开测无效密文、过期服务端引用和压缩历史；不能丢弃唯一上下文后伪报恢复 |
 | Kimi 工具轮次 | 检查历史 assistant 工具调用的 `reasoning_content`；占位值不等于找回原思考 |
@@ -125,10 +125,10 @@ Dashboard 调用 `POST /account_pool/environments/{id}/model-catalog`，由原�
 
 | 设置 | 开启后的行为 |
 | --- | --- |
-| 使用网关应用标识（`compatible_identity.stable_client_identity`） | HTTP 与 WebSocket 握手只发送一个真实的 `User-Agent: LiteLLM-Account-Pool`，优先于入站和卡片自定义 User-Agent。关闭后恢复原优先级。不模拟设备，不更改 TLS 指纹或认证方式 |
-| 保护网关私有元数据（`compatible_identity.protect_user_identifiers`） | 不向供应商发送顶层 `litellm_metadata`。默认省略下述五个私有键；只有管理员确认该卡支持自定义元数据（`custom_metadata_verified`）后，才在受支持的 Chat、Responses 或 Realtime 元数据位置将已有非空字符串替换为按卡化名。已知 GLM 标准/Coding Base 和 Messages 始终省略这些键，不添加新字段 |
+| 使用网关应用标识（`compatible_identity.stable_client_identity`） | HTTP 与 WebSocket 握手只发送一个真实的 `User-Agent: LiteLLM-Account-Pool`，并移除入站客户端 SDK 特征头（`x-stainless-*`、`originator`、`x-app`），保留卡片显式自定义的其余头。关闭后恢复原优先级。不模拟设备，不更改 TLS 指纹或认证方式 |
+| 保护网关私有元数据（`compatible_identity.protect_user_identifiers`） | 移除网关私有路由头（`x-litellm-session-id`、`x-session-affinity`），不向供应商发送顶层 `litellm_metadata`；其他网关内部键（`user_api_key*`、`account_pool_*`、`litellm_*`、`spend_logs_metadata`）始终省略。默认省略下述五个标识键；只有管理员确认该卡支持自定义元数据（`custom_metadata_verified`）后，才在受支持的 Chat、Responses 或 Realtime 元数据位置将已有非空字符串替换为按卡化名。已知 GLM 标准/Coding Base 和 Messages 始终省略这些键，不添加新字段 |
 
-私有键仅限 `user_api_key_user_id`、`account_pool_card_id`、`account_pool_environment_id`、`litellm_device_id`、`litellm_user_id`。化名由服务端密钥与选中卡、字段名、原值共同决定，同卡重启后仍一致；轮换 Manager 服务密钥会改变后续化名。只处理声明的元数据位置，不扫描提示词、工具参数或任意业务字段。供应商的 `user`、`user_id`、`safety_identifier`、认证、会话引用、签名和加密推理内容保留原样；这不是匿名化保证
+支持按卡化名的标识键仅限 `user_api_key_user_id`、`account_pool_card_id`、`account_pool_environment_id`、`litellm_device_id`、`litellm_user_id`；其余带有 `user_api_key*`、`account_pool_*`、`litellm_*` 前缀或 `spend_logs_metadata` 的网关内部键即使开启“已验证”也始终省略。化名由服务端密钥与选中卡、字段名、原值共同决定，同卡重启后仍一致；轮换 Manager 服务密钥会改变后续化名。只处理声明的元数据位置，不扫描提示词、工具参数或任意业务字段。供应商的 `user`、`user_id`、`safety_identifier`、认证、会话引用、签名和加密推理内容保留原样；这不是匿名化保证
 
 “已验证”是整张卡的声明，不是按模型自动探测。同卡启用的模型或入口支持不一致时，保留“省略”；更换上游或启用新模型前先取消声明，验证后再开启。升级时先保持两项关闭，更新全部网关、Manager 和管理界面后再逐卡开启。降级前先在新版关闭并保存所有已启用卡，确认旧格式中没有 `compatible_identity`。验收时分别检查两项单开、同时开启、关闭恢复和不同卡之间的隔离
 

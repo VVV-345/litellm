@@ -412,6 +412,7 @@ def test_glm_reasoning_is_allowed_only_on_standard_managed_deployments(base: str
     deployment: Final = desired_deployments((environment,))[0]
     assert deployment.litellm_params["allowed_openai_params"] == ["reasoning_effort", "thinking"]
     assert deployment.model_info["account_pool_glm_standard_api"] is True
+    assert deployment.model_info["account_pool_glm_chat_api"] is True
     assert "drop_params" not in deployment.litellm_params
 
 
@@ -421,6 +422,7 @@ def test_glm_reasoning_does_not_change_generic_or_coding_deployments(base: str) 
     deployment: Final = desired_deployments((environment,))[0]
     assert "allowed_openai_params" not in deployment.litellm_params
     assert deployment.model_info.get("account_pool_glm_standard_api") is not True
+    assert deployment.model_info["account_pool_glm_chat_api"] is ("coding/paas/v4" in base)
 
 
 @pytest.mark.asyncio
