@@ -27,6 +27,9 @@ import {
   statusLabel,
   statusVariant,
 } from "../../utils/AccountPoolFormatters";
+import { enabledModelPricesFromIndex } from "@/app/(dashboard)/models-and-endpoints/utils/enabledModelPrices";
+import type { PriceRow } from "@/app/(dashboard)/models-and-endpoints/utils/modelPriceCatalog";
+import type { CardEstimate } from "../../utils/cardReferenceSpend";
 import type { ErrorStats } from "../../api/AccountPoolManagementApi";
 import type { AccountPolicy, PolicyView } from "../../api/AccountPoolManagementApi";
 import type {
@@ -64,6 +67,9 @@ interface AccountPoolCardProps {
   refreshing?: boolean;
   onViewLogs?: (environment: AccountPoolEnvironment) => void;
   requestStats?: ErrorStats;
+  referenceSpend?: CardEstimate;
+  priceIndex?: ReadonlyMap<string, readonly PriceRow[]>;
+  priceNotice?: string;
   compactNumbers?: boolean;
   tags?: string[];
   group?: string;
@@ -104,6 +110,9 @@ const AccountPoolCardComponent = ({
   onRefresh,
   refreshing = false,
   requestStats,
+  referenceSpend,
+  priceIndex,
+  priceNotice,
   compactNumbers = true,
   tags = [],
   group,
@@ -186,6 +195,11 @@ const AccountPoolCardComponent = ({
     return t("accountPool.dashboard.checking");
   })();
   const spendUsd = (requestStats?.known_cost_requests ?? 0) > 0 ? requestStats?.total_cost_usd : null;
+  const unitPrices = priceIndex ? enabledModelPricesFromIndex([environment], priceIndex) : [];
+  const unpriced = Math.max(0, (requestStats?.total_requests ?? 0) - (referenceSpend?.requests ?? 0));
+  const estimateAmounts = Array.from(referenceSpend?.totals ?? [], ([currency, amount]) =>
+    `${currency} ${amount.toLocaleString(i18n.language, { maximumSignificantDigits: 6 })}`
+  ).join(" · ");
   const spendAmount =
     spendUsd == null
       ? t("accountPool.stats.costUnavailable")
@@ -211,6 +225,25 @@ const AccountPoolCardComponent = ({
               <p className="mt-1 text-xs text-muted-foreground">
                 {t("accountPool.spendUsed", { amount: spendAmount })}
               </p>
+              <p className="mt-1 text-xs text-muted-foreground" title={t("accountPool.referenceSpendHint")}>
+                {t("accountPool.referenceSpend", { amount: estimateAmounts || t("accountPool.stats.costUnavailable") })}
+                {unpriced > 0 && ` · ${t("accountPool.unpricedRequests", { count: unpriced })}`}
+              </p>
+              {unitPrices.length > 0 && (
+                <details className="mt-1 text-xs text-muted-foreground">
+                  <summary className="cursor-pointer">{t("models.enabledPrices.title")}</summary>
+                  {unitPrices.map(({ key, model, prices }) => (
+                    <div key={key} className="mt-1">
+                      <strong>{model}</strong>
+                      {prices.length === 0 ? ` · ${priceNotice ?? t("models.enabledPrices.unpriced")}` : prices.map((price, i) => (
+                        <div key={i}>
+                          {price.currency} / 1M · {t("models.catalog.input")} {price.input ?? "—"} · {t("models.catalog.cache")} {price.cache ?? "—"} · {t("models.catalog.output")} {price.output ?? "—"} {price.tier}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </details>
+              )}
               {environment.oauth_verification_pending && (
                 <p className="mt-1 text-xs text-amber-700 dark:text-amber-400" role="status">
                   {t("accountPool.oauthVerificationPending")}

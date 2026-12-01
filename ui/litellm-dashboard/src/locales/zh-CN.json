@@ -7120,7 +7120,10 @@
         "already_redeemed": "该兑换已处理；不能据此认定路由已恢复"
       }
     },
-    "spendUsed": "已用 {{amount}}",
+    "spendUsed": "日志费用：{{amount}}",
+    "referenceSpend": "API 参考估算：{{amount}}",
+    "referenceSpendHint": "按所选周期的模型用量和当前目录单价估算，不是套餐账单。缺少可信用量或适用单价的请求不计入。",
+    "unpricedRequests": "{{count}} 笔未估价",
     "modelTest": {
       "title": "测试 {{name}} 的模型连接",
       "short": "测试连接",

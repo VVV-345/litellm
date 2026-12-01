@@ -63,6 +63,7 @@ type AccountPoolCredentialDeleteRequest = {
 interface AccountPoolDashboardStats {
   summary: ErrorStats;
   cards: ErrorStats[];
+  reference_usage?: components["schemas"]["CardReferenceUsage"][];
   statistics_source?: "litellm";
   occurred_from?: string;
   gateway_latency: {

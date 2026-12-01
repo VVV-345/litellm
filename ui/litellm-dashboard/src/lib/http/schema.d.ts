@@ -25391,6 +25391,11 @@ export interface components {
              */
             occurred_from: string;
             /**
+             * Reference Usage
+             * @default []
+             */
+            reference_usage: components["schemas"]["CardReferenceUsage"][];
+            /**
              * Statistics Source
              * @default litellm
              * @constant
@@ -29141,6 +29146,24 @@ export interface components {
              * @constant
              */
             status: "cancelled";
+        };
+        /** CardReferenceUsage */
+        CardReferenceUsage: {
+            /** Cache Read Input Tokens */
+            cache_read_input_tokens: number;
+            /**
+             * Card Id
+             * Format: uuid
+             */
+            card_id: string;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Model */
+            model: string;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Requests */
+            requests: number;
         };
         /** ChatCompletionAnnotation */
         ChatCompletionAnnotation: {

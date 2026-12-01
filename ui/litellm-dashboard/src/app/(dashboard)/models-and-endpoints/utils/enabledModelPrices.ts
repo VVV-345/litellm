@@ -28,7 +28,10 @@ function priceGroupIdentity(family: string, lookupName: string, keys: readonly s
 }
 
 export function enabledModelPrices(cards: readonly PriceCard[], catalog: readonly PriceRow[]) {
-  const pricesByModel = catalogPriceIndex(catalog);
+  return enabledModelPricesFromIndex(cards, catalogPriceIndex(catalog));
+}
+
+export function enabledModelPricesFromIndex(cards: readonly PriceCard[], pricesByModel: ReadonlyMap<string, readonly PriceRow[]>) {
   const groups = new Map<string, { model: string; cards: Set<string>; prices: Set<PriceRow> }>();
   for (const card of cards) {
     if (!card.enabled) continue;

@@ -2,6 +2,9 @@
 
 "use client";
 
+import { modelCostMapQueryOptions } from "../hooks/models/useModelCostMap";
+import { catalogPriceIndex, modelPriceCatalog } from "../models-and-endpoints/utils/modelPriceCatalog";
+import { cardReferenceSpend } from "@/features/account-pool/utils/cardReferenceSpend";
 import { accountPoolQueryKeys } from "@/features/account-pool/hooks/accountPoolQueryKeys";
 import { getAccountPoolSettings } from "@/features/account-pool/api/AccountPoolManagementApi";
 import dynamic from "next/dynamic";
@@ -214,6 +217,13 @@ export default function AccountPoolPage() {
     enabled: canManage && accessToken !== null && cardTabActive,
     refetchInterval: 15_000,
   });
+  const costMap = useQuery({ ...modelCostMapQueryOptions(), enabled: canManage && accessToken !== null && cardTabActive });
+  const priceIndex = useMemo(() => catalogPriceIndex(modelPriceCatalog(costMap.data)), [costMap.data]);
+  const referenceByCard = useMemo(
+    () => cardReferenceSpend(dashboardStatsQuery.data?.reference_usage ?? [], priceIndex),
+    [dashboardStatsQuery.data?.reference_usage, priceIndex],
+  );
+  const priceNotice = costMap.isError ? t("models.catalog.loadFailed") : costMap.isPending ? t("models.enabledPrices.loading") : undefined;
   const statsByCard = useMemo(
     () =>
       new Map<string, ErrorStats>(
@@ -279,6 +289,9 @@ export default function AccountPoolPage() {
           key={environment.id}
           environment={environment}
           requestStats={requestStats}
+          referenceSpend={referenceByCard.get(environment.id)}
+          priceIndex={priceIndex}
+          priceNotice={priceNotice}
           compactNumbers={compactNumbers}
           proxyGateway={gateway}
           proxyName={ispProfile?.name}
@@ -317,6 +330,9 @@ export default function AccountPoolPage() {
       handleManageKey,
       handleViewLogs,
       policiesByCard,
+      referenceByCard,
+      priceIndex,
+      priceNotice,
     ],
   );
   const isTabVisited = (tab: string) => tab === activeTab || visitedTabs.has(tab);

@@ -132,6 +132,27 @@ describe("account card local configuration", () => {
     expect(await screen.findByTestId(`account-pool-card-${environment.id}`)).toBeInTheDocument();
   });
 
+  it("prices usage on an existing GLM card without requiring a new call or a nonzero logged spend", async () => {
+    listAccounts.mockResolvedValue([{
+      ...environment, supplier: "openai_compatible", provider_family: "glm", catalog_providers: ["bigmodel.cn"], enabled_models: ["openai/glm-5.3"],
+    }]);
+    const card = {
+      card_id: environment.id, total_requests: 3, succeeded_requests: 3, failed_requests: 0, input_tokens: 200,
+      output_tokens: 40, total_cost_usd: 0, known_cost_requests: 1,
+    };
+    loadStats.mockResolvedValue({
+      cards: [card], summary: card, reference_usage: [{
+        card_id: environment.id, model: "bigmodel.cn/glm-5.3", requests: 2,
+        input_tokens: 200, cache_read_input_tokens: 60, output_tokens: 40,
+      }],
+    });
+    renderPage();
+
+    const existing = await screen.findByTestId(`account-pool-card-${environment.id}`);
+    expect(await within(existing).findByText("API 参考估算：CNY 0.00236 · 1 笔未估价")).toBeVisible();
+    expect(within(existing).getByText("日志费用：$0.00")).toBeVisible();
+  });
+
   it("renders cached cards immediately on return and keeps them after a failed background refresh", async () => {
     const pending = Promise.withResolvers<AccountPoolEnvironment[]>();
     listAccounts.mockReturnValue(pending.promise);

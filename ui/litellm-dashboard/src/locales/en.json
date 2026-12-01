@@ -7120,7 +7120,10 @@
         "already_redeemed": "Redemption already handled; this does not confirm routing recovery"
       }
     },
-    "spendUsed": "Used {{amount}}",
+    "spendUsed": "Logged cost: {{amount}}",
+    "referenceSpend": "API estimate: {{amount}}",
+    "referenceSpendHint": "At current model reference rates for this period, not the subscription bill. Requests without reliable usage or an applicable rate are excluded.",
+    "unpricedRequests": "{{count}} requests not estimated",
     "modelTest": {
       "title": "Test model connection for {{name}}",
       "short": "Test connection",

@@ -2,6 +2,8 @@ import i18n from "@/i18n";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { catalogPriceIndex, modelPriceCatalog } from "@/app/(dashboard)/models-and-endpoints/utils/modelPriceCatalog";
+import type { CardEstimate } from "../../utils/cardReferenceSpend";
 import { AccountPoolCard } from "./AccountPoolCard";
 import type { ErrorStats, PolicyView } from "../../api/AccountPoolManagementApi";
 import type { AccountPoolEnvironment, AccountPoolProxyGateway } from "../../utils/AccountPoolTypes";
@@ -15,6 +17,7 @@ const renderCard = (
   proxyGateway?: AccountPoolProxyGateway,
   policy?: PolicyView,
   requestStats?: ErrorStats,
+  referenceSpend?: CardEstimate,
 ) => {
   const actions = {
     onRefreshCredentials: vi.fn(),
@@ -53,6 +56,8 @@ const renderCard = (
     <AccountPoolCard
       environment={environment}
       requestStats={requestStats}
+      referenceSpend={referenceSpend}
+      priceIndex={catalogPriceIndex(modelPriceCatalog())}
       proxyGateway={proxyGateway}
       onConfigure={vi.fn()}
       onEnabledChange={vi.fn()}
@@ -246,21 +251,35 @@ describe("AccountPoolCard", () => {
   it("shows the per-card token cost from LiteLLM request statistics", () => {
     renderCard({ spend_usd: 0 }, undefined, undefined, createCostStats(12.34, 1));
 
-    expect(screen.getByTestId("account-pool-card-env-claude-1")).toHaveTextContent("已用 $12.34");
+    expect(screen.getByTestId("account-pool-card-env-claude-1")).toHaveTextContent("日志费用：$12.34");
+  });
+
+  it("shows GLM unit prices on an existing card and separates its estimate from the logged zero", async () => {
+    await i18n.changeLanguage("zh-CN");
+    renderCard(
+      { supplier: "openai_compatible", provider_family: "glm", catalog_providers: ["bigmodel.cn"], enabled_models: ["openai/glm-5.3", "glm-5.4"] },
+      undefined, undefined, { ...createCostStats(0, 1), total_requests: 2 },
+      { requests: 1, totals: new Map([["CNY", 20.5]]) },
+    );
+    expect(screen.getByText("日志费用：$0.00")).toBeInTheDocument();
+    expect(screen.getByText("API 参考估算：CNY 20.5 · 1 笔未估价")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("已启用模型价格"));
+    expect(screen.getByText(/CNY \/ 1M · 输入 8 · 缓存命中 2 · 输出 28/)).toBeVisible();
+    expect(screen.getByText(/暂无匹配价格/)).toBeVisible();
   });
 
   it("shows positive sub-cent spend instead of rounding it to zero", () => {
     renderCard({}, undefined, undefined, createCostStats(0.00042, 1));
 
-    expect(screen.getByTestId("account-pool-card-env-claude-1")).toHaveTextContent("已用 $0.00042");
+    expect(screen.getByTestId("account-pool-card-env-claude-1")).toHaveTextContent("日志费用：$0.00042");
   });
 
   it("does not show an environment spend as token cost when request cost is unknown", () => {
     renderCard({ spend_usd: 12.34 }, undefined, undefined, createCostStats(0, 0));
 
-    expect(screen.getByTestId("account-pool-card-env-claude-1")).toHaveTextContent("已用 暂无可信金额");
-    expect(screen.queryByText("已用 $12.34")).not.toBeInTheDocument();
-    expect(screen.queryByText("已用 $0.00")).not.toBeInTheDocument();
+    expect(screen.getByTestId("account-pool-card-env-claude-1")).toHaveTextContent("日志费用：暂无可信金额");
+    expect(screen.queryByText("日志费用：$12.34")).not.toBeInTheDocument();
+    expect(screen.queryByText("日志费用：$0.00")).not.toBeInTheDocument();
   });
 });
 
