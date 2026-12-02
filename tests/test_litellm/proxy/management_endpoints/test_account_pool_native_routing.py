@@ -1068,7 +1068,10 @@ async def test_chat_client_tools_and_signed_history_switch_on_gateway_quota_and_
             for card in (first, second)
         }
     )
+    initial_snapshots: Final = snapshots.values
     attempts: list[tuple[str, object]] = []
+    concurrency_attempts: list[str] = []
+    session_attempts: list[str] = []
 
     async def quota_provider(**kwargs):
         chosen = await router.async_get_available_deployment(model=kwargs["model"], request_kwargs=kwargs)
@@ -1092,6 +1095,7 @@ async def test_chat_client_tools_and_signed_history_switch_on_gateway_quota_and_
     async def concurrency_provider(**kwargs):
         chosen = await router.async_get_available_deployment(model=kwargs["model"], request_kwargs=kwargs)
         card = chosen["model_info"]["id"]
+        concurrency_attempts.append(card)
         if card == str(first):
             err = ServiceUnavailableError(
                 message="busy",
@@ -1110,6 +1114,7 @@ async def test_chat_client_tools_and_signed_history_switch_on_gateway_quota_and_
     async def session_provider(**kwargs):
         chosen = await router.async_get_available_deployment(model=kwargs["model"], request_kwargs=kwargs)
         card = chosen["model_info"]["id"]
+        session_attempts.append(card)
         if card == str(first):
             err = AccountPoolSessionUnavailableError(
                 message="signed state unavailable", model="shared", llm_provider="account_pool"
@@ -1127,9 +1132,12 @@ async def test_chat_client_tools_and_signed_history_switch_on_gateway_quota_and_
             metadata={},
         )
         assert res_busy["ok"] is True
+        assert concurrency_attempts == [str(first), str(second)]
         assert snapshots.values[str(first)].quota.remaining_percent == 80
+        assert "shared" in snapshots.values[str(first)].model_cooldowns
 
         # 2. Unscoped AccountPoolSessionUnavailableError strips thinking & switches to card B
+        snapshots.replace(initial_snapshots)
         res_sess = await router.async_function_with_fallbacks(
             model="shared",
             original_function=session_provider,
@@ -1152,8 +1160,10 @@ async def test_chat_client_tools_and_signed_history_switch_on_gateway_quota_and_
             if isinstance(msg.get("content"), list)
             for block in msg["content"]
         )
+        assert session_attempts == [str(first), str(second)]
 
         # 3. Chat with client tools + thinking signature switches on real upstream 429 quota_exhausted
+        snapshots.replace(initial_snapshots)
         res_quota = await router.async_function_with_fallbacks(
             model="shared",
             original_function=quota_provider,

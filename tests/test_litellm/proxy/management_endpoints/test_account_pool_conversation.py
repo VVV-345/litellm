@@ -1900,6 +1900,97 @@ async def test_relaxed_recovery_switches_on_account_model_unavailable_and_exhaus
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["quota_exhausted", "upstream_unavailable", "account_unavailable", "model_unavailable"])
+@pytest.mark.parametrize("fallback,quota_switch", [(False, False), (True, False), (False, True)])
+async def test_relaxed_recovery_respects_failed_card_switch_policy(degraded, failure, fallback, quota_switch):
+    import httpx
+
+    from litellm.exceptions import ServiceUnavailableError
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    router, (first, second) = degraded
+    snapshots.replace({
+        str(first): RoutingSnapshot(fallback_enabled=fallback, quota_switch_project=quota_switch),
+        str(second): RoutingSnapshot(),
+    })
+    payload = {"model": "shared", "input": "Hello"}
+    conversation = await Conversation.start(router, payload)
+    assert conversation is not None
+    error = ServiceUnavailableError(
+        message="failed", model="shared", llm_provider="openai",
+        response=httpx.Response(503, headers={
+            "x-account-pool-failure": failure,
+            "x-account-pool-rebuild": "retry-exhausted",
+        }, request=httpx.Request("POST", "http://local/v1/responses")),
+    )
+    error.failed_deployment_id = str(first)
+    rebuilt = conversation.rebuild(router, payload, error)
+    allowed = quota_switch if failure == "quota_exhausted" else fallback
+    assert (rebuilt is not None) is allowed
+    if rebuilt is not None:
+        assert rebuilt["_excluded_deployment_ids"] == (str(first),)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quota_switch", [False, True])
+@pytest.mark.parametrize("failure", ["account_unavailable", "model_unavailable"])
+async def test_relaxed_preflight_migration_keeps_quota_switch_exception(degraded, quota_switch, failure):
+    import httpx
+
+    from litellm.exceptions import ServiceUnavailableError
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    router, (first, second) = degraded
+    snapshots.replace({
+        str(first): RoutingSnapshot(fallback_enabled=False, quota_switch_project=quota_switch),
+        str(second): RoutingSnapshot(),
+    })
+    payload = {"model": "shared", "input": "Hello"}
+    conversation = await Conversation.start(router, payload)
+    error = ServiceUnavailableError(
+        message="busy", model="shared", llm_provider="openai",
+        response=httpx.Response(503, headers={
+            "x-account-pool-failure": failure, "x-account-pool-preflight": "rejected",
+        }, request=httpx.Request("POST", "http://local/v1/responses")),
+    )
+    error.failed_deployment_id = str(first)
+    assert conversation is not None
+    assert (conversation.rebuild(router, payload, error) is not None) is (
+        quota_switch and failure == "account_unavailable"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["quota_exhausted", "model_cooldown", "disabled"])
+@pytest.mark.parametrize("fallback,quota_switch", [(False, False), (True, False), (False, True)])
+async def test_preempt_respects_original_card_switch_policy(degraded, reason, fallback, quota_switch):
+    from datetime import datetime, timedelta, timezone
+
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    router, (first, second) = degraded
+    async def provider(**kwargs):
+        return response(first)
+    seed = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider, model="shared", input="Remember",
+    )
+    snapshot = RoutingSnapshot(
+        fallback_enabled=fallback, quota_switch_project=quota_switch,
+        quota=RoutingQuota(remaining_percent=0) if reason == "quota_exhausted" else RoutingQuota(),
+        model_cooldowns={"shared": datetime.now(timezone.utc) + timedelta(seconds=60)}
+        if reason == "model_cooldown" else {},
+    )
+    snapshots.replace({str(first): snapshot, str(second): RoutingSnapshot()})
+    payload = {"model": "shared", "input": "Continue", "previous_response_id": seed.id}
+    if reason == "disabled":
+        router.model_list[0]["model_info"]["blocked"] = True
+    conversation = await Conversation.start(router, payload)
+    assert conversation is not None
+    allowed = quota_switch if reason == "quota_exhausted" else fallback
+    assert (conversation.preempt(router, payload) is not None) is allowed
+
+
+@pytest.mark.asyncio
 async def test_multicard_unavailable_writes_immediate_local_cooldown_and_diverts_next_turn(monkeypatch):
     import httpx
 

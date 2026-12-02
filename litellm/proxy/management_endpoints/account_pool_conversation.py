@@ -318,6 +318,16 @@ def retry_exhausted(error: BaseException, depth: int = 0) -> bool:
     return depth < 5 and previous is not None and retry_exhausted(previous, depth + 1)
 
 
+def _migration_enabled(
+    snapshot: RoutingSnapshot | None, *, quota: bool, preflight_account: bool = False
+) -> bool:
+    if snapshot is None:
+        return True
+    if quota:
+        return snapshot.quota_switch_project
+    return snapshot.fallback_enabled or (preflight_account and snapshot.quota_switch_project)
+
+
 class Conversation:
     def __init__(
         self,
@@ -457,14 +467,11 @@ class Conversation:
         origin: Final = next((item for item in deployments if deployment_id(item) == self.origin), None)
         origin_snapshot: Final = snapshot_for(origin, quota_snapshots.values) if origin is not None else None
         # 原卡已下线、禁用、进入模型冷却、订阅过期或耗尽时，都可以提前迁移到健康卡。
-        origin_unavailable: Final = (
-            origin is None
-            or deployment_blocked(origin)
-            or (origin_snapshot is not None and unavailable_reason(origin_snapshot, self.model, now_utc()) is not None)
+        origin_reason: Final = (
+            "account_unavailable" if origin is None or deployment_blocked(origin)
+            else unavailable_reason(origin_snapshot, self.model, now_utc()) if origin_snapshot is not None else None
         )
-        if not origin_unavailable:
-            return None
-        if origin is not None and origin_snapshot is None and not deployment_blocked(origin):
+        if origin_reason is None or not _migration_enabled(origin_snapshot, quota=origin_reason == "quota_exhausted"):
             return None
         excluded: Final = self._excluded(payload, deployments, self.origin)
         if not any(deployment_id(item) not in excluded for item in deployments):
@@ -534,7 +541,14 @@ class Conversation:
                 payload.get("disable_fallbacks") or payload.get("max_fallbacks", router.max_fallbacks) == 0
             ):
                 return None
-            if not self._relaxed_trigger(error, snapshot):
+            if not self._relaxed_trigger(error, snapshot) or not _migration_enabled(
+                snapshot,
+                quota=exhausted_snapshot(error, deployments, self.model) is not None,
+                preflight_account=(
+                    exception_failure(error) == "account_unavailable"
+                    and exception_header(error, "x-account-pool-preflight") == "rejected"
+                ),
+            ):
                 return None
             relaxed_excluded: Final = self._excluded(payload, deployments, failed)
             if not any(deployment_id(item) not in relaxed_excluded for item in deployments):

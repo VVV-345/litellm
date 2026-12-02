@@ -41,6 +41,8 @@ Responses 收到明确的旧响应 ID 失效错误时，只有完整、可重放
 
 ## 配置与最小使用
 
+Responses 的降级续聊和调用前迁移同样遵守原卡的换卡开关：额度耗尽由 `quota_switch_project` 控制，其他可迁移故障由 `fallback_enabled` 控制。并发执行前拒绝仍保留 `account_unavailable` 加 `quota_switch_project` 的既有换卡特例，不因开启降级续聊而绕过管理员关闭的策略
+
 先在已授权的测试卡核对启用模型与并发，再用该卡作用域的 Key 测试正常网关入口。Manager token 只用于内部管理，不能当成推理 Key
 
 真实请求会消耗额度并可能产生费用，必须另有授权。最小检查要记录卡片、模型、请求 ID、完成状态和结算结果，不能只看 HTTP 200。文档任务只引用[现有网关测试](../../../account-pool/tests/account_pool/test_gateway_service.py)，不发送上游请求
