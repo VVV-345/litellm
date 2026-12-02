@@ -36,6 +36,7 @@ def test_reviewed_policy_upgrade_is_exact_and_one_way(reviewed_policy_pair) -> N
         (after[0], (after[1][0], after[1][1] + b"\ndef serializer(): return {'identity': 'active'}\n")),
         (after[0], (after[1][0], after[1][1].replace(b"str | None", b"int | None"))),
         (*after, ("bad.py", b'SQL="DROP TABLE account_pool_policies"')),
+        (*after, ("account_pool/README.md", b"unreviewed packaged file")),
         (*after, ("extra.py", b'class Policy(BaseModel):\n    enabled: bool = True\nSQL="CREATE TABLE extra (id int)"')),
         (after[0],),
     ):
