@@ -62,6 +62,12 @@ python3 releasectl.py deploy TAG
 
 ## 验证边界
 
+### e3ebb2feae 到 4454c95340 的策略兼容
+
+此次单向升级规则绑定两端完整非发布器 Manager 源码及 schema 摘要，并继续要求 Prisma schema 相同及数据库备份成功。摘要使用源码字节，不依赖 Python 版本的 AST 展示格式。其他源码组合、额外 DDL、策略读写函数变化和反向升级均不适用，不能通过关闭兼容检查绕过。
+
+旧策略、新版默认策略及未启用的 `compatible_identity` 可被旧模型读取；启用身份功能后产生的新字段会被旧版严格模型拒绝。因此此规则不承诺无损回退，不自动启用该功能。回退必须重新做数据兼容检查，不能仅切换旧镜像。
+
 源码与本地测试已覆盖门禁、在途结算、崩溃续跑、镜像回退不恢复认证卷、实际镜像不符、能力/唯一凭据/配置失败和同版本发布续跑。测试位置见 [runtime_rollout](../../account-pool/tests/account_pool/test_runtime_rollout.py)、[真实 PostgreSQL](../../account-pool/tests/account_pool/test_runtime_rollout_postgres.py)、[镜像维护](../../account-pool/tests/account_pool/test_cliproxy_runtime_image.py)、[发布服务](../../account-pool/tests/test_releases.py)与[发布运行时](../../account-pool/tests/test_release_runtime.py)
 
 这不等于生产逐卡换镜像、真实 OAuth 或模型推理验收。部署前以当前实际构建、备份和现场结果为准，历史通过数不能替代新一次验证

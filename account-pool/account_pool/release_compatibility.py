@@ -167,6 +167,12 @@ LEASE_AND_SPEND_INDEX_SCHEMA_ADDITIONS: Final = (
     b"WHERE payload->>'operation' = 'model_request' AND payload->>'cost_usd' IS NOT NULL",
 )
 
+# 仅审阅 e3ebb2feae -> 4454c95340 的完整非发布器源码和 schema，反向仍拒绝。
+REVIEWED_POLICY_UPGRADE_DIGESTS: Final = ((
+    "85fac34f159e0d2f9587ca6e6207c35fd0f66b96f48b994beff3db96f9e8d9b8",
+    "757d60844d0c8e17fa345a799f0d5b93dd5123cba8c1f908292a2c3c3275349d",
+),)
+
 
 def manager_source_digest(sources: tuple[tuple[str, bytes], ...]) -> str:
     return hashlib.sha256(
@@ -278,6 +284,9 @@ def additive_manager_schema_upgrade(
         return False
     try:
         after: Final = manager_schema_contract(target)
+        policy_upgrade: Final = (manager_source_digest(current), manager_source_digest(target))
+        if policy_upgrade in REVIEWED_POLICY_UPGRADE_DIGESTS:
+            return True
         before: Final = b"\n".join(sorted(
             _reviewed_enabled_default_contract(name, line, target_contract)
             for name, source in current
