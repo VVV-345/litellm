@@ -264,7 +264,7 @@ describe("AccountPoolBatchPanel", () => {
     const user = userEvent.setup();
     renderPanel();
 
-    const quickSelect = screen.getByRole("button", { name: /选中需补齐换卡的旧卡 \(2\)|Select cards needing failover fix \(2\)/i });
+    const quickSelect = screen.getByRole("button", { name: /选中需补齐续聊与换卡的旧卡 \(2\)|Select cards needing session affinity and failover \(2\)/i });
     await user.click(quickSelect);
     await user.click(screen.getByRole("button", { name: /执行 2 个账号|Run for 2 accounts/i }));
 
@@ -303,7 +303,7 @@ describe("AccountPoolBatchPanel", () => {
     );
 
     expect(
-      screen.getByRole("button", { name: /选中需补齐换卡的旧卡 \(1\)|Select cards needing failover fix \(1\)/i }),
+      screen.getByRole("button", { name: /选中需补齐续聊与换卡的旧卡 \(1\)|Select cards needing session affinity and failover \(1\)/i }),
     ).toBeInTheDocument();
   });
 });

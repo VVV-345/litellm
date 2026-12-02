@@ -326,6 +326,36 @@ async def _completed(result: object, request: AccountPoolModelTestRequest) -> st
             await result.response.aclose()
 
 
+async def _resolve_test_deployment(
+    router_provider: Callable[[], ModelTestRouter | None],
+    synchronize: Callable[[], Awaitable[None]],
+    model: str,
+    card_id: UUID,
+    *,
+    sync_before_lookup: bool,
+) -> tuple[ModelTestRouter, _Deployment]:
+    lookups: Final = (True,) if sync_before_lookup else (False, True)
+    for synchronize_first in lookups:
+        if synchronize_first:
+            await synchronize()
+        llm_router: Final = router_provider()
+        if llm_router is None:
+            raise HTTPException(503, "Model routing is not ready")
+        deployments: Final = (
+            _Deployment.model_validate(item) for item in (llm_router.get_model_list(model_name=model) or ())
+        )
+        selected: Final = next(
+            (
+                item for item in deployments
+                if item.model_name == model and item.model_info.account_pool_environment_id == str(card_id)
+            ),
+            None,
+        )
+        if selected is not None:
+            return llm_router, selected
+    raise HTTPException(409, "This account's model is not synchronized with the router")
+
+
 def create_model_test_router(
     request_manager: ManagementRequest,
     require_admin: Callable[[UserAPIKeyAuth], None],
@@ -353,10 +383,11 @@ def create_model_test_router(
         if not card.enabled or request.model not in card.enabled_models:
             raise HTTPException(400, "Select an enabled model on this account")
         fallback: Final = card.access_token_fallback
-        if fallback.enabled and fallback.failure_source == "refresh" and (
+        verify_access: Final = fallback.enabled and fallback.failure_source == "refresh" and (
             not fallback.active or request.model not in fallback.verified_models
             or fallback.expires_at is None or fallback.expires_at <= datetime.now(timezone.utc)
-        ):
+        )
+        if verify_access:
             verification_response: Final = await request_manager(
                 "POST", f"/api/environments/{card_id}/access-token-fallback/verify",
                 json.dumps({"model": request.model, "confirmed": True}).encode(),
@@ -369,19 +400,9 @@ def create_model_test_router(
                 raise HTTPException(502, "Access-token verification returned an invalid result") from None
             if not verification.passed or not verification.restored:
                 raise HTTPException(409, "Access-token verification did not restore this model; inspect the credentials")
-            await synchronize()
-        llm_router: Final = router_provider()
-        if llm_router is None:
-            raise HTTPException(503, "Model routing is not ready")
-        deployments: Final = tuple(
-            _Deployment.model_validate(item) for item in (llm_router.get_model_list(model_name=request.model) or ())
+        llm_router, selected = await _resolve_test_deployment(
+            router_provider, synchronize, request.model, card_id, sync_before_lookup=verify_access
         )
-        selected: Final = next(
-            (item for item in deployments if item.model_name == request.model and item.model_info.account_pool_environment_id == str(card_id)),
-            None,
-        )
-        if selected is None:
-            raise HTTPException(409, "This account's model is not synchronized with the router")
         settings_response: Final = await request_manager("GET", "/api/settings", None)
         if settings_response.is_error:
             raise HTTPException(502, "Model test settings are unavailable")

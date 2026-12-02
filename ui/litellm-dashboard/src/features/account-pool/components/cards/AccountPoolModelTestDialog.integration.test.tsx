@@ -10,9 +10,53 @@ vi.mock("@/components/networking", () => ({ apiClient: { post: vi.fn() } }));
 
 beforeEach(async () => {
   await i18n.changeLanguage("zh-CN");
-  vi.clearAllMocks();
+  vi.mocked(apiClient.post).mockReset();
 });
 describe("card connection test", () => {
+  it.each([
+    ["This account's model is not synchronized with the router", "This account's model is not synchronized with the router"],
+    ["  ", "无法执行测试，请检查卡片状态、模型配置或管理员权限"],
+  ])("shows the request error or a fallback for %j", async (message, expected) => {
+    vi.mocked(apiClient.post).mockRejectedValueOnce(new Error(message));
+    render(
+      <AccountPoolModelTestDialog
+        accessToken="admin"
+        environment={{ id: "card-a", name: "Card A", enabled_models: ["model-a"] }}
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "开始测试" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(expected);
+  });
+
+  it("filters available models and submits only a visible selection", async () => {
+    const user = userEvent.setup();
+    vi.mocked(apiClient.post).mockResolvedValueOnce({ success: true, elapsed_ms: 12, message: "ok" });
+    render(
+      <AccountPoolModelTestDialog
+        accessToken="admin"
+        environment={{ id: "card-a", name: "Card A", enabled_models: ["model-a", "beta-small", "beta-large"] }}
+        onClose={vi.fn()}
+      />,
+    );
+    const filter = screen.getByRole("textbox", { name: /筛选模型/ });
+    const model = screen.getByRole("combobox", { name: "模型" });
+    const start = screen.getByRole("button", { name: "开始测试" });
+    await user.type(filter, "missing");
+    expect(start).toBeDisabled();
+    expect(model).toHaveTextContent("没有匹配的模型");
+    await user.clear(filter);
+    await user.type(filter, "BETA");
+    await user.click(model);
+    expect(screen.queryByRole("option", { name: "model-a" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("option", { name: "beta-large" }));
+    await user.click(start);
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
+      "/account_pool/environments/card-a/test",
+      expect.objectContaining({ body: { model: "beta-large", mode: "chat", stream: false } }),
+    );
+  });
+
   it("sends selected card/model and shows complete result", async () => {
     vi.mocked(apiClient.post).mockResolvedValue({
       success: true,

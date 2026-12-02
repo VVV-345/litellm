@@ -5756,6 +5756,50 @@ def test_reasoning_cache_disambiguates_unsessioned_replies_by_context_prefix() -
     assert restored_b is not None and restored_b["messages"][1]["reasoning_content"] == "Reason topic B"
 
 
+@pytest.mark.parametrize("entry", ["empty", "other-scope", "other-model", "expired"])
+def test_reasoning_cache_miss_does_not_traverse_messages(entry: str) -> None:
+    from litellm.proxy.management_endpoints.account_pool_reasoning_cache import ReasoningCache
+
+    class UnreadMessages(list):
+        def __iter__(self):
+            raise AssertionError("an unrelated or expired cache must not scan the conversation")
+
+    cache = ReasoningCache(clock=lambda: 0.0, ttl_seconds=0 if entry == "expired" else 60)
+    if entry != "empty":
+        cache.remember(
+            "other" if entry == "other-scope" else "scope",
+            "other" if entry == "other-model" else "model",
+            {"role": "assistant", "content": "reply", "reasoning_content": "original"},
+        )
+    payload = {"messages": UnreadMessages([{"role": "assistant", "content": "reply"}])}
+    assert cache.restore("scope", "model", payload) is None
+
+
+def test_reasoning_cache_restores_long_conversation_in_one_prefix_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litellm.proxy.management_endpoints import account_pool_reasoning_cache as module
+
+    cache = module.ReasoningCache()
+    history = []
+    for index in range(60):
+        history.append({"role": "user", "content": f"question {index}"})
+        reply = {"role": "assistant", "content": "same reply", "reasoning_content": f"reason {index}"}
+        cache.remember("scope", "model", reply, context_messages=history)
+        history.append(reply)
+    stripped = [{key: value for key, value in item.items() if key != "reasoning_content"} for item in history]
+    normalizations = 0
+    original = module._content_text
+
+    def counted(content):
+        nonlocal normalizations
+        normalizations += 1
+        return original(content)
+
+    monkeypatch.setattr(module, "_content_text", counted)
+    assert cache.restore("scope", "model", {"messages": stripped}) == {"messages": history}
+    assert normalizations <= 2 * len(history)
+    assert cache.restore("scope", "model", {"messages": [{"role": "user", "content": "other"}, *stripped[1:]]}) is None
+
+
 def test_claude_signature_lineage_remembers_and_precleans_rejected_thinking_block() -> None:
     sent_bodies: list[dict[str, object]] = []
     attempt_no = 0

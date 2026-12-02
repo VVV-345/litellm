@@ -7220,7 +7220,7 @@
         "cooldown": "Start manual cooldown",
         "release": "Release manual cooldown",
         "policy": "Update policy",
-        "enable_failover": "Enable failover & 529 retry",
+        "enable_failover": "Enable session affinity, failover, and retries on HTTP 529",
         "delete": "Delete accounts"
       }
     },
@@ -8464,7 +8464,7 @@
       "filterAriaLabel": "Filter batch cards",
       "filterPlaceholder": "Filter by card name or ID",
       "overLimitAlert": "You can select up to {{max}} cards per batch operation ({{count}} currently selected).",
-      "selectNeedsFailoverFix": "Select cards needing failover fix ({{count}})",
+      "selectNeedsFailoverFix": "Select cards needing session affinity and failover ({{count}})",
       "failoverNeedsFixTag": "Needs fix"
     },
     "proxyWorkspace": {

@@ -8,7 +8,7 @@ from urllib.parse import quote, urlencode
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import TypeAdapter
 
 from litellm.proxy._types import UserAPIKeyAuth
@@ -37,6 +37,7 @@ from litellm.proxy.management_endpoints.account_pool_management_models import (
     UpstreamSyncView,
 )
 
+T = TypeVar("T")
 ManagementRequest = Callable[
     [Literal["GET", "POST", "PUT", "DELETE", "PATCH"], str, bytes | None], Awaitable[httpx.Response]
 ]
@@ -75,6 +76,7 @@ def _upstream_sync_query(request_id: UUID | None, refresh: bool) -> str:
 def create_management_router(
     request_manager: ManagementRequest,
     require_admin: Callable[[UserAPIKeyAuth], None],
+    on_change: Callable[[], Awaitable[None]] | None = None,
 ) -> APIRouter:
     def authorize(user: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)]) -> None:
         require_admin(user)
@@ -94,6 +96,12 @@ def create_management_router(
                 )
             raise HTTPException(response.status_code, _operator_detail(response.content))
         return response.content
+
+    async def saved(payload: bytes, adapter: TypeAdapter[T]) -> T:
+        result: Final = parse_response(payload, adapter)
+        if on_change is not None:
+            await on_change()
+        return result
 
     async def manager_logs(query: Annotated[ManagerLogQuery, Query()], response: Response) -> ManagerLogPage:
         response.headers["Cache-Control"] = "no-store"
@@ -181,14 +189,14 @@ def create_management_router(
 
     @router.put("/environments/{card_id}/policy")
     async def save_policy(card_id: UUID, request: PolicyUpdate) -> PolicyView:
-        return parse_response(
+        return await saved(
             await call("PUT", f"/api/environments/{card_id}/policy", request.model_dump_json().encode()),
             TypeAdapter(PolicyView),
         )
 
     @router.delete("/environments/{card_id}/policy")
     async def reset_policy(card_id: UUID) -> PolicyView:
-        return parse_response(
+        return await saved(
             await call("DELETE", f"/api/environments/{card_id}/policy"),
             TypeAdapter(PolicyView),
         )
@@ -208,17 +216,20 @@ def create_management_router(
 
     @router.post("/settings/rollback")
     async def rollback_settings(request: AccountPoolSettingsRollbackRequest) -> AccountPoolSettingsView:
-        return parse_response(
+        return await saved(
             await call("POST", "/api/settings/rollback", request.model_dump_json().encode()),
             TypeAdapter(AccountPoolSettingsView),
         )
 
     @router.post("/batches", response_model=BatchJob, status_code=202)
-    async def submit_batch(request: BatchRequest, response: Response) -> BatchJob:
+    async def submit_batch(request: BatchRequest, response: Response, background_tasks: BackgroundTasks) -> BatchJob:
         response.headers["Cache-Control"] = "no-store"
-        return parse_response(
+        job: Final = parse_response(
             await call("POST", "/api/batches", request.model_dump_json().encode()), TypeAdapter(BatchJob)
         )
+        if on_change is not None:
+            background_tasks.add_task(on_change)
+        return job
 
     @router.get("/batches", response_model=tuple[BatchJob, ...])
     async def list_batches(response: Response) -> tuple[BatchJob, ...]:
@@ -308,9 +319,6 @@ def create_management_router(
         )
 
     return router
-
-
-T = TypeVar("T")
 
 
 def parse_response(payload: bytes, adapter: TypeAdapter[T]) -> T:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from types import MappingProxyType
 from typing import Final
 
@@ -48,25 +48,31 @@ def _tool_signature(tool_calls: JsonValue) -> tuple[tuple[str, ...], tuple[tuple
     return ids, calls
 
 
-def _context_prefix_fingerprint(messages: object) -> str:
-    if not isinstance(messages, (list, tuple)) or not messages:
-        return ""
-    normalized: Final = tuple(
-        (
+class _ContextPrefix:
+    def __init__(self) -> None:
+        self._digest: Final = hashlib.sha256(b"[")
+        self._empty = True
+
+    def advance(self, item: object) -> None:
+        if not isinstance(item, Mapping):
+            return
+        normalized: Final = (
             item.get("role"),
             _content_text(item.get("content")),
             _tool_signature(item.get("tool_calls")),
             item.get("tool_call_id") if isinstance(item.get("tool_call_id"), str) else "",
         )
-        for item in messages
-        if isinstance(item, Mapping)
-    )
-    if not normalized:
-        return ""
-    digest: Final = hashlib.sha256(
-        json.dumps(normalized, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    ).hexdigest()
-    return f"ctx:{digest[:32]}:"
+        if not self._empty:
+            self._digest.update(b",")
+        self._digest.update(json.dumps(normalized, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+        self._empty = False
+
+    def fingerprint(self) -> str:
+        if self._empty:
+            return ""
+        complete: Final = self._digest.copy()
+        complete.update(b"]")
+        return f"ctx:{complete.hexdigest()[:32]}:"
 
 
 def _assistant_fingerprints(message: Mapping[str, JsonValue], context_prefix: str = "") -> tuple[str, ...]:
@@ -125,8 +131,11 @@ class ReasoningCache:
             return
         if len(reasoning.encode("utf-8")) > self.max_reasoning_bytes:
             return
-        context_prefix: Final = _context_prefix_fingerprint(context_messages)
-        fingerprints: Final = _assistant_fingerprints(message, context_prefix)
+        prefix: Final = _ContextPrefix()
+        if isinstance(context_messages, (list, tuple)):
+            for item in context_messages:
+                prefix.advance(item)
+        fingerprints: Final = _assistant_fingerprints(message, prefix.fingerprint())
         if not fingerprints:
             return
         now: Final = self.clock()
@@ -166,24 +175,27 @@ class ReasoningCache:
     ) -> dict[str, JsonValue] | None:  # mutable-ok: JSON encoder requires concrete dict
         if not scope or not model:
             return None
+        now: Final = self.clock()
+        if not any(
+            cached_scope == scope and cached_model == model and expiry > now
+            for (cached_scope, cached_model, _), (_, expiry) in self.entries.items()
+        ):
+            return None
         raw_messages: Final = payload.get("messages")
         if not isinstance(raw_messages, list) or not raw_messages:
             return None
-        now: Final = self.clock()
-        rebuilt: Final = tuple(
-            MappingProxyType({**item, "reasoning_content": matched})
-            if isinstance(item, dict)
-            and item.get("role") == "assistant"
-            and item.get("reasoning_content") is None
-            and (
-                matched := self._matched_reasoning(
-                    scope, model, item, _context_prefix_fingerprint(raw_messages[:index]), now
-                )
-            )
-            is not None
-            else item
-            for index, item in enumerate(raw_messages)
-        )
+
+        def restored_messages() -> Iterator[JsonValue | Mapping[str, JsonValue]]:
+            prefix: Final = _ContextPrefix()
+            for item in raw_messages:
+                if isinstance(item, dict) and item.get("role") == "assistant" and item.get("reasoning_content") is None:
+                    matched: Final = self._matched_reasoning(scope, model, item, prefix.fingerprint(), now)
+                    yield MappingProxyType({**item, "reasoning_content": matched}) if matched is not None else item
+                else:
+                    yield item
+                prefix.advance(item)
+
+        rebuilt: Final = tuple(restored_messages())
         if all(after is before for before, after in zip(raw_messages, rebuilt, strict=True)):
             return None
         return {  # mutable-ok: JSON encoder requires concrete dict

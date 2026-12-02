@@ -11,6 +11,7 @@ import os
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timezone
+from functools import partial
 from typing import Annotated, Final, Literal, Protocol, TypeVar
 from urllib.parse import quote
 from uuid import UUID
@@ -108,7 +109,7 @@ def _browser_relay_auth_token(manager_token: str | None, session_id: UUID) -> st
         return None
     return hmac.new(
         manager_token.encode("utf-8"),
-        f"oauth-browser-relay:{session_id.hex}".encode("utf-8"),
+        f"oauth-browser-relay:{session_id.hex}".encode(),
         hashlib.sha256,
     ).hexdigest()
 
@@ -1192,7 +1193,7 @@ def create_account_pool_router(
             request.model_dump_json().encode("utf-8"),
             idempotency_key,
         )
-        return _validate_response(response, _ENVIRONMENT)
+        return await _reconcile_saved_environment(response)
 
     @router.post("/direct-credentials", response_model=AccountPoolEnvironment)
     async def create_direct_credential(
@@ -1208,7 +1209,7 @@ def create_account_pool_router(
             request.model_dump_json().encode("utf-8"),
             idempotency_key,
         )
-        return _validate_response(response, _ENVIRONMENT)
+        return await _reconcile_saved_environment(response)
 
     @router.post("/vertex", response_model=AccountPoolEnvironment)
     async def create_vertex(
@@ -1231,7 +1232,7 @@ def create_account_pool_router(
             file.content_type,
             idempotency_key,
         )
-        return _validate_response(response, _ENVIRONMENT)
+        return await _reconcile_saved_environment(response)
 
     @router.get("/environments/{environment_id}", response_model=AccountPoolEnvironment)
     async def get_environment(
@@ -1249,7 +1250,7 @@ def create_account_pool_router(
     ) -> AccountPoolEnvironment:
         _require_proxy_admin(user_api_key_dict)
         response: Final = await _manager_request(client_factory, "POST", f"/api/environments/{environment_id}/refresh")
-        return _validate_response(response, _ENVIRONMENT)
+        return await _reconcile_saved_environment(response)
 
     @router.post(
         "/environments/{environment_id}/credentials/refresh", response_model=AccountPoolCredentialRefreshResult
@@ -1798,7 +1799,9 @@ def create_account_pool_router(
         return _validate_response(response, _GATEWAY_ISP_PROBE)
 
     router.include_router(create_proxy_catalog_router(management_request, _require_proxy_admin))
-    router.include_router(create_management_router(management_request, _require_proxy_admin))
+    router.include_router(create_management_router(
+        management_request, _require_proxy_admin, on_change=partial(_reconcile_after_saved_change, best_effort=True)
+    ))
     router.include_router(create_feedback_router(management_request, _require_proxy_admin, feedback_multipart))
     router.include_router(create_model_test_router(management_request, _require_proxy_admin))
     router.include_router(create_onboarding_router(management_request, _require_proxy_admin))
@@ -1845,11 +1848,19 @@ def _upstream_error(response: httpx.Response) -> str:
     return detail if isinstance(detail, str) else "Account Pool Manager request failed"
 
 
-async def _reconcile_after_saved_change() -> None:
+async def _reconcile_saved_environment(response: httpx.Response) -> AccountPoolEnvironment:
+    environment: Final = _validate_response(response, _ENVIRONMENT)
+    await _reconcile_after_saved_change(best_effort=True)
+    return environment
+
+
+async def _reconcile_after_saved_change(*, best_effort: bool = False) -> None:
     try:
         await reconcile_configured_account_pool()
     except Exception as error:
-        verbose_proxy_logger.warning("Account pool settings saved, but deployment reconciliation failed: %s", error)
+        verbose_proxy_logger.warning("Account pool change saved, but deployment reconciliation failed: %s", error)
+        if best_effort:
+            return
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Settings were saved, but gateway routing is still retrying synchronization",

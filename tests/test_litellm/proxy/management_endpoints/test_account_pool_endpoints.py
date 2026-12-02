@@ -10,6 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Final, Literal, TypedDict
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -745,6 +746,35 @@ def test_vertex_creation_forwards_idempotency_key_to_manager() -> None:
     assert forwarded_key == ["operation-123"]
 
 
+@pytest.mark.parametrize(
+    "path, payload",
+    [
+        ("openai-compatible", {"json": {"name": "Compatible", "channel": "openai_compatible",
+                                        "supplier": "openai_compatible"}}),
+        ("direct-credentials", {"json": {"name": "xAI", "supplier": "xai", "credential": {"api_key": "test"}}}),
+        ("vertex", {"data": {"name": "Vertex"}, "files": {"file": ("auth.json", b"{}", "application/json")}}),
+        (f"environments/{_ENVIRONMENT_ID}/refresh", {}),
+    ],
+)
+def test_saved_card_survives_reconciliation_failure(monkeypatch, path, payload):
+    reconcile = AsyncMock(side_effect=RuntimeError("router unavailable"))
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_endpoints.reconcile_configured_account_pool", reconcile
+    )
+
+    def manager(request):
+        assert request.url.path == f"/api/{path}"
+        reconcile.assert_not_awaited()
+        return httpx.Response(200, json=_ENVIRONMENT_FIXTURE)
+
+    app = _app(UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN), _gateway_factory(manager))
+    with TestClient(app) as client:
+        response = client.post(f"/account_pool/{path}", **payload)
+    assert response.status_code == 200
+    assert response.json()["id"] == _ENVIRONMENT_FIXTURE["id"]
+    reconcile.assert_awaited_once_with()
+
+
 def test_proxy_admin_can_read_channel_and_supplier_metadata() -> None:
     app: Final = _app(UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN), _manager_factory)
 
@@ -852,7 +882,11 @@ def test_proxy_admin_can_reauthorize_environment_from_manager_response() -> None
     assert response.json()["authorization_url"] == "https://example.com/oauth"
 
 
-def test_proxy_admin_can_submit_a_delete_batch() -> None:
+def test_proxy_admin_can_submit_a_delete_batch(monkeypatch) -> None:
+    reconcile: Final = AsyncMock()
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_endpoints.reconcile_configured_account_pool", reconcile
+    )
     forwarded: dict[str, object] = {}
     job_id: Final = uuid4()
 
@@ -901,6 +935,7 @@ def test_proxy_admin_can_submit_a_delete_batch() -> None:
     assert response.headers["cache-control"] == "no-store"
     assert response.json()["action"] == "delete"
     assert forwarded == payload
+    reconcile.assert_awaited_once_with()
 
 
 def test_proxy_admin_can_read_batch_authorization_details() -> None:

@@ -7220,7 +7220,7 @@
         "cooldown": "进入人工冷却",
         "release": "解除人工冷却",
         "policy": "更新策略",
-        "enable_failover": "开启故障切换与 529 重试",
+        "enable_failover": "开启稳定续聊、故障切换与 529 重试",
         "delete": "删除账号"
       }
     },
@@ -8464,7 +8464,7 @@
       "filterAriaLabel": "筛选批量卡片",
       "filterPlaceholder": "按卡片名称或 ID 筛选",
       "overLimitAlert": "单次批量操作最多选择 {{max}} 张卡片，当前已选 {{count}} 张。",
-      "selectNeedsFailoverFix": "选中需补齐换卡的旧卡 ({{count}})",
+      "selectNeedsFailoverFix": "选中需补齐续聊与换卡的旧卡 ({{count}})",
       "failoverNeedsFixTag": "需开启/补齐"
     },
     "proxyWorkspace": {

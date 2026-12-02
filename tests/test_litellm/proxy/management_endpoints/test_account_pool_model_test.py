@@ -1,5 +1,6 @@
 """验证卡片连接测试的权限、固定路由与完整响应判定。"""
 from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import httpx
@@ -289,3 +290,39 @@ def test_model_test_keeps_internal_metadata_out_of_provider_payload(mode):
     assert parameters[internal] == {"user_api_key":"hashed-admin","account_pool_model_test":True}
     if mode in ("responses", "messages"):
         assert "metadata" not in parameters
+
+
+@pytest.mark.parametrize("fallback,appears", [(False, True), (False, False), (True, False)])
+def test_missing_deployment_synchronizes_only_once(fallback, appears):
+    router = RouterDouble({"choices": [{"message": {"content": "Hello"}, "finish_reason": "stop"}]})
+    deployments = router.get_model_list()
+    synchronize = AsyncMock()
+    router.get_model_list = Mock(
+        side_effect=lambda model_name: deployments if appears and synchronize.await_count else deployments[:1]
+    )
+
+    async def manager(method, path, body):
+        if path == f"/api/environments/{CARD}":
+            return httpx.Response(200, json={
+                "enabled_models": ["test-model"], "enabled": True,
+                "access_token_fallback": {"enabled": fallback, "failure_source": "refresh"},
+            })
+        if path.endswith("/access-token-fallback/verify"):
+            assert fallback
+            return httpx.Response(200, json={"passed": True, "restored": True})
+        assert path == "/api/settings" and appears
+        return httpx.Response(200, json={"values": {}})
+
+    app = FastAPI()
+    app.dependency_overrides[user_api_key_auth] = lambda: UserAPIKeyAuth(api_key="hashed-admin")
+    app.include_router(create_model_test_router(manager, lambda user: None, lambda: router, synchronize=synchronize))
+    response = TestClient(app).post(f"/environments/{CARD}/test", json={"model": "test-model"})
+    synchronize.assert_awaited_once_with()
+    assert router.get_model_list.call_count == (1 if fallback else 2)
+    if appears:
+        assert response.status_code == 200 and response.json()["success"] is True
+        assert router.calls[0][0]["model"] == "selected"
+    else:
+        assert response.status_code == 409
+        assert response.json()["detail"] == "This account's model is not synchronized with the router"
+        assert not router.calls

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Final, Literal
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -24,6 +25,8 @@ class PolicyManager:
         self, method: Literal["GET", "POST", "PUT", "DELETE", "PATCH"], path: str, body: bytes | None
     ) -> httpx.Response:
         self.calls.append((method, path))
+        if path == "/api/settings/rollback":
+            return httpx.Response(200, json={"values": {}, "version": 2})
         view: Final = (
             PolicyView(card_id=self.card_id) if method == "DELETE" else self.policy
         )
@@ -100,3 +103,19 @@ def test_reset_policy_requires_admin() -> None:
 
     assert response.status_code == 403
     assert manager.calls == []
+
+
+def test_saved_policy_and_settings_changes_notify_router() -> None:
+    manager: Final = PolicyManager()
+    on_change: Final = AsyncMock()
+    app: Final = FastAPI()
+    app.include_router(create_management_router(manager.request, authorize, on_change=on_change))
+    app.dependency_overrides[user_api_key_auth] = lambda: "admin"
+    policy: Final = f"/environments/{manager.card_id}/policy"
+    with TestClient(app) as client:
+        assert client.put(policy, json={"policy": {}, "version": 1}).status_code == 200
+        assert on_change.await_count == 1
+        assert client.delete(policy).status_code == 200
+        assert on_change.await_count == 2
+        assert client.post("/settings/rollback", json={"expected_version": 1, "target_version": 0}).status_code == 200
+        assert on_change.await_count == 3

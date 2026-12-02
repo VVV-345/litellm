@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Generator
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Final, Literal
@@ -22,6 +24,7 @@ from litellm.proxy.management_endpoints.account_pool_full_logs import (
     FullLogRecord,
     FullLogStore,
     full_log_store,
+    query_conditions,
 )
 from litellm.proxy.management_endpoints.account_pool_gateway_contracts import FinishRequest, Lease
 from litellm.proxy.management_endpoints.account_pool_request_log import RequestLog, clean_content, conversation_id
@@ -254,6 +257,32 @@ def test_full_log_storage_is_idempotent_and_prunes_only_expired_bodies(tmp_path:
     assert store.storage().row_count == 0
 
 
+def test_opening_legacy_database_preserves_rows_and_indexes_filters(tmp_path: Path) -> None:
+    store: Final = FullLogStore(tmp_path)
+    with closing(sqlite3.connect(store.path)) as legacy, legacy:
+        legacy.execute(
+            "CREATE TABLE conversations (event_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, card_id TEXT NOT NULL, "
+            "session_id TEXT, started_at REAL NOT NULL, summary TEXT NOT NULL, body BLOB NOT NULL)"
+        )
+        legacy.execute("INSERT INTO conversations VALUES ('old', 'request', 'card', NULL, 1, '{}', ?)", (b"body",))
+
+    with store.connection() as connection:
+        rows = connection.execute("SELECT event_id, summary, body FROM conversations").fetchall()
+        assert rows == [("old", "{}", b"body")]
+        for query, index in (
+            (FullLogQuery(card_id=uuid4()), "conversations_card"),
+            (FullLogQuery(key_id=uuid4()), "conversations_key"),
+            (FullLogQuery(model="model-a"), "conversations_model"),
+            (FullLogQuery(http_status=200), "conversations_status"),
+        ):
+            ((condition, value),) = query_conditions(query)
+            plan = connection.execute(
+                f"EXPLAIN QUERY PLAN SELECT summary FROM conversations WHERE {condition} "
+                "ORDER BY started_at DESC, event_id DESC LIMIT 50", (value,),
+            )
+            assert any(f"USING INDEX {index} " in row[3] for row in plan), index
+
+
 def test_complete_log_redacts_nested_credentials_and_inline_attachment_data() -> None:
     cleaned: Final = clean_content(
         {
@@ -458,6 +487,25 @@ def test_timing_is_persistent_request_scoped_and_independent_of_body_storage(sto
         connection.execute("UPDATE request_timings SET recorded_at = 0")
     store.save_timing(uuid4(), (phase,))
     assert reopened.timing(request_id) == ()
+
+
+def test_timing_writes_defer_physical_pruning_until_threshold(store: FullLogStore) -> None:
+    from litellm.proxy.management_endpoints.account_pool_timing import TimingPhase
+
+    expired, live = uuid4(), uuid4()
+    phase: Final = TimingPhase(attempt=1, phase="acquire", duration_ms=20, status=200)
+    store.save_timing(expired, (phase,))
+    with store.timing_connection() as connection:
+        connection.execute("UPDATE request_timings SET recorded_at = 0")
+    for _ in range(63):
+        store.save_timing(live, (phase,))
+    with store.timing_connection() as connection:
+        assert connection.execute("SELECT count(*) FROM request_timings").fetchone() == (2,)
+    assert store.timing(expired) == ()
+    store.save_timing(live, (phase,))
+    with store.timing_connection() as connection:
+        assert connection.execute("SELECT request_id FROM request_timings").fetchall() == [(str(live),)]
+    assert store.timing(live) == (phase,)
 
 
 def test_gateway_latency_stats_use_recent_upstream_header_phases(store: FullLogStore) -> None:

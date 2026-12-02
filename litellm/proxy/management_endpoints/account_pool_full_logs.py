@@ -156,6 +156,21 @@ class FullLogStore:
                     )
                     connection.execute("CREATE INDEX IF NOT EXISTS conversations_request ON conversations(request_id)")
                     connection.execute(
+                        "CREATE INDEX IF NOT EXISTS conversations_card ON conversations(card_id, started_at)"
+                    )
+                    connection.execute(
+                        "CREATE INDEX IF NOT EXISTS conversations_key "
+                        "ON conversations(json_extract(summary, '$.key_id'), started_at)"
+                    )
+                    connection.execute(
+                        "CREATE INDEX IF NOT EXISTS conversations_model "
+                        "ON conversations(json_extract(summary, '$.model'), started_at)"
+                    )
+                    connection.execute(
+                        "CREATE INDEX IF NOT EXISTS conversations_status "
+                        "ON conversations(json_extract(summary, '$.result.http_status'), started_at)"
+                    )
+                    connection.execute(
                         "CREATE TABLE IF NOT EXISTS failed_requests (request_id TEXT PRIMARY KEY, expires REAL NOT NULL)"
                     )
                     self._conversations_initialized = True
@@ -209,9 +224,9 @@ class FullLogStore:
                     for phase in phases
                 ),
             )
-            connection.execute("DELETE FROM request_timings WHERE recorded_at < ?", (now - 7 * 86400,))
             self._timing_writes += 1
             if self._timing_writes >= 64 or now - self._last_timing_prune >= 60.0:
+                connection.execute("DELETE FROM request_timings WHERE recorded_at < ?", (now - 7 * 86400,))
                 self._timing_writes = 0
                 self._last_timing_prune = now
                 connection.execute(
@@ -223,8 +238,9 @@ class FullLogStore:
             return ()
         with self.timing_connection() as connection:
             rows: Final = connection.execute(
-                "SELECT attempt, phase, duration_ms, status, segment_id FROM request_timings WHERE request_id = ? ORDER BY recorded_at, phase",
-                (str(request_id),),
+                "SELECT attempt, phase, duration_ms, status, segment_id FROM request_timings "
+                "WHERE request_id = ? AND recorded_at >= ? ORDER BY recorded_at, phase",
+                (str(request_id), (datetime.now(timezone.utc) - timedelta(days=7)).timestamp()),
             ).fetchall()
         return tuple(
             TimingPhase(attempt=row[0], phase=row[1], duration_ms=row[2], status=row[3], segment_id=row[4])
