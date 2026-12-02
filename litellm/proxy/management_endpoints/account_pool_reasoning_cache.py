@@ -48,19 +48,43 @@ def _tool_signature(tool_calls: JsonValue) -> tuple[tuple[str, ...], tuple[tuple
     return ids, calls
 
 
-def _assistant_fingerprints(message: Mapping[str, JsonValue]) -> tuple[str, ...]:
+def _context_prefix_fingerprint(messages: object) -> str:
+    if not isinstance(messages, (list, tuple)) or not messages:
+        return ""
+    normalized: Final = tuple(
+        (
+            item.get("role"),
+            _content_text(item.get("content")),
+            _tool_signature(item.get("tool_calls")),
+            item.get("tool_call_id") if isinstance(item.get("tool_call_id"), str) else "",
+        )
+        for item in messages
+        if isinstance(item, Mapping)
+    )
+    if not normalized:
+        return ""
+    digest: Final = hashlib.sha256(
+        json.dumps(normalized, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    return f"ctx:{digest[:32]}:"
+
+
+def _assistant_fingerprints(message: Mapping[str, JsonValue], context_prefix: str = "") -> tuple[str, ...]:
     if message.get("role") != "assistant":
         return ()
     ids, calls = _tool_signature(message.get("tool_calls"))
     text: Final = _content_text(message.get("content"))
     id_fp: Final = (
-        ("tc:" + hashlib.sha256(json.dumps(ids, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest(),)
+        (
+            f"tc:{context_prefix}"
+            + hashlib.sha256(json.dumps(ids, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest(),
+        )
         if ids
         else ()
     )
     msg_fp: Final = (
         (
-            "msg:"
+            f"msg:{context_prefix}"
             + hashlib.sha256(
                 json.dumps((text, calls), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
             ).hexdigest(),
@@ -72,7 +96,7 @@ def _assistant_fingerprints(message: Mapping[str, JsonValue]) -> tuple[str, ...]
 
 
 class ReasoningCache:
-    """按调用方隔离、有 TTL 和条目/体积上限的无损推理原文缓存。"""
+    """按调用方和会话前缀隔离、有 TTL 和条目/体积上限的无损推理原文缓存。"""
 
     def __init__(
         self,
@@ -86,36 +110,56 @@ class ReasoningCache:
         self.max_entries: Final = max_entries
         self.ttl_seconds: Final = ttl_seconds
         self.max_reasoning_bytes: Final = max_reasoning_bytes
-        self.entries: Mapping[tuple[str, str, str], tuple[str, float]] = MappingProxyType({})
+        self.entries: Mapping[tuple[str, str, str], tuple[str | None, float]] = MappingProxyType({})
 
-    def remember(self, scope: str, model: str, message: Mapping[str, JsonValue]) -> None:
+    def remember(
+        self,
+        scope: str,
+        model: str,
+        message: Mapping[str, JsonValue],
+        *,
+        context_messages: object = None,
+    ) -> None:
         reasoning: Final = message.get("reasoning_content")
         if not scope or not model or not isinstance(reasoning, str) or not reasoning:
             return
         if len(reasoning.encode("utf-8")) > self.max_reasoning_bytes:
             return
-        fingerprints: Final = _assistant_fingerprints(message)
+        context_prefix: Final = _context_prefix_fingerprint(context_messages)
+        fingerprints: Final = _assistant_fingerprints(message, context_prefix)
         if not fingerprints:
             return
         now: Final = self.clock()
         expiry: Final = now + self.ttl_seconds
-        merged: Final = (
-            *((key, entry) for key, entry in self.entries.items() if entry[1] > now),
-            *(((scope, model, fingerprint), (reasoning, expiry)) for fingerprint in fingerprints),
+        live: Final = MappingProxyType({key: entry for key, entry in self.entries.items() if entry[1] > now})
+
+        def _entry_for(fingerprint: str) -> tuple[str | None, float]:
+            existing: Final = live.get((scope, model, fingerprint))
+            if existing is None or existing[0] == reasoning:
+                return (reasoning, expiry)
+            # 同一前缀/指纹出现不同思考原文时直接标记歧义，宁可不补也不串会话。
+            return (None, max(existing[1], expiry))
+
+        merged: Final = MappingProxyType(
+            {
+                **live,
+                **{(scope, model, fp): _entry_for(fp) for fp in fingerprints},
+            }
         )
-        unique: Final = MappingProxyType(dict(merged))
-        trimmed: Final = tuple(unique.items())[-self.max_entries :]
+        trimmed: Final = tuple(merged.items())[-self.max_entries :]
         self.entries = MappingProxyType(dict(trimmed))
 
-    def _matched_reasoning(self, scope: str, model: str, item: Mapping[str, JsonValue], now: float) -> str | None:
-        return next(
-            (
-                cached[0]
-                for fingerprint in _assistant_fingerprints(item)
-                if (cached := self.entries.get((scope, model, fingerprint))) is not None and cached[1] > now
-            ),
-            None,
+    def _matched_reasoning(
+        self, scope: str, model: str, item: Mapping[str, JsonValue], context_prefix: str, now: float
+    ) -> str | None:
+        matches: Final = tuple(
+            cached
+            for fingerprint in _assistant_fingerprints(item, context_prefix)
+            if (cached := self.entries.get((scope, model, fingerprint))) is not None and cached[1] > now
         )
+        if any(cached[0] is None for cached in matches):
+            return None
+        return next((cached[0] for cached in matches if cached[0] is not None), None)
 
     def restore(
         self, scope: str, model: str, payload: Mapping[str, JsonValue]
@@ -131,9 +175,14 @@ class ReasoningCache:
             if isinstance(item, dict)
             and item.get("role") == "assistant"
             and item.get("reasoning_content") is None
-            and (matched := self._matched_reasoning(scope, model, item, now)) is not None
+            and (
+                matched := self._matched_reasoning(
+                    scope, model, item, _context_prefix_fingerprint(raw_messages[:index]), now
+                )
+            )
+            is not None
             else item
-            for item in raw_messages
+            for index, item in enumerate(raw_messages)
         )
         if all(after is before for before, after in zip(raw_messages, rebuilt, strict=True)):
             return None

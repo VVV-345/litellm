@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass, field
@@ -29,9 +30,13 @@ from litellm.proxy.management_endpoints.account_pool_compatible_identity import 
 )
 from litellm.proxy.management_endpoints.account_pool_failover import (
     ACCOUNT_POOL_QUOTA_CODES,
+    CAPACITY_CODES,
     QUOTA_CODES,
+    REQUEST_CODES,
+    FailureReason,
     previous_response_missing,
 )
+from litellm.proxy.management_endpoints.account_pool_failover import number as parse_retry_number
 from litellm.proxy.management_endpoints.account_pool_gateway_client import GatewayControl
 from litellm.proxy.management_endpoints.account_pool_gateway_contracts import (
     AcquireRejected,
@@ -63,6 +68,95 @@ _MAX_HISTORY: Final = 256 * 1024
 _HISTORY_ITEMS: Final = TypeAdapter(tuple[dict[str, JsonValue], ...])
 _SENSITIVE_QUERY_FIELDS: Final = frozenset(("api_key", "key", "token", "access_token"))
 _PRE_OUTPUT_EVENTS: Final = frozenset(("response.created", "response.in_progress", "response.queued", "ping"))
+_WS_REQUEST_REJECTED_CODES: Final = REQUEST_CODES | frozenset(
+    (
+        "invalid_request_error",
+        "invalid_request",
+        "context_length_exceeded",
+        "invalid_prompt",
+        "thinking_signature_invalid",
+        "invalid_encrypted_content",
+        "previous_response_not_found",
+        "content_policy_violation",
+    )
+)
+_WS_RATE_LIMIT_CODES: Final = frozenset(("rate_limit_exceeded", "rate_limit_error", "too_many_requests"))
+_WS_ACCOUNT_UNAVAILABLE_CODES: Final = frozenset(
+    ("auth_unavailable", "auth_not_found", "model_cooldown", "authentication_error", "invalid_api_key")
+)
+_WS_SERVER_ERROR_STATUS: Final = MappingProxyType(
+    {
+        "server_error": 500,
+        "internal_server_error": 500,
+        "api_error": 500,
+        "bad_gateway": 502,
+        "upstream_error": 502,
+        "service_unavailable": 503,
+        "gateway_timeout": 504,
+    }
+)
+_WS_RETRYABLE_STATUS_NUMBERS: Final = frozenset((408, 500, 502, 503, 504))
+_WS_CLIENT_ERROR_STATUS_NUMBERS: Final = frozenset((400, 404, 413, 422))
+_WS_AUTH_STATUS_NUMBERS: Final = frozenset((401, 402, 403))
+
+
+@dataclass(frozen=True, slots=True)
+class _WebSocketErrorInfo:
+    http_status: int
+    failure_reason: FailureReason | None
+    upstream_code: str | None
+    retryable: bool
+    cooldown_seconds: int
+    retry_after_seconds: int = 0
+
+
+def _ws_raw_status(error: Mapping[str, JsonValue]) -> int | None:
+    for key in ("status", "status_code"):
+        raw: Final = error.get(key)
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return raw
+    return None
+
+
+def _ws_retry_after(error: Mapping[str, JsonValue]) -> int:
+    seconds: Final = max(
+        parse_retry_number(error.get("retry_after")),
+        parse_retry_number(error.get("retry_after_seconds")),
+        parse_retry_number(error.get("resets_in_seconds")),
+        0.0,
+    )
+    return min(86400, math.ceil(seconds))
+
+
+def _classify_websocket_error(error: Mapping[str, JsonValue]) -> _WebSocketErrorInfo:
+    raw_codes: Final = tuple(
+        item for item in (error.get("code"), error.get("type")) if isinstance(item, str) and item
+    )
+    codes: Final = frozenset(raw_codes)
+    upstream_code: Final = raw_codes[0] if raw_codes else None
+    raw_status: Final = _ws_raw_status(error)
+    retry_after: Final = _ws_retry_after(error)
+    if codes & (QUOTA_CODES | ACCOUNT_POOL_QUOTA_CODES):
+        return _WebSocketErrorInfo(429, "quota_exhausted", upstream_code, True, max(60, retry_after), retry_after)
+    if codes & _WS_REQUEST_REJECTED_CODES or raw_status in _WS_CLIENT_ERROR_STATUS_NUMBERS:
+        status: Final = raw_status if raw_status in _WS_CLIENT_ERROR_STATUS_NUMBERS else 400
+        return _WebSocketErrorInfo(status, "request_rejected", upstream_code, False, 0)
+    if "model_not_found" in codes:
+        return _WebSocketErrorInfo(404, "model_unavailable", upstream_code, True, 60)
+    if codes & _WS_ACCOUNT_UNAVAILABLE_CODES or raw_status in _WS_AUTH_STATUS_NUMBERS:
+        auth_status: Final = raw_status if raw_status in _WS_AUTH_STATUS_NUMBERS else 401
+        return _WebSocketErrorInfo(auth_status, "account_unavailable", upstream_code, True, 60)
+    if codes & _WS_RATE_LIMIT_CODES or raw_status == 429:
+        return _WebSocketErrorInfo(429, "rate_limit", upstream_code, True, max(15, retry_after), retry_after)
+    if codes & CAPACITY_CODES or raw_status == 529:
+        return _WebSocketErrorInfo(
+            529 if raw_status == 529 else 503, "upstream_unavailable", upstream_code, True, max(15, retry_after), retry_after
+        )
+    matched_status: Final = next((_WS_SERVER_ERROR_STATUS[code] for code in codes if code in _WS_SERVER_ERROR_STATUS), None)
+    if matched_status is not None or raw_status in _WS_RETRYABLE_STATUS_NUMBERS:
+        server_status: Final = raw_status if raw_status in _WS_RETRYABLE_STATUS_NUMBERS else (matched_status or 500)
+        return _WebSocketErrorInfo(server_status, "upstream_unavailable", upstream_code, True, max(15, retry_after), retry_after)
+    return _WebSocketErrorInfo(502, None, upstream_code, False, 0)
 
 
 class _WebSocketDebugDetail(TypedDict):
@@ -857,7 +951,7 @@ class _ResponsesRelay:
             result: Final = await self._events(portable, next_account, retry_wire)
         if result:
             return True
-        return None if self.attempt.result.failure_reason == "quota_exhausted" else False
+        return None if self.attempt.result.retryable and self.attempt.result.switched_account else False
 
     async def _events(
         self, portable: dict[str, JsonValue], next_account: UUID | None, retry_wire: str | bytes | None = None,
@@ -873,6 +967,52 @@ class _ResponsesRelay:
             return await self._events(portable, next_account)
         return result is True
 
+    async def _handle_error_event(
+        self,
+        data: str | bytes,
+        error: Mapping[str, JsonValue],
+        next_account: UUID | None,
+        retry: bool,
+    ) -> bool:
+        classified: Final = _classify_websocket_error(error)
+        status_allowed: Final = (
+            classified.failure_reason in ("quota_exhausted", "account_unavailable", "model_unavailable")
+            or classified.http_status in self.resolution.policy.routing.retryable_statuses
+        )
+        can_switch: Final = retry and not self.output_visible and classified.retryable and status_allowed
+        if classified.failure_reason is not None:
+            self.turn_failure_reasons = (*self.turn_failure_reasons, classified.failure_reason)
+        if classified.retry_after_seconds > 0:
+            self.turn_retry_after_seconds = (*self.turn_retry_after_seconds, classified.retry_after_seconds)
+        self.attempt.result = self.attempt.result.model_copy(
+            update=MappingProxyType(
+                {
+                    "http_status": classified.http_status,
+                    "failure_reason": classified.failure_reason,
+                    "upstream_code": classified.upstream_code,
+                    "model_cooldown_seconds": classified.cooldown_seconds,
+                    "retry_after_seconds": classified.retry_after_seconds,
+                    "retryable": can_switch,
+                    "switched_account": can_switch,
+                    "next_account_id": next_account if can_switch else None,
+                }
+            )
+        )
+        if can_switch:
+            await _finish_attempt(self.control, self.attempt, self.log)
+            return False
+        await managed_cleanup(self.attempt.settle(self.control, self.log))
+        await self._emit_frames(data)
+        await _finish_attempt(self.control, self.attempt, self.log)
+        return True
+
+    async def _emit_frames(self, data: str | bytes) -> None:
+        frames: Final = (*self.lifecycle_frames, data)
+        self.lifecycle_frames = ()
+        for frame in frames:
+            await self._send_upstream_event(frame)
+        self.output_visible = True
+
     async def _event(
         self, portable: dict[str, JsonValue], next_account: UUID | None, *, recover_old_id: bool,
     ) -> bool | Literal["previous_response_not_found"] | None:
@@ -885,39 +1025,19 @@ class _ResponsesRelay:
         response: Final = event.get("response")
         response_fields: Final = response if isinstance(response, dict) else {}
         error: Final = event.get("error") if event.get("type") == "error" else response_fields.get("error")
-        quota: Final = isinstance(error, dict) and any(
-            isinstance(error.get(key), str) and error.get(key) in QUOTA_CODES | ACCOUNT_POOL_QUOTA_CODES
-            for key in ("code", "type")
-        )
         self.log.observe_websocket(data)
         if recover_old_id and not self.output_visible and not self.cancelled and previous_response_missing(error):
             return "previous_response_not_found"
-        if quota and isinstance(error, dict):
-            self.turn_failure_reasons = (*self.turn_failure_reasons, "quota_exhausted")
-            self.attempt.result = self.attempt.result.model_copy(
-                update={
-                    "http_status": 429,
-                    "failure_reason": "quota_exhausted",
-                    "upstream_code": str(error.get("code") or error.get("type")),
-                    "model_cooldown_seconds": 60,
-                    "retryable": retry and not self.output_visible,
-                    "switched_account": retry and not self.output_visible,
-                    "next_account_id": next_account if not self.output_visible else None,
-                }
-            )
-            await _finish_attempt(self.control, self.attempt, self.log)
-            if retry and not self.output_visible:
-                return False
-        if (retry or recover_old_id) and not self.output_visible and event.get("type") in _PRE_OUTPUT_EVENTS:
+        event_type: Final = event.get("type")
+        is_cancelled_incomplete: Final = event_type == "response.incomplete" and self.cancelled
+        if event_type in ("error", "response.failed", "response.incomplete") and not is_cancelled_incomplete and isinstance(error, Mapping):
+            return await self._handle_error_event(data, error, next_account, retry)
+        if (retry or recover_old_id) and not self.output_visible and event_type in _PRE_OUTPUT_EVENTS:
             self.lifecycle_frames = (*self.lifecycle_frames, data)
             return None
-        await self._settle_terminal(event.get("type"), quota)
-        frames: Final = (*self.lifecycle_frames, data)
-        self.lifecycle_frames = ()
-        for frame in frames:
-            await self._send_upstream_event(frame)
-        self.output_visible = True
-        if event.get("type") == "response.completed":
+        await self._settle_terminal(event_type, False)
+        await self._emit_frames(data)
+        if event_type == "response.completed":
             identifier: Final = response_fields.get("id")
             output: Final = response_fields.get("output")
             inputs: Final = portable.get("input")
@@ -937,13 +1057,12 @@ class _ResponsesRelay:
             self.attempt.outcome(200, "WebSocket response completed", stage="response")
             await _finish_attempt(self.control, self.attempt, self.log)
             return True
-        if event.get("type") in ("error", "response.failed", "response.incomplete"):
-            if event.get("type") == "response.incomplete" and self.cancelled:
+        if event_type in ("error", "response.failed", "response.incomplete"):
+            if is_cancelled_incomplete:
                 self.attempt.outcome(499, "WebSocket response cancelled", stage="response")
-                await _finish_attempt(self.control, self.attempt, self.log)
-            elif not quota:
+            else:
                 self.attempt.outcome(502, "WebSocket response failed", stage="response")
-                await _finish_attempt(self.control, self.attempt, self.log)
+            await _finish_attempt(self.control, self.attempt, self.log)
             return True
         return None
 

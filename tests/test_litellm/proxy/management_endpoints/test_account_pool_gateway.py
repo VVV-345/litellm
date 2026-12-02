@@ -5601,6 +5601,161 @@ def test_kimi_reasoning_cache_restores_observed_content_without_fabricating(stre
     assert "reasoning_content" not in second_msgs[3]
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_reasoning_cache_isolates_same_key_sessions_and_refuses_ambiguous_collision(stream: bool) -> None:
+    sent_bodies: list[dict[str, object]] = []
+    turn = 0
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        nonlocal turn
+        turn += 1
+        body = json.loads(request.content)
+        sent_bodies.append(body)
+        reasoning = (
+            "Thought A"
+            if turn == 1
+            else "Thought B"
+            if turn == 2
+            else "Thought ambig 1"
+            if turn == 5
+            else "Thought ambig 2"
+            if turn == 6
+            else ""
+        )
+        if not reasoning:
+            return httpx.Response(
+                200,
+                json={"id": f"chat_{turn}", "choices": [{"index": 0, "message": {"role": "assistant", "content": "final"}, "finish_reason": "stop"}]},
+            )
+        if stream:
+            sse = (
+                'data: {"id":"1","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":'
+                + json.dumps(reasoning)
+                + ',"content":"OK"}}]}\n\n'
+                'data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+                'data: [DONE]\n\n'
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode())
+        return httpx.Response(
+            200,
+            json={
+                "id": f"chat_{turn}",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK", "reasoning_content": reasoning}, "finish_reason": "stop"}],
+            },
+        )
+
+    client, _ = setup_gateway(upstream)
+    with client:
+        # Case 1: Identical prompt & identical reply under different x-session-id -> isolated per session
+        for sess in ("sess-alpha", "sess-beta"):
+            res = client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": f"Bearer {_KEY}", "x-session-id": sess},
+                json={"model": "model-a", "stream": stream, "messages": [{"role": "user", "content": "same prompt"}]},
+            )
+            assert res.status_code == 200
+            if stream:
+                _ = res.text
+
+        r_alpha = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {_KEY}", "x-session-id": "sess-alpha"},
+            json={
+                "model": "model-a",
+                "messages": [
+                    {"role": "user", "content": "same prompt"},
+                    {"role": "assistant", "content": "OK"},
+                    {"role": "user", "content": "follow up"},
+                ],
+            },
+        )
+        assert r_alpha.status_code == 200
+        r_beta = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {_KEY}", "x-session-id": "sess-beta"},
+            json={
+                "model": "model-a",
+                "messages": [
+                    {"role": "user", "content": "same prompt"},
+                    {"role": "assistant", "content": "OK"},
+                    {"role": "user", "content": "follow up"},
+                ],
+            },
+        )
+        assert r_beta.status_code == 200
+
+        # Case 2: No x-session-id, identical prompt & identical reply with conflicting thoughts -> ambiguous, do not guess
+        for prompt in ("shared prompt", "shared prompt"):
+            res = client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": f"Bearer {_KEY}"},
+                json={"model": "model-a", "stream": stream, "messages": [{"role": "user", "content": prompt}]},
+            )
+            assert res.status_code == 200
+            if stream:
+                _ = res.text
+        r_ambig = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {_KEY}"},
+            json={
+                "model": "model-a",
+                "messages": [
+                    {"role": "user", "content": "shared prompt"},
+                    {"role": "assistant", "content": "OK"},
+                    {"role": "user", "content": "next"},
+                ],
+            },
+        )
+        assert r_ambig.status_code == 200
+
+    assert sent_bodies[2]["messages"][1]["reasoning_content"] == "Thought A"
+    assert sent_bodies[3]["messages"][1]["reasoning_content"] == "Thought B"
+    assert "reasoning_content" not in sent_bodies[6]["messages"][1]
+
+
+def test_reasoning_cache_disambiguates_unsessioned_replies_by_context_prefix() -> None:
+    from litellm.proxy.management_endpoints.account_pool_reasoning_cache import ReasoningCache
+
+    cache = ReasoningCache()
+    cache.remember(
+        "key-1",
+        "kimi-k2",
+        {"role": "assistant", "content": "Done", "reasoning_content": "Reason topic A"},
+        context_messages=[{"role": "user", "content": "Topic A"}],
+    )
+    cache.remember(
+        "key-1",
+        "kimi-k2",
+        {"role": "assistant", "content": "Done", "reasoning_content": "Reason topic B"},
+        context_messages=[{"role": "user", "content": "Topic B"}],
+    )
+
+    restored_a = cache.restore(
+        "key-1",
+        "kimi-k2",
+        {
+            "messages": [
+                {"role": "user", "content": "Topic A"},
+                {"role": "assistant", "content": "Done"},
+                {"role": "user", "content": "next"},
+            ]
+        },
+    )
+    restored_b = cache.restore(
+        "key-1",
+        "kimi-k2",
+        {
+            "messages": [
+                {"role": "user", "content": "Topic B"},
+                {"role": "assistant", "content": "Done"},
+                {"role": "user", "content": "next"},
+            ]
+        },
+    )
+    assert restored_a is not None and restored_a["messages"][1]["reasoning_content"] == "Reason topic A"
+    assert restored_b is not None and restored_b["messages"][1]["reasoning_content"] == "Reason topic B"
+
+
 def test_claude_signature_lineage_remembers_and_precleans_rejected_thinking_block() -> None:
     sent_bodies: list[dict[str, object]] = []
     attempt_no = 0

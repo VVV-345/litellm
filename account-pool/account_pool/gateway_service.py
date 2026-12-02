@@ -439,11 +439,18 @@ class GatewayService:
             spend_sync_state=request.spend_sync_state,
         )
         cooldown: Final = 300 if request.http_status in (401, 402, 403) and not request_scoped else 0
+        budget_input_tokens: Final = (
+            input_total
+            if request.input_tokens is not None
+            or request.cache_read_input_tokens is not None
+            or request.cache_creation_input_tokens is not None
+            else None
+        )
         actual_tokens: Final = (
             0
             if failed
-            else request.input_tokens + request.output_tokens
-            if request.input_tokens is not None and request.output_tokens is not None
+            else budget_input_tokens + request.output_tokens
+            if budget_input_tokens is not None and request.output_tokens is not None
             else lease.reserved_tokens
             if lease.budget_enabled
             else None

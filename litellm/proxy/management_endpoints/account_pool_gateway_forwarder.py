@@ -436,31 +436,54 @@ def _reasoning_scope(request: Request, key_id: UUID) -> str:
     return str(key_hash) if isinstance(key_hash, str) and key_hash else str(key_id)
 
 
+def _chat_reasoning_scope(request: Request, key_id: UUID, payload: Mapping[str, JsonValue]) -> str:
+    base: Final = _reasoning_scope(request, key_id)
+    session: Final = session_identifier(request.headers, payload)
+    return f"{base}:session:{session}" if session is not None else base
+
+
 def _restore_chat_reasoning(
-    request: Request, key_id: UUID, body: dict[str, JsonValue]
+    request: Request, key_id: UUID, body: dict[str, JsonValue], payload: Mapping[str, JsonValue] = MappingProxyType({})
 ) -> dict[str, JsonValue]:
     if request.url.path != "/v1/chat/completions":
         return body
+    scope: Final = _chat_reasoning_scope(request, key_id, payload)
+    request.state.account_pool_chat_reasoning = (scope, payload.get("messages"))  # rebind-ok: Starlette request state carries streaming reasoning scope
     cache: Final[object] = getattr(request.state, "account_pool_reasoning_cache", None)
     model: Final = body.get("model")
     if not isinstance(cache, ReasoningCache) or not isinstance(model, str):
         return body
     raw_model: Final = getattr(request.state, "account_pool_request_model", None) or model
-    restored: Final = cache.restore(_reasoning_scope(request, key_id), str(raw_model), body)
+    restored: Final = cache.restore(scope, str(raw_model), body)
     return restored if restored is not None else body
 
 
 def _remember_chat_reasoning(
-    request: Request, key_id: UUID, model: object, message: object
+    request: Request,
+    key_id: UUID,
+    model: object,
+    message: object,
+    *,
+    payload: Mapping[str, JsonValue] | None = None,
 ) -> None:
     if request.url.path != "/v1/chat/completions" or not isinstance(model, str) or not isinstance(message, Mapping):
         return
     cache: Final[object] = getattr(request.state, "account_pool_reasoning_cache", None)
     if isinstance(cache, ReasoningCache):
+        saved: Final[object] = getattr(request.state, "account_pool_chat_reasoning", None)
+        saved_scope: Final = saved[0] if isinstance(saved, tuple) and len(saved) == 2 else None
+        saved_context: Final = saved[1] if isinstance(saved, tuple) and len(saved) == 2 else None
+        scope: Final = (
+            saved_scope
+            if isinstance(saved_scope, str) and saved_scope
+            else _chat_reasoning_scope(request, key_id, payload or MappingProxyType({}))
+        )
+        context_messages: Final = payload.get("messages") if payload is not None else saved_context
         cache.remember(
-            _reasoning_scope(request, key_id),
+            scope,
             model,
             cast(Mapping[str, JsonValue], message),  # cast-ok: JSON assistant message read for reasoning cache
+            context_messages=context_messages,
         )
 
 
@@ -925,7 +948,7 @@ async def execute(
         **({"max_tokens": payload["max_completion_tokens"]} if glm_limit else {}),
         "model": upstream_model,
     }
-    body: Final = _restore_chat_reasoning(request, attempt.key_id, raw_body)
+    body: Final = _restore_chat_reasoning(request, attempt.key_id, raw_body, payload)
     credential_session: Final = session_identifier(request.headers, payload)
     credential_identity: Final = (
         uuid5(NAMESPACE_URL, f"{attempt.key_id}:{credential_session}") if credential_session else attempt.request_id
@@ -1208,7 +1231,7 @@ async def execute(
                         choices: Final = parsed.get("choices")
                         if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                             _remember_chat_reasoning(
-                                request, attempt.key_id, payload.get("model"), choices[0].get("message")
+                                request, attempt.key_id, payload.get("model"), choices[0].get("message"), payload=payload
                             )
                     if attempt.log is not None:
                         attempt.log.capture(data)

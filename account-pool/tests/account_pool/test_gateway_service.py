@@ -917,6 +917,78 @@ async def test_token_budget_reserves_active_requests_and_settles_successful_usag
 
 
 @pytest.mark.asyncio
+async def test_messages_cache_tokens_count_toward_local_token_budget(tmp_path) -> None:
+    from account_pool.channels.cliproxyapi.channel import CLIProxyAPIChannel
+    from account_pool.shared.secrets import EnvironmentSecretDeriver
+
+    card: Final = _record(status=EnvironmentStatus.READY).model_copy(
+        update={"enabled_models": ("claude-sonnet-4-5", "gpt-5")}
+    )
+    keys: Final = CardKeyService(MemoryKeys())
+    issued: Final = await keys.issue(card.id)
+    assert isinstance(issued, Success)
+    policies: Final = MemoryPolicies()
+    await policies.save(
+        card.id,
+        PolicyUpdate(version=0, policy=AccountPolicy(routing=RoutingPolicy(token_budget_limit=100, token_budget_window_seconds=3600))),
+    )
+    await policies.set_runtime_status(card.id, 1, "synced")
+    leases: Final = MemoryLeases()
+    channel: Final = CLIProxyAPIChannel(_settings(tmp_path), EnvironmentSecretDeriver("s" * 32))
+    service: Final = GatewayService(keys, MemoryRepository(card), policies, leases, ErrorLogService(MemoryLogs()), channel.gateway)
+    resolution: Final = await service.resolve(ResolveRequest(card_key=issued.value.key))
+    candidate: Final = resolution.candidates[0]
+    request: Final = AcquireRequest(
+        card_key=issued.value.key,
+        account_id=card.id,
+        request_id=uuid4(),
+        model="claude-sonnet-4-5",
+        card_version=resolution.card_version,
+        policy_version=resolution.policy_version,
+        account_version=candidate.environment_version,
+        account_policy_version=candidate.policy_version,
+        timeout_seconds=30,
+        estimated_tokens=30,
+        attempt=1,
+    )
+
+    lease: Final = await service.acquire(request)
+    await service.finish(
+        FinishRequest(
+            lease_id=lease.lease_id,
+            http_status=200,
+            message="Request completed",
+            endpoint="/v1/messages",
+            input_tokens=10,
+            output_tokens=20,
+            cache_read_input_tokens=50,
+            cache_creation_input_tokens=20,
+        )
+    )
+    assert leases.settled_tokens[card.id] == 100
+    with pytest.raises(HTTPException) as exhausted:
+        await service.acquire(request.model_copy(update={"request_id": uuid4(), "estimated_tokens": 70}))
+    assert exhausted.value.status_code == 409
+    assert exhausted.value.detail == {"reason": "token_budget"}
+
+    chat_lease: Final = await service.acquire(
+        request.model_copy(update={"request_id": uuid4(), "estimated_tokens": 0})
+    )
+    await service.finish(
+        FinishRequest(
+            lease_id=chat_lease.lease_id,
+            http_status=200,
+            message="Request completed",
+            endpoint="/v1/chat/completions",
+            input_tokens=80,
+            output_tokens=20,
+            cache_read_input_tokens=50,
+        )
+    )
+    assert leases.settled_tokens[card.id] == 200
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('block', ['disabled_policy', 'pending_policy', 'expired', 'access_rejected', 'unverified_model', 'disabled_card', 'default_policy'])
 async def test_fallback_normal_admission_rechecks_proof_and_policy(block, tmp_path):
     from account_pool.channels.cliproxyapi.channel import CLIProxyAPIChannel
