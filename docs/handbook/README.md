@@ -9,6 +9,7 @@
 | 任务 | 手册 |
 | --- | --- |
 | 开发环境、修改范围和验证方法 | [开发与验证](development.md) |
+| AI/Harness 硬红线、灵活判断与端到端自查 | [Harness 开发与判断指南](harness-guide.md) |
 | 供应商接入、Codex 配置基线及模型发现扩展 | [供应商接入与配置标准](provider-standard.md) |
 | 按模块查看代码，减少目录滚动 | [代码目录表与分组工作区](project-map.md) |
 | 安装、四组件镜像、逐卡升级、同版本续跑和失败恢复 | [部署升级与回滚](deployment.md) |

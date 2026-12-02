@@ -431,6 +431,39 @@ def test_glm_reasoning_does_not_change_generic_deployments(base: str) -> None:
     assert "allowed_openai_params" not in deployment.litellm_params
     assert deployment.model_info.get("account_pool_glm_standard_api") is not True
     assert deployment.model_info.get("account_pool_glm_chat_api") is not True
+    assert deployment.model_info["account_pool_chat_completions_bridge"] is True
+
+
+@pytest.mark.parametrize(
+    ("api_base", "supported_endpoints", "passthrough_enabled", "expected_bridge"),
+    [
+        ("https://open.bigmodel.cn/api/paas/v4", (), False, True),
+        ("https://api.deepseek.com/v1", (), False, True),
+        ("https://opencode.ai/zen/v1", (), False, True),
+        ("https://api.openai.com/v1", (), False, False),
+        ("https://api.x.ai/v1", (), False, False),
+        ("https://my-resource.openai.azure.com/openai/deployments/x", (), False, False),
+        ("http://cliproxy-1234.local:8317/v1", ("/v1/messages",), False, False),
+        ("https://api.deepseek.com/v1", (), True, False),
+        ("https://api.example.com/v1", ("/v1/messages",), False, False),
+    ],
+)
+def test_chat_completions_bridge_flag_tracks_chat_only_compatible_deployments(
+    api_base: str,
+    supported_endpoints: tuple[str, ...],
+    passthrough_enabled: bool,
+    expected_bridge: bool,
+) -> None:
+    environment: Final = _environment(routable=True, models=("gpt-5.4",)).model_copy(
+        update={
+            "api_base": api_base,
+            "supported_endpoints": supported_endpoints,
+            "passthrough_enabled": passthrough_enabled,
+        }
+    )
+    deployment: Final = desired_deployments((environment,))[0]
+    assert deployment.chat_completions_bridge is expected_bridge
+    assert deployment.model_info["account_pool_chat_completions_bridge"] is expected_bridge
 
 
 @pytest.mark.asyncio

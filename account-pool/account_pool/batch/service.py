@@ -203,7 +203,11 @@ class BatchService:
             upgraded_policy: Final = existing.policy.model_copy(
                 update={
                     "routing": existing.policy.routing.model_copy(
-                        update={"fallback_enabled": True, "retryable_statuses": merged_statuses}
+                        update={
+                            "session_affinity": True,
+                            "fallback_enabled": True,
+                            "retryable_statuses": merged_statuses,
+                        }
                     )
                 }
             )

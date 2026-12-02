@@ -313,6 +313,7 @@ def test_new_settings_and_policies_enable_failover_switches_by_default() -> None
     assert settings.quota_switch_preview_model is True
     assert quota_values.quota_switch_project is True
     assert quota_values.quota_switch_preview_model is True
+    assert routing.session_affinity is True
     assert routing.fallback_enabled is True
     assert environment.quota_switch_project is True
     assert environment.quota_switch_preview_model is True

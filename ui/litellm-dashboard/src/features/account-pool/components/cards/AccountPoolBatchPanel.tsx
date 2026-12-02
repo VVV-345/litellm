@@ -119,7 +119,11 @@ export function AccountPoolBatchPanel({
           const policy = policiesByCard.get(environment.id);
           if ((policy?.version ?? 0) === 0) return false;
           const routing = policy?.policy?.routing;
-          return routing?.fallback_enabled === false || !(routing?.retryable_statuses ?? []).includes(529);
+          return (
+            routing?.session_affinity === false ||
+            routing?.fallback_enabled === false ||
+            !(routing?.retryable_statuses ?? []).includes(529)
+          );
         })
         .map((environment) => environment.id),
     [environments, policiesByCard],

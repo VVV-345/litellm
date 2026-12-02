@@ -52,18 +52,16 @@ GLM 标准与 Coding 地址的 Chat 请求都会把 `max_completion_tokens` 等�
 | 入口 | 工具调用 | 推理参数 | 验收边界 |
 | --- | --- | --- | --- |
 | Chat | 原生 Chat 结构透传，工具字段及流式工具事件回归通过 | 标准 GLM 与 Coding Plan 受管部署均放行 `reasoning_effort`、`thinking`，后者使用 OpenAI SDK 的 `extra_body` 原值进入 JSON 请求体，不丢弃 `clear_thinking` 等嵌套字段 | 普通 Chat、流式和卡片 Chat 模型测试本地通过；推理字段本地传输回归通过，实际模型可接受的取值仍由上游校验 |
-| Responses | 本预设未获支持验证，无 Chat 协议转换 | 同样未获支持验证；请求原样转发，不能静默丢弃 | 模拟上游拒绝必须返回失败，不冒充成功；真实上游未验收 |
-| Messages | 网关转换：即使未手动配置 `supported_protocols`，标准 GLM 与 Coding Plan 的虚拟 Key `/v1/messages`（不带 `thinking`）默认转为 Chat Completions，工具结构随之转换；直接卡片 Key 或显式启用 `/v1/messages` 透传时原样转发 | 不再把精确 `thinking.budget_tokens` 悄悄近似为推理强度；标准 GLM 与 Coding Plan 部署在无法无损转换 `thinking` 时均在发送上游前明确返回 400，建议改用 Chat | 本预设不承诺支持；模拟上游拒绝必须返回失败，真实上游未验收 |
+| Responses | 网关转换：未开启直通时，标准 GLM、Coding Plan 及其他仅 Chat 的兼容卡经虚拟 Key `/v1/responses` 自动转换为 Chat Completions（直接卡片 Key 或显式 `passthrough_enabled` 仍走原生路径） | 支持标准 `reasoning.effort` 到 Chat `reasoning_effort` 与工具字段转换，流式与非流式均已在本地真实 Router + 网关回归 | 本地虚拟 Key 与卡片 Responses 模型测试已回归通过；真实 GLM 上游未验收 |
+| Messages | 网关转换：未开启直通且未手动配置 `/v1/messages` 端点时，标准 GLM、Coding Plan 及其他仅 Chat 的兼容卡经虚拟 Key `/v1/messages`（GLM 不带 `thinking`）默认转为 Chat Completions，工具结构随之转换；直接卡片 Key 或显式启用直通时原样转发 | 不再把精确 `thinking.budget_tokens` 悄悄近似为推理强度；标准 GLM 与 Coding Plan 部署在无法无损转换 `thinking` 时均在发送上游前明确返回 400，建议改用 Chat | 本地虚拟 Key 与卡片 Messages 模型测试已回归通过；带 `thinking` 拦截与无 `thinking` 桥接均经过本地验证，真实上游未验收 |
 
-[Z.AI Chat 参数文档](https://docs.z.ai/api-reference/llm/chat-completion)描述了工具及模型相关的思考参数，但文档支持不等于本项目全链路实测。当前标准 GLM 与 Coding Plan 地址的受管部署自动放行两个推理字段，不按模型名称猜测，不设置 `drop_params`；普通兼容卡片不自动放行。切换回通用地址时撤销本次自动放行并恢复原有白名单，保留原来的其他参数。后续如需三协议完整适配，应单独设计并以获准的标准测试 Key 验证
+[Z.AI Chat 参数文档](https://docs.z.ai/api-reference/llm/chat-completion)描述了工具及模型相关的思考参数，但文档支持不等于本项目全链路实测。当前标准 GLM 与 Coding Plan 地址的受管部署自动放行两个推理字段，不按模型名称猜测，不设置 `drop_params`；普通兼容卡片不自动放行。切换回通用地址时撤销本次自动放行并恢复原有白名单，保留原来的其他参数。
 
 真实上游未验收：此次没有获准使用的 GLM 标准测试 Key，实际打到 GLM 上游的调用为 0。没有 Docker 构建、生产部署或配置修改
 
-本轮复用既有 `allowed_openai_params` 和 [OpenAI Python SDK 的 extra_body 扩展参数接口](https://github.com/openai/openai-python#undocumented-request-params)，不引入 GLM 专用路由、SDK 或数据库表。参照 [Z.AI 的 OpenAI SDK 接入说明](https://docs.z.ai/guides/develop/openai/python)使用标准 Chat 端点。没有把其他项目的 Coding Plan / Anthropic 专用地址混入标准预设
+本轮复用既有 `allowed_openai_params`、`Responses -> Chat` 转换与 [OpenAI Python SDK 的 extra_body 扩展参数接口](https://github.com/openai/openai-python#undocumented-request-params)，不引入 GLM 专用路由、SDK 或数据库表。参照 [Z.AI 的 OpenAI SDK 接入说明](https://docs.z.ai/guides/develop/openai/python)使用标准 Chat 端点。
 
-Responses 不做 Chat 桥接，仍向所选标准 Base 的 `/responses` 发送 Responses 结构；Messages 无 `thinking` 时沿用现有 Messages -> Responses 桥接（函数工具、`max_tokens` 等转换），并不因此获得标准 GLM 上游支持。有显式原生 Messages 透传配置的旧部署不受新转换保护影响，仍由所配置上游决定支持情况。本预设没有自动打开该透传或改到其他专用端点
-
-此处的模拟 404 只验证错误不会伪装成成功，不是“GLM 实际返回 404”的证据。当前标准端点的 Responses / Messages 原生能力均未完成真实上游确认；请不要把 Chat 回归通过解读为三个入口都可用
+未开启 `passthrough_enabled` 且未声明 `/v1/messages` 原生支持的 `openai_compatible` 卡片（含 GLM 标准与 Coding Plan），通过 LiteLLM 虚拟 Key 访问 `/v1/responses` 或 `/v1/messages`（GLM 不带 `thinking`）时统一桥接到 `/chat/completions`，且卡片模型连接测试面板同步支持 `Chat` / `Responses` / `Anthropic Messages` 三种协议。直接卡片 Key (`sk-cpk_`) 与显式原生透传部署仍直连配置的上游路径；当前实际发往 GLM 真实上游的验证仍为 0，不能把本地模拟通过视为官网实测。
 
 ## OpenCode API Key 接入
 

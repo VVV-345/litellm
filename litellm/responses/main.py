@@ -522,7 +522,11 @@ async def aresponses(
             with _prompt_management_sees_a_provisional_message_list(
                 kwargs,
                 bridged=_will_bridge_to_chat_completions(
-                    model, custom_llm_provider, bool(kwargs.get("use_chat_completions_api"))
+                    model,
+                    custom_llm_provider,
+                    bool(kwargs["use_chat_completions_api"])
+                    if kwargs.get("use_chat_completions_api") is not None
+                    else _account_pool_uses_chat_completions_bridge(kwargs),
                 ),
             ):
                 (
@@ -737,10 +741,23 @@ def _normalize_openai_chat_completions_responses_model(model: str) -> tuple[str,
     return f"openai/{remainder}", True
 
 
+def _account_pool_uses_chat_completions_bridge(kwargs: Mapping[str, object]) -> bool:
+    info: Final = kwargs.get("model_info")
+    if not isinstance(info, Mapping) or info.get("managed_by") != "account_pool":
+        return False
+    return (
+        info.get("account_pool_chat_completions_bridge") is True
+        or info.get("account_pool_glm_standard_api") is True
+        or info.get("account_pool_glm_chat_api") is True
+    )
+
+
 def _pop_use_chat_completions_api_kw(kwargs: dict[str, object]) -> bool:
     """Pop use_chat_completions_api; True when the chat-completions bridge is requested."""
     use_cc: Final = kwargs.pop("use_chat_completions_api", None)
-    return bool(use_cc)
+    if use_cc is not None:
+        return bool(use_cc)
+    return _account_pool_uses_chat_completions_bridge(kwargs)
 
 
 _RESPONSES_ROUTING_PREFIX: Final = "responses/"

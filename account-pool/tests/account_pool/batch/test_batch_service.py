@@ -497,6 +497,7 @@ async def test_batch_enable_failover_upgrades_legacy_policy_and_preserves_other_
     assert saved_view.policy.tags == ("prod",)
     assert saved_view.policy.group == "team-a"
     assert saved_view.policy.routing.max_attempts == 2
+    assert saved_view.policy.routing.session_affinity is True
     assert saved_view.policy.routing.fallback_enabled is True
     assert saved_view.policy.routing.retryable_statuses == (408, 429, 500, 502, 503, 504, 529)
     assert synchronized == [(record.id, saved_view.policy)]

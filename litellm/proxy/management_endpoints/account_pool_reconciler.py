@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Final, Literal, Protocol
+from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
@@ -140,6 +141,7 @@ class ManagedDeployment:
     sse_heartbeat_interval_seconds: float | None = None
     glm_standard_api: bool = False
     glm_chat_api: bool = False
+    chat_completions_bridge: bool = False
     price_reference: str | None = None
     synced_routing: tuple[tuple[str, int], ...] | None = field(default=None, compare=False)
 
@@ -190,6 +192,7 @@ class ManagedDeployment:
             "account_pool_model": self.model_name,
             "account_pool_glm_standard_api": self.glm_standard_api,
             "account_pool_glm_chat_api": self.glm_chat_api,
+            "account_pool_chat_completions_bridge": self.chat_completions_bridge,
             "account_pool_price_reference": self.price_reference,
             "account_pool_native_routing": self.native_routing_migrated,
             "supported_endpoints": self.supported_endpoints,
@@ -579,7 +582,21 @@ def _deployment(environment: GatewayEnvironment, model: str) -> ManagedDeploymen
         sse_heartbeat_interval_seconds=environment.sse_heartbeat_interval_seconds,
         glm_standard_api=is_glm_standard_api_base(environment.api_base),
         glm_chat_api=is_glm_chat_api_base(environment.api_base),
+        chat_completions_bridge=(
+            not environment.passthrough_enabled
+            and "/v1/messages" not in environment.supported_endpoints
+            and not _is_native_responses_api_base(environment.api_base)
+        ),
         price_reference=_price_reference(environment, model_name),
+    )
+
+
+def _is_native_responses_api_base(api_base: str) -> bool:
+    host: Final = (urlsplit(api_base).hostname or "").lower()
+    return (
+        host in ("api.openai.com", "api.x.ai")
+        or host.endswith(".openai.azure.com")
+        or host.startswith("cliproxy-")
     )
 
 
@@ -657,6 +674,7 @@ def _from_row(row: LiteLLM_ProxyModelTable) -> ManagedDeployment | None:
         sse_heartbeat_interval_seconds=heartbeat.account_pool_sse_heartbeat,
         glm_standard_api=info.get("account_pool_glm_standard_api") is True,
         glm_chat_api=info.get("account_pool_glm_chat_api") is True,
+        chat_completions_bridge=info.get("account_pool_chat_completions_bridge") is True,
         price_reference=price_reference if isinstance(price_reference, str) else None,
         synced_routing=(
             _parse_synced_routing(info.get("account_pool_synced_routing"))

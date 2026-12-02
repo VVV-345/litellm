@@ -64,7 +64,7 @@ class RoutingPolicy(BaseModel):
     weight: int = Field(default=1, ge=1, le=10000)
     is_backup: bool = False
     preferred_account_ids: tuple[UUID, ...] = ()
-    session_affinity: bool = False
+    session_affinity: bool = True
     session_affinity_ttl: int = Field(default=3600, ge=60, le=86400)
     quota_reserve_percent: int = Field(default=0, ge=0, le=100)
     quota_reserve_5h_percent: int | None = Field(default=None, ge=0, le=100)

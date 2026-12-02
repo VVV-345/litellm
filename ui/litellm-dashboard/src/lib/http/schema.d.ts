@@ -25779,7 +25779,7 @@ export interface components {
              * @default chat
              * @enum {string}
              */
-            mode: "chat" | "responses";
+            mode: "chat" | "responses" | "messages";
             /** Model */
             model: string;
             /**
@@ -25805,7 +25805,7 @@ export interface components {
              * Mode
              * @enum {string}
              */
-            mode: "chat" | "responses";
+            mode: "chat" | "responses" | "messages";
             /** Model */
             model: string;
             /** Stream */

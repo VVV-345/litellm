@@ -29,7 +29,7 @@ export function AccountPoolModelTestDialog({ accessToken, environment, onClose }
   const models = accountPoolUsableModels(environment);
   const [model, setModel] = useState(models[0] ?? "");
   const selectedModel = models.includes(model) ? model : (models[0] ?? "");
-  const [mode, setMode] = useState<"chat" | "responses">("chat");
+  const [mode, setMode] = useState<"chat" | "responses" | "messages">("chat");
   const [stream, setStream] = useState(false);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<AccountPoolModelTestResult | null>(null);
@@ -81,7 +81,7 @@ export function AccountPoolModelTestDialog({ accessToken, environment, onClose }
             <Select
               value={mode}
               onValueChange={(value) => {
-                if (value === "chat" || value === "responses") setMode(value);
+                if (value === "chat" || value === "responses" || value === "messages") setMode(value);
               }}
               disabled={pending}
             >
@@ -91,6 +91,7 @@ export function AccountPoolModelTestDialog({ accessToken, environment, onClose }
               <SelectContent>
                 <SelectItem value="chat">Chat Completions</SelectItem>
                 <SelectItem value="responses">Responses</SelectItem>
+                <SelectItem value="messages">Anthropic Messages</SelectItem>
               </SelectContent>
             </Select>
           </div>

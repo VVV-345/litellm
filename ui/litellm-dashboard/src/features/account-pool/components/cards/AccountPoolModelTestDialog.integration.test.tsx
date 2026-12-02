@@ -1,5 +1,6 @@
 /** 验证卡片连接测试表单到真实请求客户端的参数和结果展示。 */
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { apiClient } from "@/components/networking";
@@ -34,6 +35,30 @@ describe("card connection test", () => {
     expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
       "/account_pool/environments/card-a/test",
       expect.objectContaining({ accessToken: "admin", body: { model: "model-a", mode: "chat", stream: true } }),
+    );
+  });
+  it("supports selecting Anthropic Messages mode in card model test", async () => {
+    const user = userEvent.setup();
+    vi.mocked(apiClient.post).mockResolvedValue({
+      success: true,
+      elapsed_ms: 42,
+      message: "Model returned a complete response",
+      error_code: null,
+    });
+    render(
+      <AccountPoolModelTestDialog
+        accessToken="admin"
+        environment={{ id: "card-a", name: "Card A", enabled_models: ["model-a"] }}
+        onClose={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole("combobox", { name: "接口协议" }));
+    await user.click(await screen.findByRole("option", { name: "Anthropic Messages" }));
+    await user.click(screen.getByRole("button", { name: "开始测试" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("测试成功");
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
+      "/account_pool/environments/card-a/test",
+      expect.objectContaining({ accessToken: "admin", body: { model: "model-a", mode: "messages", stream: false } }),
     );
   });
   it("shows failed model completion rather than success on HTTP 200", async () => {

@@ -64,26 +64,28 @@ const expectedSecondaryTarget = {
   policy_version: 5,
 };
 
+const baseRouting: NonNullable<AccountPolicy["routing"]> = {
+  strategy: "priority",
+  priority: 10,
+  weight: 2,
+  is_backup: false,
+  preferred_account_ids: [],
+  session_affinity: false,
+  session_affinity_ttl: 3600,
+  quota_reserve_percent: 0,
+  quota_snapshot_max_age: 300,
+  token_budget_window_seconds: 3600,
+  max_attempts: 1,
+  retryable_statuses: [429, 502, 503, 504],
+  backoff_ms: 1000,
+  fallback_enabled: false,
+};
+
 const policy: AccountPolicy = {
   tags: ["premium"],
   group: "codex",
   account_ids: [],
-  routing: {
-    strategy: "priority",
-    priority: 10,
-    weight: 2,
-    is_backup: false,
-    preferred_account_ids: [],
-    session_affinity: false,
-    session_affinity_ttl: 3600,
-    quota_reserve_percent: 0,
-    quota_snapshot_max_age: 300,
-    token_budget_window_seconds: 3600,
-    max_attempts: 1,
-    retryable_statuses: [429, 502, 503, 504],
-    backoff_ms: 1000,
-    fallback_enabled: false,
-  },
+  routing: baseRouting,
   excluded_models: [],
   model_aliases: [],
   transport: {
@@ -274,5 +276,34 @@ describe("AccountPoolBatchPanel", () => {
         null,
       ),
     );
+  });
+
+  it("flags cards whose session_affinity is disabled as needing failover fix", () => {
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <AccountPoolBatchPanel
+          accessToken="token"
+          environments={[environment]}
+          policies={[
+            {
+              ...policyView,
+              policy: {
+                ...policy,
+                routing: {
+                  ...baseRouting,
+                  session_affinity: false,
+                  fallback_enabled: true,
+                  retryable_statuses: [408, 429, 500, 502, 503, 504, 529],
+                },
+              },
+            },
+          ]}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      screen.getByRole("button", { name: /选中需补齐换卡的旧卡 \(1\)|Select cards needing failover fix \(1\)/i }),
+    ).toBeInTheDocument();
   });
 });

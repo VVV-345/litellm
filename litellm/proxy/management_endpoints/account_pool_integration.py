@@ -74,7 +74,7 @@ class ForwardRetryPolicy(BaseModel):
             return self.rate_limit
         if status in (408, 504):
             return self.timeout
-        return self.server_error if status in (500, 502, 503) else 0
+        return self.server_error if status in (500, 502, 503, 529) else 0
 
 
 def forwarding_retry_policy(

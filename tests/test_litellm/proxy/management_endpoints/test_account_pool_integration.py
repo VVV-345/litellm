@@ -100,6 +100,7 @@ def test_native_retry_settings_use_key_then_model_then_global_and_bound_attempts
     assert settings.server_error == 4
     assert settings.timeout == 0
     assert settings.backoff_ms == 250
+    assert settings.retries(503) == settings.retries(529) == 4
     assert settings.retries(401) == settings.retries(400) == 0
 
 
@@ -992,20 +993,14 @@ async def test_real_router_http_request_enters_pool_before_upstream(
                     {"role": "assistant", "content": "What use?"},
                     {"role": "user", "content": "Video editing"},
                 ]}
-            if fault_blocked or (degraded_continuation and fault_recovery):
-                with pytest.raises(APIError) as failure:
+            if fault_blocked:
+                with pytest.raises(APIError):
                     await router.aresponses(model="model-a", stream=streaming, **continuation)
-                if (
-                    degraded_continuation
-                    and not protocol.endswith(("_read_timeout", "_signature"))
-                    and "_signature_" not in protocol
-                ):
-                    assert getattr(failure.value, "status_code", None) == (502 if protocol.endswith("_connect") else 503)
                 expected = (2 if protocol.endswith("_read_timeout") else 3 if "_signature" in protocol
-                            else 5 if protocol.endswith("_backup_error") and not degraded_continuation else 4)
+                            else 5 if protocol.endswith("_backup_error") else 4)
                 assert len(conversation_requests) == expected
                 assert len({host for host, _ in conversation_requests}) == (
-                    2 if protocol.endswith("_backup_error") and not degraded_continuation else 1
+                    2 if protocol.endswith("_backup_error") else 1
                 )
                 return
             migrated = await router.aresponses(model="model-a", stream=streaming, **continuation)
@@ -1422,7 +1417,7 @@ async def test_glm_standard_virtual_identity_and_card_model_test_share_real_rout
         assert result.status_code == 200 and result.json()["success"] is True, result.text
         assert len(seen) == 2
         assert seen[1].get("max_tokens") == 512, seen[1]
-        from litellm.exceptions import BadRequestError, NotFoundError, UnsupportedParamsError
+        from litellm.exceptions import BadRequestError, UnsupportedParamsError
 
         reset = pool_identity.set(
             PoolIdentity(key_hash="fixture-virtual-key", request_id=uuid4(), card_id=card, protocol="chat")
@@ -1440,55 +1435,223 @@ async def test_glm_standard_virtual_identity_and_card_model_test_share_real_rout
         assert seen[-1]["reasoning_effort"] == "fixture-invalid"
         assert seen[-1]["thinking"] == {"type": "enabled"}
 
-        for protocol in ("responses", "messages"):
-            reset = pool_identity.set(
-                PoolIdentity(key_hash="fixture-virtual-key", request_id=uuid4(), card_id=card, protocol=protocol)
+        reset = pool_identity.set(
+            PoolIdentity(key_hash="fixture-virtual-key", request_id=uuid4(), card_id=card, protocol="responses")
+        )
+        try:
+            responses_result = await router.aresponses(
+                model="glm-5.3",
+                input="weather?",
+                stream=stream,
+                reasoning={"effort": "high"},
+                tools=[
+                    {
+                        "type": "function",
+                        "name": "weather",
+                        "parameters": {"type": "object", "properties": {}},
+                    }
+                ],
             )
-            try:
-                with pytest.raises(NotFoundError if protocol == "responses" else UnsupportedParamsError):
-                    if protocol == "responses":
-                        await router.aresponses(
-                            model="glm-5.3",
-                            input="weather?",
-                            reasoning={"effort": "high"},
-                            tools=[
-                                {
-                                    "type": "function",
-                                    "name": "weather",
-                                    "parameters": {"type": "object", "properties": {}},
-                                }
-                            ],
-                        )
-                    else:
-                        await router.aanthropic_messages(
-                            model="glm-5.3",
-                            messages=[{"role": "user", "content": "weather?"}],
-                            max_tokens=2048,
-                            thinking={"type": "enabled", "budget_tokens": 1024},
-                            tools=[{"name": "weather", "input_schema": {"type": "object", "properties": {}}}],
-                        )
-            finally:
-                pool_identity.reset(reset)
-        assert unsupported[0][0] == "/api/paas/v4/responses"
-        assert unsupported[0][1]["reasoning"] == {"effort": "high"}
-        assert unsupported[0][1]["tools"][0]["name"] == "weather"
-        assert len(unsupported) == 1
-        assert len(seen) == 3
+            if stream:
+                events = [event async for event in responses_result]
+                assert any(
+                    getattr(event, "type", None) == "response.completed"
+                    and getattr(getattr(event, "response", None), "status", None) == "completed"
+                    for event in events
+                )
+            else:
+                assert responses_result.status == "completed"
+        finally:
+            pool_identity.reset(reset)
+        assert unsupported == []
+        assert len(seen) == 4
+        assert seen[-1]["reasoning_effort"] == "high"
+        assert seen[-1]["tools"][0]["function"]["name"] == "weather"
+
         reset = pool_identity.set(
             PoolIdentity(key_hash="fixture-virtual-key", request_id=uuid4(), card_id=card, protocol="messages")
         )
         try:
-            with pytest.raises(NotFoundError):
+            with pytest.raises(UnsupportedParamsError):
                 await router.aanthropic_messages(
-                    model="glm-5.3", messages=[{"role": "user", "content": "weather?"}], max_tokens=2048,
+                    model="glm-5.3",
+                    messages=[{"role": "user", "content": "weather?"}],
+                    max_tokens=2048,
+                    thinking={"type": "enabled", "budget_tokens": 1024},
                     tools=[{"name": "weather", "input_schema": {"type": "object", "properties": {}}}],
                 )
         finally:
             pool_identity.reset(reset)
-        assert len(unsupported) == 2
-        assert unsupported[-1][0] == "/api/paas/v4/responses"
-        assert unsupported[-1][1]["max_output_tokens"] == 2048
-        assert unsupported[-1][1]["tools"][0]["name"] == "weather"
+        assert unsupported == []
+        assert len(seen) == 4
+
+        reset = pool_identity.set(
+            PoolIdentity(key_hash="fixture-virtual-key", request_id=uuid4(), card_id=card, protocol="messages")
+        )
+        try:
+            messages_result = await router.aanthropic_messages(
+                model="glm-5.3",
+                messages=[{"role": "user", "content": "weather?"}],
+                max_tokens=2048,
+                stream=stream,
+                tools=[{"name": "weather", "input_schema": {"type": "object", "properties": {}}}],
+            )
+            if stream:
+                chunks = b"".join([
+                    chunk if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode()
+                    async for chunk in messages_result
+                ])
+                assert b"message_stop" in chunks
+            else:
+                assert any(block.get("text") == "Hello" or block.get("name") == "weather" for block in messages_result["content"])
+        finally:
+            pool_identity.reset(reset)
+        assert unsupported == []
+        assert len(seen) == 5
+        assert seen[-1]["max_tokens"] == 2048
+        assert seen[-1]["tools"][0]["function"]["name"] == "weather"
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), trust_env=False) as client:
+            for extra_mode in ("responses", "messages"):
+                test_resp = await client.post(
+                    f"http://127.0.0.1:{port}/account_pool/environments/{card}/test",
+                    json={"model": "glm-5.3", "mode": extra_mode, "stream": stream},
+                )
+                assert test_resp.status_code == 200 and test_resp.json()["success"] is True, test_resp.text
+        assert unsupported == []
+        assert len(seen) == 7
+    finally:
+        from litellm.llms.custom_httpx.async_client_cleanup import close_litellm_async_clients
+        await close_litellm_async_clients()
+        router.discard()
+        server.should_exit = True
+        await asyncio.to_thread(thread.join, 10)
+        sock.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_generic_compatible_card_supports_chat_responses_and_messages_via_bridge(monkeypatch, stream):
+    import asyncio
+    import json
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    from litellm import Router
+    from litellm.proxy._types import UserAPIKeyAuth
+    from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+    from litellm.proxy.management_endpoints.account_pool_gateway import AccountPoolGatewayMiddleware
+    from litellm.proxy.management_endpoints.account_pool_model_test import create_model_test_router
+    from litellm.proxy.management_endpoints.account_pool_reconciler import (
+        GatewayEnvironment,
+        desired_deployments,
+    )
+    from tests.test_litellm.proxy.management_endpoints.test_account_pool_gateway import setup_gateway
+
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "x" * 32)
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.validate_url", lambda url: (url, None)
+    )
+    _, original = setup_gateway(lambda _: httpx.Response(200))
+    control = InternalControl(original.resolution)
+    card = control.resolution.card_id
+    api_base = "https://api.deepseek.com/v1"
+    compatible = control.resolution.candidates[0].model_copy(
+        update={
+            "channel": "openai_compatible",
+            "supplier": "openai_compatible",
+            "api_base": api_base,
+            "api_key": "fixture-deepseek-key",
+            "enabled_models": ("deepseek-chat",),
+            "credentials": (),
+        }
+    )
+    control.resolution = control.resolution.model_copy(update={"candidates": (compatible,)})
+    seen: list[dict[str, object]] = []
+
+    def upstream(request):
+        assert str(request.url) == api_base + "/chat/completions"
+        body = json.loads(request.content)
+        seen.append(body)
+        assert body["model"] == "deepseek-chat"
+        if body.get("stream"):
+            events = [
+                {
+                    "id": "chat-ds",
+                    "object": "chat.completion.chunk",
+                    "created": 1,
+                    "model": "deepseek-chat",
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Pong"}, "finish_reason": None}],
+                },
+                {
+                    "id": "chat-ds",
+                    "object": "chat.completion.chunk",
+                    "created": 1,
+                    "model": "deepseek-chat",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                },
+            ]
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content="".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n",
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "chat-ds",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "deepseek-chat",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "Pong"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    app = FastAPI()
+    app.add_middleware(
+        AccountPoolGatewayMiddleware,
+        control_factory=lambda _: control,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+    )
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    monkeypatch.setenv("ACCOUNT_POOL_INTERNAL_URL", f"http://127.0.0.1:{port}")
+    deployment = desired_deployments((GatewayEnvironment(
+        id=card, routable=True, concurrency_limit=4, enabled_models=("deepseek-chat",),
+        api_base=api_base, api_key="fixture-deepseek-key",
+    ),))[0]
+    router = Router(model_list=[{"model_name": deployment.model_name, "litellm_params": deployment.litellm_params,
+                                "model_info": deployment.model_info}], num_retries=0, disable_cooldowns=True)
+
+    async def manager(method, path, body):
+        if path == "/api/settings":
+            return httpx.Response(200, json={"values": {}})
+        assert path == f"/api/environments/{card}"
+        return httpx.Response(200, json={"enabled": True, "enabled_models": ["deepseek-chat"]})
+
+    app.dependency_overrides[user_api_key_auth] = lambda: UserAPIKeyAuth(api_key="fixture-admin")
+    app.include_router(create_model_test_router(manager, lambda _: None, lambda: router), prefix="/account_pool")
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    try:
+        while not server.started and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert server.started
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), trust_env=False) as client:
+            for mode in ("chat", "responses", "messages"):
+                result = await client.post(
+                    f"http://127.0.0.1:{port}/account_pool/environments/{card}/test",
+                    json={"model": "deepseek-chat", "mode": mode, "stream": stream},
+                )
+                assert result.status_code == 200 and result.json()["success"] is True, (mode, result.text)
+        assert len(seen) == 3
     finally:
         from litellm.llms.custom_httpx.async_client_cleanup import close_litellm_async_clients
         await close_litellm_async_clients()

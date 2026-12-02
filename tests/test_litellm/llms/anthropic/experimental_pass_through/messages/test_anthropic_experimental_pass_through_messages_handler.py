@@ -1470,3 +1470,38 @@ async def test_glm_messages_without_thinking_defaults_to_chat_not_responses(monk
     )
     assert result == "chat-translated"
     assert routed_to == ["chat"]
+
+
+@pytest.mark.asyncio
+async def test_compatible_chat_bridge_deployment_routes_messages_to_chat_not_responses(monkeypatch):
+    from litellm.llms.anthropic.experimental_pass_through.messages import handler
+
+    routed_to: list[str] = []
+
+    async def fake_chat(**kwargs):
+        routed_to.append("chat")
+        return "chat-translated"
+
+    async def fail_responses(**kwargs):
+        routed_to.append("responses")
+        raise AssertionError("Chat-only compatible deployment must not route Messages to Responses API")
+
+    monkeypatch.setattr(handler, "_should_route_to_responses_api", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        handler.LiteLLMMessagesToResponsesAPIHandler,
+        "anthropic_messages_handler",
+        staticmethod(fail_responses),
+    )
+    monkeypatch.setattr(
+        handler.LiteLLMMessagesToCompletionTransformationHandler,
+        "anthropic_messages_handler",
+        staticmethod(fake_chat),
+    )
+    result = await handler.anthropic_messages(
+        model="openai/deepseek-chat", custom_llm_provider="openai", api_key="fixture-key",
+        api_base="https://api.deepseek.com/v1",
+        max_tokens=1024, messages=[{"role": "user", "content": "hi"}],
+        model_info={"managed_by": "account_pool", "account_pool_chat_completions_bridge": True},
+    )
+    assert result == "chat-translated"
+    assert routed_to == ["chat"]

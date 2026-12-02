@@ -81,7 +81,7 @@ export const policyForSupplier = (
 };
 
 export const codexDefaults: Codex = {
-  allow_valid_access_after_refresh_failure: false,
+  allow_valid_access_after_refresh_failure: true,
   identity_fingerprint_mode: "off",
   cli_only: false,
   allow_app_server: false,
@@ -126,7 +126,7 @@ export const policyFormDefaults: FormPolicy = {
     weight: 1,
     is_backup: false,
     preferred_account_ids: [],
-    session_affinity: false,
+    session_affinity: true,
     session_affinity_ttl: 3600,
     quota_reserve_percent: 0,
     quota_reserve_5h_percent: null,

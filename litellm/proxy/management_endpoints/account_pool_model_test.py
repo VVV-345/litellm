@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 
 from litellm.llms.anthropic.experimental_pass_through.messages.streaming_iterator import aclose_if_supported
 from litellm.proxy._types import UserAPIKeyAuth
@@ -28,7 +28,7 @@ from litellm.types.router import RetryPolicy, UpdateRouterConfig
 class AccountPoolModelTestRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     model: str = Field(min_length=1, max_length=256)
-    mode: Literal["chat", "responses"] = "chat"
+    mode: Literal["chat", "responses", "messages"] = "chat"
     stream: bool = False
 
 
@@ -37,7 +37,7 @@ class AccountPoolModelTestResult(BaseModel):
     success: bool
     card_id: UUID
     model: str
-    mode: Literal["chat", "responses"]
+    mode: Literal["chat", "responses", "messages"]
     stream: bool
     elapsed_ms: int
     message: str
@@ -121,10 +121,27 @@ class _Event(_Completion):
     response: _Completion | None = None
 
 
+class _AnthropicContentBlock(BaseModel):
+    type: str = ""
+    text: str | None = None
+    thinking: str | None = None
+
+    @property
+    def has_text(self) -> bool:
+        return any(value is not None and bool(value.strip()) for value in (self.text, self.thinking))
+
+
+class _AnthropicMessage(BaseModel):
+    stop_reason: str | None = None
+    content: tuple[_AnthropicContentBlock, ...] = ()
+    error: object | None = None
+
+
 class ModelTestRouter(Protocol):
     def get_model_list(self, model_name: str | None = None) -> Sequence[Mapping[str, object]] | None: ...
     async def acompletion(self, **kwargs: object) -> object: ...
     async def aresponses(self, **kwargs: object) -> object: ...
+    async def aanthropic_messages(self, **kwargs: object) -> object: ...  # kwargs-ok: matches Router.aanthropic_messages dynamic interface
 
 
 def configured_router() -> ModelTestRouter | None:
@@ -171,26 +188,67 @@ def _failure_message(error: Exception, timeout: bool) -> str:
     )
 
 
-def _incomplete_reason(response: _Completion, mode: Literal["chat", "responses"]) -> str | None:
-    if response.error is not None:
+_ANTHROPIC_TERMINAL_STOP_REASONS: Final = frozenset(("end_turn", "max_tokens", "stop_sequence"))
+_SSE_DICT_ADAPTER: Final = TypeAdapter(Mapping[str, object])
+
+
+def _parse_anthropic_sse_line(line: str) -> Mapping[str, object] | None:
+    stripped: Final = line.strip()
+    if not stripped.startswith("data:"):
+        return None
+    payload: Final = stripped[len("data:") :].strip()
+    if not payload or payload == "[DONE]":
+        return None
+    try:
+        parsed: Final = json.loads(payload)
+    except ValueError:
+        return None
+    return _SSE_DICT_ADAPTER.validate_python(parsed) if isinstance(parsed, Mapping) else None
+
+
+def _iter_anthropic_stream_events(chunk: object) -> tuple[Mapping[str, object], ...]:
+    if isinstance(chunk, (bytes, bytearray, str)):
+        text: Final = chunk.decode("utf-8", errors="ignore") if isinstance(chunk, (bytes, bytearray)) else chunk
+        return tuple(
+            event
+            for line in text.splitlines()
+            if (event := _parse_anthropic_sse_line(line)) is not None
+        )
+    if isinstance(chunk, Mapping):
+        return (_SSE_DICT_ADAPTER.validate_python(chunk),)
+    if isinstance(chunk, BaseModel):
+        return (_SSE_DICT_ADAPTER.validate_python(chunk.model_dump()),)
+    return ()
+
+
+def _incomplete_reason(response: object, mode: Literal["chat", "responses", "messages"]) -> str | None:
+    if mode == "messages":
+        anthropic_msg: Final = _AnthropicMessage.model_validate(response, from_attributes=True)
+        if anthropic_msg.error is not None:
+            return "upstream error"
+        if anthropic_msg.stop_reason not in _ANTHROPIC_TERMINAL_STOP_REASONS:
+            return f"stop_reason={anthropic_msg.stop_reason or 'unknown'}"
+        return None if any(block.has_text for block in anthropic_msg.content) else "no output text"
+    parsed: Final = _Completion.model_validate(response, from_attributes=True)
+    if parsed.error is not None:
         return "upstream error"
     if mode == "chat":
-        if not response.choices:
+        if not parsed.choices:
             return "no choices"
         if any(
             choice.finish_reason in _TERMINAL_FINISH_REASONS
             and choice.message is not None
             and bool(choice.message.text)
-            for choice in response.choices
+            for choice in parsed.choices
         ):
             return None
-        reasons: Final = ",".join(sorted({str(choice.finish_reason) for choice in response.choices}))
+        reasons: Final = ",".join(sorted(frozenset(str(choice.finish_reason) for choice in parsed.choices)))
         return f"finish_reason={reasons}"
-    if response.status != "completed":
-        return f"status={response.status or 'unknown'}"
+    if parsed.status != "completed":
+        return f"status={parsed.status or 'unknown'}"
     if not any(
         text.text.strip()
-        for item in response.output
+        for item in parsed.output
         if item.type == "message"
         for text in item.content
         if text.type == "output_text"
@@ -199,15 +257,47 @@ def _incomplete_reason(response: _Completion, mode: Literal["chat", "responses"]
     return None
 
 
+def _messages_mapping_has_text(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    return any(isinstance(value.get(key), str) and bool(str(value[key]).strip()) for key in ("text", "thinking"))
+
+
+async def _completed_messages_stream(result: AsyncIterator[object]) -> str | None:
+    has_text = False  # rebind-ok: bounded streaming validation state
+    terminal: str | None = None
+    async for chunk in result:
+        for payload in _iter_anthropic_stream_events(chunk):
+            if payload.get("error") is not None or payload.get("type") == "error":
+                return "stream error"
+            event_type: Final = payload.get("type")
+            if event_type == "content_block_delta":
+                has_text = has_text or _messages_mapping_has_text(payload.get("delta"))
+            elif event_type == "content_block_start":
+                has_text = has_text or _messages_mapping_has_text(payload.get("content_block"))
+            elif event_type == "message_delta":
+                delta: Final = payload.get("delta")
+                stop_reason: Final = delta.get("stop_reason") if isinstance(delta, Mapping) else None
+                if stop_reason is not None and stop_reason not in _ANTHROPIC_TERMINAL_STOP_REASONS:
+                    return f"stop_reason={stop_reason}"
+            elif event_type == "message_stop":
+                terminal = "message_stop"
+    if terminal is None:
+        return "stream ended without a terminal event"
+    return None if has_text else "stream ended without text"
+
+
 async def _completed(result: object, request: AccountPoolModelTestRequest) -> str | None:
     """完整响应返回 None，否则返回可安全展示的失败原因。"""
     if not request.stream:
-        return _incomplete_reason(_Completion.model_validate(result, from_attributes=True), request.mode)
+        return _incomplete_reason(result, request.mode)
     if not isinstance(result, AsyncIterator):
         return "response is not streamable"
     has_text = False  # rebind-ok: bounded streaming validation state
     terminal: str | None = None
     try:
+        if request.mode == "messages":
+            return await _completed_messages_stream(result)
         async for chunk in result:
             event: Final = _Event.model_validate(chunk, from_attributes=True)
             if event.error is not None:
@@ -318,14 +408,20 @@ def create_model_test_router(
                 "user_api_key": user.api_key, "account_pool_model_test": True,
             },
         }
+        chat_messages: Final = [{"role": "user", "content": greeting}]
         try:
             async with asyncio.timeout(30):
                 result: Final = (
                     await llm_router.acompletion(
-                        **parameters, messages=[{"role": "user", "content": greeting}],
+                        **parameters, messages=chat_messages,
                         max_completion_tokens=_TEST_MAX_TOKENS,
                     )
                     if request.mode == "chat"
+                    else await llm_router.aanthropic_messages(
+                        **parameters, messages=chat_messages,
+                        max_tokens=_TEST_MAX_TOKENS,
+                    )
+                    if request.mode == "messages"
                     else await llm_router.aresponses(
                         **parameters, input=greeting, max_output_tokens=_TEST_MAX_TOKENS, store=False,
                     )

@@ -57,5 +57,6 @@ def test_routing_policy_defaults_enable_failover_and_retryable_statuses() -> Non
     from account_pool.policies import RoutingPolicy
 
     policy = RoutingPolicy()
+    assert policy.session_affinity is True
     assert policy.fallback_enabled is True
     assert policy.retryable_statuses == (408, 429, 500, 502, 503, 504, 529)

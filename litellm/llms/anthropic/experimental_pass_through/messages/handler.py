@@ -583,7 +583,8 @@ def anthropic_messages_handler(
         pool_chat_only = False
         if isinstance(deployment_info, dict) and deployment_info.get("managed_by") == "account_pool":
             if (
-                deployment_info.get("account_pool_glm_standard_api") is True
+                deployment_info.get("account_pool_chat_completions_bridge") is True
+                or deployment_info.get("account_pool_glm_standard_api") is True
                 or deployment_info.get("account_pool_glm_chat_api") is True
             ):
                 pool_chat_only = True

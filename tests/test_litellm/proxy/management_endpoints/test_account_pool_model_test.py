@@ -29,6 +29,7 @@ class RouterDouble:
             raise self.result
         return self.result
     aresponses = acompletion
+    aanthropic_messages = acompletion
 
 
 def client_for(router, admin=True, greetings=(), chooser=None, settings_status=200):
@@ -47,7 +48,7 @@ def client_for(router, admin=True, greetings=(), chooser=None, settings_status=2
     return TestClient(app)
 
 
-@pytest.mark.parametrize("mode", ["chat", "responses"])
+@pytest.mark.parametrize("mode", ["chat", "responses", "messages"])
 @pytest.mark.parametrize("stream", [False, True])
 def test_custom_greeting_chosen_once_for_each_model_test(mode, stream):
     choices = []
@@ -61,7 +62,7 @@ def test_custom_greeting_chosen_once_for_each_model_test(mode, stream):
     assert choices == [("你好", "请简短问候")]
     assert len(router.calls) == 1
     kwargs = router.calls[0][0]
-    assert (kwargs["messages"][0]["content"] if mode == "chat" else kwargs["input"]) == "请简短问候"
+    assert (kwargs["input"] if mode == "responses" else kwargs["messages"][0]["content"]) == "请简短问候"
 
 
 def test_greeting_settings_unavailable_does_not_silently_test_default():
@@ -86,6 +87,7 @@ def test_greeting_contract_strips_blanks_and_limits_input():
 @pytest.mark.parametrize("mode,result", [
     ("chat", {"choices": [{"message": {"content": "Hello"}, "finish_reason": "stop"}]}),
     ("responses", {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "Hello"}]}]}),
+    ("messages", {"stop_reason": "end_turn", "content": [{"type": "text", "text": "Hello"}]}),
 ])
 def test_selected_card_only_and_no_retry(mode, result):
     router = RouterDouble(result)
@@ -98,7 +100,7 @@ def test_selected_card_only_and_no_retry(mode, result):
     assert identity.card_id == CARD and identity.router_settings.num_retries == 0
     assert identity.router_settings.retry_policy.InternalServerErrorRetries == 0
     assert len(router.calls) == 1
-    assert (kwargs["messages"][0]["content"] if mode == "chat" else kwargs["input"]) == "Hello. Reply briefly with Hello."
+    assert (kwargs["input"] if mode == "responses" else kwargs["messages"][0]["content"]) == "Hello. Reply briefly with Hello."
     assert pool_identity.get() is None
 
 @pytest.mark.parametrize("mode,result", [
@@ -107,6 +109,8 @@ def test_selected_card_only_and_no_retry(mode, result):
     ("chat", {"choices": [{"message": {"content": "hi"}, "finish_reason": "content_filter"}]}),
     ("responses", {"status": "incomplete", "output": []}),
     ("responses", {"status": "completed", "output": []}),
+    ("messages", {"stop_reason": "tool_use", "content": [{"type": "text", "text": "Hello"}]}),
+    ("messages", {"stop_reason": "end_turn", "content": []}),
 ])
 def test_http200_is_not_success_without_complete_text(mode, result):
     response = client_for(RouterDouble(result)).post(f"/account_pool/environments/{CARD}/test", json={"model": "test-model", "mode": mode})
@@ -138,6 +142,9 @@ def test_incomplete_response_message_names_the_upstream_reason():
     ("chat", [{"choices": [{"delta": {"content": "Hello"}, "finish_reason": None}]}], False),
     ("responses", [{"type": "response.completed", "response": {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "Hello"}]}]}}], True),
     ("responses", [{"type": "response.output_text.delta", "delta": "Hello"}, {"type": "response.failed"}], False),
+    ("messages", [b'event: content_block_delta\ndata: {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hello"}}\n\n', b'event: message_stop\ndata: {"type": "message_stop"}\n\n'], True),
+    ("messages", [b'event: content_block_delta\ndata: {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hello"}}\n\n'], False),
+    ("messages", [b'event: error\ndata: {"type": "error", "error": {"message": "boom"}}\n\n'], False),
 ])
 def test_stream_must_complete(mode, events, success):
     async def stream() -> AsyncIterator[object]:
@@ -266,11 +273,12 @@ def test_access_model_test_reuses_current_proof_and_counts_verification_latency(
         assert response.json()["elapsed_ms"] >= 25
 
 
-@pytest.mark.parametrize("mode", ["chat", "responses"])
+@pytest.mark.parametrize("mode", ["chat", "responses", "messages"])
 def test_model_test_keeps_internal_metadata_out_of_provider_payload(mode):
     router = RouterDouble({
         "choices": [{"message": {"content": "Hello"}, "finish_reason": "stop"}],
         "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "Hello"}]}],
+        "stop_reason": "end_turn", "content": [{"type": "text", "text": "Hello"}],
     })
     response = client_for(router).post(
         f"/account_pool/environments/{CARD}/test", json={"model": "test-model", "mode": mode}
@@ -279,5 +287,5 @@ def test_model_test_keeps_internal_metadata_out_of_provider_payload(mode):
     parameters = router.calls[0][0]
     internal = "metadata" if mode == "chat" else "litellm_metadata"
     assert parameters[internal] == {"user_api_key":"hashed-admin","account_pool_model_test":True}
-    if mode == "responses":
+    if mode in ("responses", "messages"):
         assert "metadata" not in parameters

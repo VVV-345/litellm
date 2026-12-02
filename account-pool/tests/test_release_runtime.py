@@ -1514,12 +1514,13 @@ class AccountPoolSettings(BaseModel):
     policies = b'''SQL = "CREATE TABLE IF NOT EXISTS account_pool_policies (payload jsonb NOT NULL)"
 class RoutingPolicy(BaseModel):
     fallback_enabled: bool = False
+    session_affinity: bool = False
     custom_enabled: bool = False
 '''
     before = (("schema.prisma", b"model A { id String @id }"),
               ("account_pool/settings.py", settings), ("account_pool/policies.py", policies))
     defaults = (before[0], (before[1][0], settings.replace(b"= False", b"= True")),
-                (before[2][0], policies.replace(b"fallback_enabled: bool = False", b"fallback_enabled: bool = True")))
+                (before[2][0], policies.replace(b"fallback_enabled: bool = False", b"fallback_enabled: bool = True").replace(b"session_affinity: bool = False", b"session_affinity: bool = True")))
     added = ("glm.py", repr(GLM_RESET_CLAIM_SCHEMA_ADDITIONS[0].decode()).encode())
     assert additive_manager_schema_upgrade(before, defaults)
     assert additive_manager_schema_upgrade(before, (*defaults, added))

@@ -45,15 +45,15 @@ Dashboard 负责交互，LiteLLM 负责管理员鉴权和数据面入口，Manag
 
 已知例子：号池受管的 GLM 标准部署没有原生 Messages 路由时，经 LiteLLM Messages 处理器的请求只要携带非 `None` 的 `thinking`，就会在发往上游前返回 400，包括显式关闭；改 effort 或换同一部署上的模型都绕不过此判断。见 [GLM 三种入口的验证边界](account-pool-compact-ui.md)
 
-其他卡不共用这条 GLM 报错。例如 OpenCode 的兼容卡允许虚拟 Key 发 Messages，不等于一定转到 Chat：在默认 OpenAI 路由下，卡片协议快照明确排除 Responses 时走 Chat，没有快照时可能走 Responses；而 GLM 标准站与 Coding Plan 的受管部署在虚拟 Key `/v1/messages`（不带 `thinking`）下默认走 Chat，不再依赖手工设置 `supported_protocols`。应将实际出口与[供应商为该模型列出的端点](https://opencode.ai/docs/console/models/)比对；先确定错误来自网关还是上游，再查套餐权限或限额
+其他卡不共用这条 GLM 报错。未开启 `passthrough_enabled` 且未配置原生 `/v1/messages` 支持的 `openai_compatible` 受管卡片（如 GLM、DeepSeek、OpenCode、百炼兼容等），在对账时会自动标记 `account_pool_chat_completions_bridge=true`：经 LiteLLM 虚拟 Key 发出的 `/v1/responses` 与 `/v1/messages`（GLM 携带精确 `thinking` 除外）均默认桥接到上游 `/chat/completions`，不再盲发到不存在的 `/responses`；若上游确实原生支持 `/responses` 或 `/messages`（如 OpenAI/xAI 官方地址或开启了 `passthrough_enabled`），则保持原协议直通。直接卡片 Key (`sk-cpk_`) 仍直接按请求路径转发上游，应将其与虚拟 Key 入口区分核验
 
 ### 十一项风险：除了首轮成功还要测什么
 
 | 场景 | 验收点 |
 | --- | --- |
-| GLM 标准/Coding Messages | 无原生路由时带 `thinking` 在发送上游前返回 400；不带 `thinking` 的虚拟 Key Messages 默认走 Chat；另测原生路由确实保留该字段 |
+| GLM 标准/Coding Messages | 无原生路由时带 `thinking` 在发送上游前返回 400；不带 `thinking` 的虚拟 Key Messages 与 Responses 默认均桥接走 Chat；另测原生路由确实保留该字段 |
 | GLM Coding Plan | 检查实际 Base 和完整出口；错路径的模拟 404 不能当成官网实测；Chat `max_completion_tokens` 映射为 `max_tokens`，且与标准站共用 Chat `reasoning_effort`/`thinking` 白名单 |
-| 仅 Chat 的兼容卡 | GLM 标准/Coding 站默认排除 Messages -> Responses；其余仅 Chat 兼容卡需在 `supported_protocols` 排除 `responses` 以确保 Messages 转 Chat；检查精确预算与服务端工具限制 |
+| 仅 Chat 的兼容卡 | 对账默认标记 `account_pool_chat_completions_bridge=true`（非 OpenAI/xAI/Azure 且未开启直通），虚拟 Key `/v1/responses` 与 `/v1/messages` 自动桥接至 `/chat/completions`；直接卡片 Key 或显式 `passthrough_enabled` 保留直连边界 |
 | Claude 旧会话 | 签名无效时，在尚未输出且历史可安全重建时允许受限恢复（含 Anthropic 客户端内建工具 `bash_*`/`text_editor_*`/`computer_*`），并记录失效 `thinking` 签名供同会话后续轮次精确前置清理 |
 | Codex / Responses 旧会话 | 分开测无效密文、过期服务端引用、网关内压缩与外站压缩历史；网关经手 `/v1/responses/compact` 记录短期可见影史供跨卡展开重建，外站陌生压缩密文与过期引用继续拒绝 |
 | Kimi 工具轮次 | 网关短期缓存自身观察到的真实 `reasoning_content`（含流式 delta），并在同 Key 下轮漏传时原值回补；缓存未命中或外站历史绝不填充假占位符 |

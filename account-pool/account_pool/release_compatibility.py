@@ -353,7 +353,7 @@ def _reviewed_enabled_default_contract(name: str, contract: bytes, target: list[
     for filename, model, fields in (
         ("settings.py", "QuotaSettingsValues", ("quota_switch_project", "quota_switch_preview_model")),
         ("settings.py", "AccountPoolSettings", ("quota_switch_project", "quota_switch_preview_model")),
-        ("policies.py", "RoutingPolicy", ("fallback_enabled",)),
+        ("policies.py", "RoutingPolicy", ("fallback_enabled", "session_affinity")),
     ):
         if PurePosixPath(name).name != filename or not contract.startswith(f"{model}:".encode()):
             continue
