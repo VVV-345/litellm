@@ -104,7 +104,10 @@ it("clears the unsaved warning after a successful configuration save", async () 
   await waitFor(() => expect(save).toBeEnabled());
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "saved name" } });
   fireEvent.click(save);
-  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  await waitFor(() => {
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "取消" })).toBeEnabled();
+  });
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   expect(confirm).not.toHaveBeenCalled();
   unmount();
