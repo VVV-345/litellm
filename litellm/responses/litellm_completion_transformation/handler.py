@@ -3,6 +3,7 @@ Handler for transforming responses api requests to litellm.completion requests
 """
 
 from collections.abc import Coroutine, Mapping
+from types import MappingProxyType
 from typing import Final
 
 import litellm
@@ -19,6 +20,24 @@ from litellm.types.llms.openai import (
     ResponsesAPIResponse,
 )
 from litellm.types.utils import ModelResponse
+
+
+def _chat_bridge_completion_args(
+    kwargs: Mapping[str, object],
+    litellm_completion_request: Mapping[str, object],
+) -> MappingProxyType[str, object]:
+    merged: Final = MappingProxyType({**kwargs, **litellm_completion_request, "_skip_responses_api_bridge": True})
+    raw_effort: Final = merged.get("reasoning_effort")
+    if not isinstance(raw_effort, Mapping):
+        return merged
+    effort: Final = raw_effort.get("effort")
+    normalized: Final = effort.strip() if isinstance(effort, str) and effort.strip() else None
+    pairs: Final = tuple(
+        (key, normalized if key == "reasoning_effort" else value)
+        for key, value in merged.items()
+        if key != "reasoning_effort" or normalized is not None
+    )
+    return MappingProxyType(dict(pairs))
 
 
 class LiteLLMCompletionTransformationHandler:
@@ -57,10 +76,7 @@ class LiteLLMCompletionTransformationHandler:
                 **kwargs,
             )
 
-        completion_args: Final = {}
-        completion_args.update(kwargs)
-        completion_args.update(litellm_completion_request)
-        completion_args["_skip_responses_api_bridge"] = True
+        completion_args: Final = _chat_bridge_completion_args(kwargs, litellm_completion_request)
 
         litellm_completion_response: Final[ModelResponse | litellm.CustomStreamWrapper] = litellm.completion(
             **completion_args,
@@ -102,10 +118,7 @@ class LiteLLMCompletionTransformationHandler:
                 litellm_completion_request=litellm_completion_request,
             )
 
-        acompletion_args: Final = {}
-        acompletion_args.update(kwargs)
-        acompletion_args.update(litellm_completion_request)
-        acompletion_args["_skip_responses_api_bridge"] = True
+        acompletion_args: Final = _chat_bridge_completion_args(kwargs, litellm_completion_request)
 
         litellm_completion_response: Final[ModelResponse | litellm.CustomStreamWrapper] = await litellm.acompletion(
             **acompletion_args,

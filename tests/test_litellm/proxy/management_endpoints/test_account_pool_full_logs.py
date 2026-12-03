@@ -68,6 +68,7 @@ def test_disabled_full_logging_never_creates_content_storage(store: FullLogStore
     "endpoint,params,effort,budget",
     [
         ("/v1/chat/completions", {"reasoning_effort": "xhigh"}, "xhigh", None),
+        ("/v1/chat/completions", {"reasoning_effort": {"effort": "high", "summary": "detailed"}}, "high", None),
         ("/v1/responses", {"reasoning": {"effort": "low"}}, "low", None),
         ("/v1/messages", {"output_config": {"effort": "max"}}, "max", None),
         ("/v1/messages", {"thinking": {"type": "enabled", "budget_tokens": 2048}}, None, 2048),

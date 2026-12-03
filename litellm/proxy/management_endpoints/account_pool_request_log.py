@@ -140,10 +140,11 @@ def _requested_reasoning(payload: Mapping[str, JsonValue]) -> tuple[REASONING_EF
     reasoning: Final = payload.get("reasoning")
     output_config: Final = payload.get("output_config")
     thinking: Final = payload.get("thinking")
+    raw_effort: Final = payload.get("reasoning_effort")
     candidates: Final = (
         reasoning.get("effort") if isinstance(reasoning, dict) else None,
         output_config.get("effort") if isinstance(output_config, dict) else None,
-        payload.get("reasoning_effort"),
+        raw_effort.get("effort") if isinstance(raw_effort, Mapping) else raw_effort,
     )
     budget: Final = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
     tokens: Final = budget if type(budget) is int and 0 < budget <= 2_147_483_647 else None

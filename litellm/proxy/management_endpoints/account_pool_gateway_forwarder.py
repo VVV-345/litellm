@@ -891,6 +891,52 @@ async def forward_candidate(
     return True, frozenset[AcquireRejectionReason]()
 
 
+def _normalized_chat_payload(
+    payload: Mapping[str, JsonValue], *, glm_chat: bool, glm_limit: bool, upstream_model: str
+) -> dict[str, JsonValue]:  # mutable-ok: JSON encoding requires a concrete object
+    raw_effort: Final = payload.get("reasoning_effort")
+    effort_value: Final = raw_effort.get("effort") if isinstance(raw_effort, Mapping) else None
+    normalized_effort: Final = (
+        effort_value.strip() if isinstance(effort_value, str) and effort_value.strip() else None
+    )
+    dropped_keys: Final = frozenset(
+        name
+        for name in (
+            "max_completion_tokens" if glm_limit else None,
+            "reasoning_effort" if isinstance(raw_effort, Mapping) and normalized_effort is None else None,
+        )
+        if name is not None
+    )
+    raw_messages: Final = payload.get("messages")
+    mapped_messages: Final = (
+        [  # mutable-ok: JSON encoding requires a concrete list
+            {**message, "role": "system"}  # mutable-ok: JSON encoding requires a concrete object
+            if isinstance(message, Mapping) and message.get("role") == "developer"
+            else message
+            for message in raw_messages
+        ]
+        if glm_chat
+        and isinstance(raw_messages, list)
+        and any(isinstance(message, Mapping) and message.get("role") == "developer" for message in raw_messages)
+        else None
+    )
+    base_items: Final = tuple((name, value) for name, value in payload.items() if name not in dropped_keys)
+    extra_items: Final = tuple(
+        pair
+        for pair in (
+            ("max_tokens", payload["max_completion_tokens"]) if glm_limit else None,
+            ("reasoning_effort", normalized_effort) if normalized_effort is not None else None,
+            ("messages", mapped_messages) if mapped_messages is not None else None,
+        )
+        if pair is not None
+    )
+    return {  # mutable-ok: JSON encoding requires a concrete object
+        **dict(base_items),
+        **dict(extra_items),
+        "model": upstream_model,
+    }
+
+
 async def execute(
     request: Request,
     payload: dict[str, JsonValue],
@@ -929,10 +975,9 @@ async def execute(
         if route.account.model_prefix and route.model.startswith(route.account.model_prefix)
         else route.model
     )
-    glm_limit: Final = (
-        is_glm_chat_api(route.account) and request.url.path == "/v1/chat/completions"
-        and "max_completion_tokens" in payload
-    )
+    is_chat: Final = request.url.path == "/v1/chat/completions"
+    glm_chat: Final = is_chat and is_glm_chat_api(route.account)
+    glm_limit: Final = glm_chat and "max_completion_tokens" in payload
     if glm_limit and "max_tokens" in payload and payload["max_tokens"] != payload["max_completion_tokens"]:
         message: Final = "GLM max_tokens and max_completion_tokens must agree when both are supplied"
         attempt.outcome(400, message, upstream_code="conflicting_token_limits")
@@ -943,11 +988,14 @@ async def execute(
         return True
     if isinstance(payload.get("model"), str):
         request.state.account_pool_request_model = payload["model"]
-    raw_body: Final = {  # mutable-ok: JSON encoding requires a concrete object
-        **{name: value for name, value in payload.items() if not glm_limit or name != "max_completion_tokens"},
-        **({"max_tokens": payload["max_completion_tokens"]} if glm_limit else {}),
-        "model": upstream_model,
-    }
+    raw_body: Final = (
+        _normalized_chat_payload(payload, glm_chat=glm_chat, glm_limit=glm_limit, upstream_model=upstream_model)
+        if is_chat
+        else {  # mutable-ok: JSON encoding requires a concrete object
+            **payload,
+            "model": upstream_model,
+        }
+    )
     body: Final = _restore_chat_reasoning(request, attempt.key_id, raw_body, payload)
     credential_session: Final = session_identifier(request.headers, payload)
     credential_identity: Final = (

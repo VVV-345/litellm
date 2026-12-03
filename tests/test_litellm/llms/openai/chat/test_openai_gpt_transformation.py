@@ -5,7 +5,6 @@ Tests for OpenAI GPT transformation (litellm/llms/openai/chat/gpt_transformation
 
 import pytest
 
-
 import litellm
 from litellm.litellm_core_utils.prompt_templates.common_utils import TOOL_RESULT_IMAGE_BOUNDARY
 from litellm.llms.openai.chat.gpt_5_transformation import OpenAIGPT5Config
@@ -1126,3 +1125,47 @@ def test_reasoning_family_chat_does_not_silently_drop_responses_fields(field, va
     with pytest.raises(litellm.BadRequestError, match="Responses"):
         litellm.get_optional_params(model="gpt-6-luna", custom_llm_provider="openai",
                                    reasoning_effort={"effort": "high", field: value})
+
+
+@pytest.mark.asyncio
+async def test_base_gpt_config_unwraps_reasoning_effort_dicts_in_sync_and_async_chat_requests():
+    config = OpenAIGPTConfig()
+    sync_req = config.transform_request(
+        model="glm-5.3",
+        messages=[{"role": "user", "content": "hi"}],
+        optional_params={"reasoning_effort": {"effort": "high", "summary": "detailed"}},
+        litellm_params={},
+        headers={},
+    )
+    assert sync_req["reasoning_effort"] == "high"
+
+    async_req = await config.async_transform_request(
+        model="glm-5.3",
+        messages=[{"role": "user", "content": "hi"}],
+        optional_params={"reasoning_effort": {"summary": "detailed"}},
+        litellm_params={},
+        headers={},
+    )
+    assert "reasoning_effort" not in async_req
+
+
+def test_o_series_config_unwraps_reasoning_effort_dict():
+    from litellm.llms.openai.chat.o_series_transformation import OpenAIOSeriesConfig
+
+    config = OpenAIOSeriesConfig()
+    optional_params = config.map_openai_params(
+        non_default_params={"reasoning_effort": {"effort": "high", "summary": "detailed"}},
+        optional_params={},
+        model="o3",
+        drop_params=False,
+    )
+    assert optional_params["reasoning_effort"] == "high"
+
+    omitted: dict = {}
+    config.map_openai_params(
+        non_default_params={"reasoning_effort": {"summary": "detailed"}},
+        optional_params=omitted,
+        model="o3",
+        drop_params=False,
+    )
+    assert "reasoning_effort" not in omitted

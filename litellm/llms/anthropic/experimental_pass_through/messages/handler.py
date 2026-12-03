@@ -33,7 +33,10 @@ from litellm.types.router import GenericLiteLLMParams
 from litellm.types.utils import CallTypes
 from litellm.utils import ProviderConfigManager, client
 
-from ..adapters.handler import LiteLLMMessagesToCompletionTransformationHandler
+from ..adapters.handler import (
+    LiteLLMMessagesToCompletionTransformationHandler,
+    _is_account_pool_chat_only,
+)
 from ..responses_adapters.handler import LiteLLMMessagesToResponsesAPIHandler
 from ..utils import is_reasoning_auto_summary_enabled
 from .interceptors import get_messages_interceptors
@@ -580,27 +583,7 @@ def anthropic_messages_handler(
             message="GLM Chat API cannot losslessly convert Messages thinking; use Chat thinking and reasoning_effort",
         )
     if anthropic_messages_provider_config is None:
-        pool_chat_only = False
-        if isinstance(deployment_info, dict) and deployment_info.get("managed_by") == "account_pool":
-            if (
-                deployment_info.get("account_pool_chat_completions_bridge") is True
-                or deployment_info.get("account_pool_glm_standard_api") is True
-                or deployment_info.get("account_pool_glm_chat_api") is True
-            ):
-                pool_chat_only = True
-            else:
-                from litellm.proxy.management_endpoints.account_pool_native_routing import (
-                    snapshots as pool_snapshots,
-                )
-
-                env_id = deployment_info.get("account_pool_environment_id")
-                card_snapshot = pool_snapshots.values.get(str(env_id)) if env_id is not None else None
-                if (
-                    card_snapshot is not None
-                    and card_snapshot.supported_protocols is not None
-                    and "responses" not in card_snapshot.supported_protocols
-                ):
-                    pool_chat_only = True
+        pool_chat_only: Final = _is_account_pool_chat_only(deployment_info)
         # Route to Responses API for OpenAI / Azure, chat/completions for everything else.
         if not pool_chat_only and _should_route_to_responses_api(custom_llm_provider, original_model, model):
             return LiteLLMMessagesToResponsesAPIHandler.anthropic_messages_handler(

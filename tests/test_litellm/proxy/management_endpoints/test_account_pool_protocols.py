@@ -1161,3 +1161,131 @@ async def test_websocket_does_not_switch_after_visible_output() -> None:
     finally:
         await inbound.put({"type": "websocket.disconnect", "code": 1000})
         await asyncio.wait_for(task, 3)
+
+
+def test_chat_only_for_base_prevents_responses_bridge_hijack(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litellm.proxy.management_endpoints.account_pool_protocols import chat_only_for_base
+
+    account = uuid4()
+    monkeypatch.setattr(snapshots, "values", {str(account): RoutingSnapshot(supported_protocols=("chat",))})
+    monkeypatch.setattr(litellm, "route_all_chat_openai_to_responses", True)
+    token = pool_identity.set(PoolIdentity(key_hash="test", request_id=uuid4(), protocol="chat"))
+    try:
+        assert chat_only_for_base(forwarding_base(account))
+        info, model = responses_api_bridge_check("gpt-5.4", "openai", api_base=forwarding_base(account))
+        assert info.get("mode") != "responses" and model == "gpt-5.4"
+    finally:
+        pool_identity.reset(token)
+    assert not chat_only_for_base(forwarding_base(account))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reasoning_param,expected_effort",
+    [
+        ({"effort": "high", "summary": "detailed"}, "high"),
+        ({"summary": "detailed"}, None),
+    ],
+)
+async def test_glm_responses_bridge_sends_string_or_omitted_reasoning_effort(
+    monkeypatch: pytest.MonkeyPatch,
+    reasoning_param: dict[str, str],
+    expected_effort: str | None,
+) -> None:
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from litellm import Router
+
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            calls.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            data = {
+                "id": "chat_glm",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "glm-5.3",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+            }
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    account = uuid4()
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "x" * 32)
+    monkeypatch.setenv("ACCOUNT_POOL_INTERNAL_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(snapshots, "values", {str(account): RoutingSnapshot()})
+    router = Router(
+        model_list=[
+            {
+                "model_name": "glm-5.3",
+                "litellm_params": {
+                    "model": "openai/glm-5.3",
+                    "api_key": "unused",
+                    "allowed_openai_params": ["reasoning_effort", "thinking"],
+                },
+                "model_info": {
+                    "id": "card-glm",
+                    "managed_by": "account_pool",
+                    "account_pool_environment_id": str(account),
+                    "account_pool_glm_chat_api": True,
+                    "account_pool_chat_completions_bridge": True,
+                },
+            }
+        ],
+        num_retries=0,
+    )
+    token = pool_identity.set(PoolIdentity(key_hash="virtual", request_id=uuid4(), protocol="responses"))
+    try:
+        result = await router.aresponses(model="glm-5.3", input="hi", reasoning=reasoning_param, disable_fallbacks=True)
+        assert result.status == "completed"
+        assert len(calls) == 1
+        assert calls[0][0].endswith("/chat/completions")
+        if expected_effort is not None:
+            assert calls[0][1]["reasoning_effort"] == expected_effort
+            assert isinstance(calls[0][1]["reasoning_effort"], str)
+        else:
+            assert "reasoning_effort" not in calls[0][1]
+    finally:
+        pool_identity.reset(token)
+        router.discard()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_messages_chat_only_compatible_card_stays_on_chat_and_unwraps_reasoning() -> None:
+    from litellm.llms.anthropic.experimental_pass_through.adapters.handler import (
+        LiteLLMMessagesToCompletionTransformationHandler,
+    )
+
+    completion_kwargs, _ = LiteLLMMessagesToCompletionTransformationHandler._prepare_completion_kwargs(
+        max_tokens=256,
+        messages=[{"role": "user", "content": "hi"}],
+        model="openai/deepseek-reasoner",
+        thinking={"type": "enabled", "budget_tokens": 2048, "summary": "detailed"},
+        extra_kwargs={
+            "custom_llm_provider": "openai",
+            "model_info": {
+                "managed_by": "account_pool",
+                "account_pool_chat_completions_bridge": True,
+            },
+        },
+    )
+    assert completion_kwargs["model"] == "openai/deepseek-reasoner"
+    assert "responses/" not in completion_kwargs["model"]
+    assert completion_kwargs["_skip_responses_api_bridge"] is True
+    assert completion_kwargs["reasoning_effort"] == "medium"

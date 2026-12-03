@@ -4,7 +4,8 @@ Support for gpt model family
 
 import json
 import os
-from collections.abc import AsyncIterator, Coroutine, Iterator
+from collections.abc import AsyncIterator, Coroutine, Iterator, Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, Optional, cast, overload
 from urllib.parse import urlparse
 
@@ -53,6 +54,25 @@ from litellm.types.utils import (
 from litellm.utils import convert_to_model_response_object
 
 from ..common_utils import OpenAIError
+
+
+def _normalize_chat_reasoning_effort(value: object) -> object:
+    if not isinstance(value, Mapping):
+        return value
+    effort: Final = value.get("effort")
+    return effort.strip() if isinstance(effort, str) and effort.strip() else None
+
+
+def _sanitize_chat_optional_params(optional_params: Mapping[str, object]) -> Mapping[str, object]:
+    if "reasoning_effort" not in optional_params or not isinstance(optional_params["reasoning_effort"], Mapping):
+        return optional_params
+    normalized: Final = _normalize_chat_reasoning_effort(optional_params["reasoning_effort"])
+    pairs: Final = tuple(
+        (key, normalized if key == "reasoning_effort" else value)
+        for key, value in optional_params.items()
+        if key != "reasoning_effort" or normalized is not None
+    )
+    return MappingProxyType(dict(pairs))
 
 if TYPE_CHECKING:
     import tiktoken
@@ -202,7 +222,11 @@ class OpenAIGPTConfig(BaseLLMModelInfo, BaseConfig):
         supported_openai_params: Final = self.get_supported_openai_params(model)
         for param, value in non_default_params.items():
             if param in supported_openai_params:
-                optional_params[param] = value
+                normalized: Final = (
+                    _normalize_chat_reasoning_effort(value) if param == "reasoning_effort" else value
+                )
+                if param != "reasoning_effort" or normalized is not None:
+                    optional_params[param] = normalized
         return optional_params
 
     def map_openai_params(
@@ -444,7 +468,7 @@ class OpenAIGPTConfig(BaseLLMModelInfo, BaseConfig):
         return {
             "model": model,
             "messages": messages,
-            **optional_params,
+            **_sanitize_chat_optional_params(optional_params),
         }
 
     async def async_transform_request(
@@ -473,7 +497,7 @@ class OpenAIGPTConfig(BaseLLMModelInfo, BaseConfig):
             return {
                 "model": model,
                 "messages": transformed_messages,
-                **optional_params,
+                **_sanitize_chat_optional_params(optional_params),
             }
         else:
             ## allow for any object specific behaviour to be handled

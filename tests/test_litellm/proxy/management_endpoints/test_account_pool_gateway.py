@@ -4722,6 +4722,60 @@ def test_glm_standard_chat_preserves_tools_reasoning_and_stream(base, stream, mo
 
 
 @pytest.mark.parametrize(
+    "effort_in,expected_present,expected_value",
+    [
+        ({"effort": "high", "summary": "auto"}, True, "high"),
+        ({"summary": "auto"}, False, None),
+    ],
+)
+def test_glm_chat_unwraps_reasoning_effort_dict_and_maps_developer_role(
+    effort_in: dict[str, str], expected_present: bool, expected_value: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.validate_url", lambda url: (url, None)
+    )
+    seen: list[dict[str, object]] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"id": "chat-glm", "model": "glm-5.3", "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]},
+        )
+
+    client, control = setup_gateway(upstream)
+    candidate = control.resolution.candidates[0].model_copy(
+        update={
+            "channel": "openai_compatible",
+            "supplier": "openai_compatible",
+            "api_base": "https://open.bigmodel.cn/api/paas/v4",
+            "api_key": "fixture-standard-key",
+            "enabled_models": ("glm-5.3",),
+            "credentials": (),
+        }
+    )
+    control.resolution = control.resolution.model_copy(update={"candidates": (candidate,)})
+    with client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {_KEY}"},
+            json={
+                "model": "glm-5.3",
+                "messages": [{"role": "developer", "content": "rules"}, {"role": "user", "content": "hi"}],
+                "reasoning_effort": effort_in,
+            },
+        )
+    assert response.status_code == 200
+    assert len(seen) == 1
+    sent = seen[0]
+    assert sent["messages"] == [{"role": "system", "content": "rules"}, {"role": "user", "content": "hi"}]
+    if expected_present:
+        assert sent["reasoning_effort"] == expected_value
+    else:
+        assert "reasoning_effort" not in sent
+
+
+@pytest.mark.parametrize(
     ("base", "chat", "standard"),
     (
         ("https://open.bigmodel.cn/api/paas/v4", True, True),

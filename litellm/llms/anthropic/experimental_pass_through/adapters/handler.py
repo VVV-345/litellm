@@ -318,6 +318,28 @@ ANTHROPIC_ADAPTER: Final = AnthropicAdapter()
 ########################################################
 
 
+def _is_account_pool_chat_only(model_info: object) -> bool:
+    if not isinstance(model_info, Mapping) or model_info.get("managed_by") != "account_pool":
+        return False
+    if (
+        model_info.get("account_pool_chat_completions_bridge") is True
+        or model_info.get("account_pool_glm_standard_api") is True
+        or model_info.get("account_pool_glm_chat_api") is True
+    ):
+        return True
+    env_id: Final = model_info.get("account_pool_environment_id")
+    if env_id is None:
+        return False
+    from litellm.proxy.management_endpoints.account_pool_native_routing import snapshots as pool_snapshots
+
+    card_snapshot: Final = pool_snapshots.values.get(str(env_id))
+    return (
+        card_snapshot is not None
+        and card_snapshot.supported_protocols is not None
+        and "responses" not in card_snapshot.supported_protocols
+    )
+
+
 class LiteLLMMessagesToCompletionTransformationHandler:
     @staticmethod
     def _route_openai_thinking_to_responses_api_if_needed(
@@ -336,6 +358,8 @@ class LiteLLMMessagesToCompletionTransformationHandler:
         If the user provides a `summary` field in the thinking dict, it is passed
         through to the OpenAI reasoning params (opt-in per OpenAI spec).
         """
+        if _is_account_pool_chat_only(completion_kwargs.get("model_info")):
+            return
         custom_llm_provider = completion_kwargs.get("custom_llm_provider")
         if custom_llm_provider is None:
             try:
@@ -562,6 +586,16 @@ class LiteLLMMessagesToCompletionTransformationHandler:
                 )
         else:
             LiteLLMMessagesToCompletionTransformationHandler._normalize_reasoning_effort(completion_kwargs)
+
+        if _is_account_pool_chat_only(completion_kwargs.get("model_info")):
+            completion_kwargs["_skip_responses_api_bridge"] = True
+            raw_effort: Final = completion_kwargs.get("reasoning_effort")
+            if isinstance(raw_effort, Mapping):
+                effort_value: Final = raw_effort.get("effort")
+                if isinstance(effort_value, str) and effort_value.strip():
+                    completion_kwargs["reasoning_effort"] = effort_value.strip()
+                else:
+                    completion_kwargs.pop("reasoning_effort", None)
 
         LiteLLMMessagesToCompletionTransformationHandler._route_openai_thinking_to_responses_api_if_needed(
             completion_kwargs,

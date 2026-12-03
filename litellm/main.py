@@ -1012,9 +1012,12 @@ def responses_api_bridge_check(
 ) -> tuple[dict, str]:
     model_info: dict[str, object] = {}
     if "litellm.proxy.management_endpoints.account_pool_integration" in sys.modules:
-        from litellm.proxy.management_endpoints.account_pool_protocols import passthrough_for_base
+        from litellm.proxy.management_endpoints.account_pool_protocols import (
+            chat_only_for_base,
+            passthrough_for_base,
+        )
 
-        if passthrough_for_base(api_base):
+        if passthrough_for_base(api_base) or chat_only_for_base(api_base):
             return model_info, model.removeprefix("responses/")
 
     # Global flag: route ALL OpenAI chat completions through Responses API.
