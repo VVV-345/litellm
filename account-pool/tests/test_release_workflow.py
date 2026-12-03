@@ -271,3 +271,45 @@ def test_gateway_release_uses_root_locked_pool_dependency_and_completion_regress
     workflow = (root / ".github/workflows/publish-deployment-images.yml").read_text(encoding="utf-8")
     assert "--frozen --group ci --group proxy-dev --extra proxy" in workflow
     assert "test_account_pool_finish_latency.py" in workflow and "test_account_pool_protocols.py" in workflow
+
+
+def test_verify_quota_workflow_selectors_and_local_gate_script_stay_in_sync() -> None:
+    import importlib.util
+
+    root: Final = Path(__file__).resolve().parents[2]
+    script_path: Final = root / "scripts" / "verify_release_gate.py"
+    spec_loader: Final = importlib.util.spec_from_file_location("verify_release_gate", script_path)
+    assert spec_loader is not None and spec_loader.loader is not None
+    gate: Final = importlib.util.module_from_spec(spec_loader)
+    import sys
+
+    sys.modules[spec_loader.name] = gate
+    spec_loader.loader.exec_module(gate)
+
+    parsed: Final = gate.parse_verify_quota_workflow(root / ".github" / "workflows" / "publish-deployment-images.yml")
+    assert any(target.startswith("tests/test_litellm/") for target in parsed.pytest_targets)
+    assert any(target.startswith("account-pool/tests/") for target in parsed.pytest_targets)
+    assert any(
+        "test_glm_messages_translates_thinking_to_chat_thinking_and_effort" in target
+        for target in parsed.pytest_targets
+    )
+    assert any(
+        "test_glm_explicit_native_messages_keeps_original_thinking" in target
+        for target in parsed.pytest_targets
+    )
+    assert gate.validate_workflow_selectors(root, parsed) == ()
+
+    bogus: Final = gate.WorkflowGateSpec(
+        pytest_targets=(
+            "tests/test_litellm/proxy/management_endpoints/test_account_pool_protocols.py::nonexistent_symbol",
+            "tests/test_litellm/nonexistent_gate_file.py",
+        ),
+        node_tests=("scripts/missing-security.test.mjs",),
+        vitest_batches=(gate.VitestBatch(project="unit", files=("src/nonexistent_ui_gate.test.ts",)),),
+    )
+    errors: Final = gate.validate_workflow_selectors(root, bogus)
+    assert len(errors) == 4
+    assert any("nonexistent_symbol" in err for err in errors)
+    assert any("nonexistent_gate_file.py" in err for err in errors)
+    assert any("missing-security.test.mjs" in err for err in errors)
+    assert any("nonexistent_ui_gate.test.ts" in err for err in errors)

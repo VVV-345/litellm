@@ -1417,7 +1417,7 @@ async def test_glm_standard_virtual_identity_and_card_model_test_share_real_rout
         assert result.status_code == 200 and result.json()["success"] is True, result.text
         assert len(seen) == 2
         assert seen[1].get("max_tokens") == 512, seen[1]
-        from litellm.exceptions import BadRequestError, UnsupportedParamsError
+        from litellm.exceptions import BadRequestError
 
         reset = pool_identity.set(
             PoolIdentity(key_hash="fixture-virtual-key", request_id=uuid4(), card_id=card, protocol="chat")
@@ -1472,18 +1472,37 @@ async def test_glm_standard_virtual_identity_and_card_model_test_share_real_rout
             PoolIdentity(key_hash="fixture-virtual-key", request_id=uuid4(), card_id=card, protocol="messages")
         )
         try:
-            with pytest.raises(UnsupportedParamsError):
-                await router.aanthropic_messages(
-                    model="glm-5.3",
-                    messages=[{"role": "user", "content": "weather?"}],
-                    max_tokens=2048,
-                    thinking={"type": "enabled", "budget_tokens": 1024},
-                    tools=[{"name": "weather", "input_schema": {"type": "object", "properties": {}}}],
+            thinking_result = await router.aanthropic_messages(
+                model="glm-5.3",
+                messages=[{"role": "user", "content": "weather?"}],
+                max_tokens=2048,
+                stream=stream,
+                thinking={"type": "enabled", "budget_tokens": 1024},
+                tools=[{"name": "weather", "input_schema": {"type": "object", "properties": {}}}],
+            )
+            if stream:
+                thinking_chunks = b"".join([
+                    chunk if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode()
+                    async for chunk in thinking_result
+                ])
+                assert b"message_stop" in thinking_chunks
+                assert b"Check weather" in thinking_chunks
+            else:
+                assert any(
+                    block.get("type") == "thinking" and block.get("thinking") == "Check weather"
+                    for block in thinking_result["content"]
+                )
+                assert any(
+                    block.get("text") == "Hello" or block.get("name") == "weather"
+                    for block in thinking_result["content"]
                 )
         finally:
             pool_identity.reset(reset)
         assert unsupported == []
-        assert len(seen) == 4
+        assert len(seen) == 5
+        assert seen[-1]["thinking"] == {"type": "enabled"}
+        assert seen[-1]["reasoning_effort"] == "low"
+        assert seen[-1]["tools"][0]["function"]["name"] == "weather"
 
         reset = pool_identity.set(
             PoolIdentity(key_hash="fixture-virtual-key", request_id=uuid4(), card_id=card, protocol="messages")
@@ -1507,7 +1526,7 @@ async def test_glm_standard_virtual_identity_and_card_model_test_share_real_rout
         finally:
             pool_identity.reset(reset)
         assert unsupported == []
-        assert len(seen) == 5
+        assert len(seen) == 6
         assert seen[-1]["max_tokens"] == 2048
         assert seen[-1]["tools"][0]["function"]["name"] == "weather"
 
@@ -1519,7 +1538,7 @@ async def test_glm_standard_virtual_identity_and_card_model_test_share_real_rout
                 )
                 assert test_resp.status_code == 200 and test_resp.json()["success"] is True, test_resp.text
         assert unsupported == []
-        assert len(seen) == 7
+        assert len(seen) == 8
     finally:
         from litellm.llms.custom_httpx.async_client_cleanup import close_litellm_async_clients
         await close_litellm_async_clients()

@@ -9,6 +9,7 @@
 | 任务 | 手册 |
 | --- | --- |
 | 开发环境、修改范围和验证方法 | [开发与验证](development.md) |
+| 本地预检、防 push 后报错与发布门禁 | [推送前 CI 门禁与构建规范](ci-prepush-gate.md) |
 | AI/Harness 硬红线、灵活判断与端到端自查 | [Harness 开发与判断指南](harness-guide.md) |
 | 供应商接入、Codex 配置基线及模型发现扩展 | [供应商接入与配置标准](provider-standard.md) |
 | 按模块查看代码，减少目录滚动 | [代码目录表与分组工作区](project-map.md) |

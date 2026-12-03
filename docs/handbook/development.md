@@ -82,4 +82,4 @@ node node_modules/typescript/bin/tsc --noEmit
 
 记录提交、命令、输入、stdout、stderr、退出码、失败与跳过范围，区分静态检查、mock、真实 PostgreSQL、真实 Docker 和上游调用。文档修改只核对内容、链接、代码入口、CLI 语法和差异，不为写文档去部署、兑换或刷新 Token
 
-验证通过后审查 `git diff --check` 和暂存范围，仅提交本任务文件。凭据、真实配置、数据库 dump、认证备份和 `.local` 证据不进提交。跨模块边界与既有验证经验查[维护历史](../../account-pool/MAINTENANCE.md)，故障恢复查[排查手册](troubleshooting.md)
+验证通过后先运行 `scripts/verify_release_gate.py --mode quick`，再审查 `git diff --check` 和暂存范围，仅提交本任务文件；获准执行 `git push` 前应按[推送前 CI 门禁与构建规范](ci-prepush-gate.md)完成 `--mode full` 门禁。凭据、真实配置、数据库 dump、认证备份和 `.local` 证据不进提交。跨模块边界与既有验证经验查[维护历史](../../account-pool/MAINTENANCE.md)，故障恢复查[排查手册](troubleshooting.md)

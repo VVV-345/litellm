@@ -8,7 +8,7 @@
 
 | 维度 | 硬红线（绝对不可突破） | 灵活工程判断（优先于盲从旧设计） |
 | --- | --- | --- |
-| Git 与线上环境 | 不自动 `git push`；不擅自部署或修改线上配置/凭据；只在 `CLIProxyAPI分支` 工作（除非用户明确要求） | 发现旧默认值（如多卡默认不换卡、`session_affinity` 关闭、前端弹窗默认值与后端不一致）导致真实故障时，主动指出并从根因修复，同步更新测试与文档 |
+| Git 与线上环境 | 不自动 `git push`；不擅自部署或修改线上配置/凭据；只在 `CLIProxyAPI分支` 工作（除非用户明确要求）；提交前跑 `scripts/verify_release_gate.py --mode quick`，获准 push 前跑 `--mode full`（见 [推送前 CI 门禁规范](ci-prepush-gate.md)） | 发现旧默认值（如多卡默认不换卡、`session_affinity` 关闭、前端弹窗默认值与后端不一致）导致真实故障时，主动指出并从根因修复，同步更新测试与文档 |
 | 安全与合规边界 | 不伪造推理/思考内容；不把未知额度或人民币费用强折算为美元入账；不静默绕过出站代理、Key 作用域或 TLS/SSRF 校验；不打印真实密钥或认证文件 | 纯结构重构不改默认行为；但只要是在修复产品缺陷或优化交互，允许同步改进合理默认值（如交互式状态码胶囊替代手填逗号、补齐一键修复旧卡批量动作） |
 | 持久化模型兼容 | `AccountPoolSettings` 等持久化 JSONB 模型保持严格校验与发布兼容性，修改 `False -> True` 默认升级须同步检查 [release_compatibility.py](../../account-pool/account_pool/release_compatibility.py) | 优先复用网关运行态元数据（如 `model_info` 标记、现有全局开关与卡片策略），不轻率新增破坏旧 Manager 回滚的数据库表或持久化字段 |
 | 验证与结果报告 | 绝不跳过或伪造测试结果；必须如实区分静态检查、mock 单测、本地真实 Router 集成、真实 PostgreSQL 与真实上游调用 | 避免只看孤立 mock 单测就宣布“已解决”；必须从用户真实入口跑到终点，并在交付中补齐跨模块集成测试 |
@@ -47,7 +47,7 @@
   - `account-pool` 测试：`$env:PYTHONPATH='account-pool;account-pool/tests'`; `account-pool\.venv\Scripts\python.exe`
 - **Pytest 临时目录**：Windows 上统一加 `--basetemp=C:\Users\42117\AppData\Local\Temp\pytest-<tag>`，防止清理临时目录报错。
 - **PowerShell 语法**：Windows PowerShell 5.1 不支持 `&&`，改用 `;` 或独立命令；含括号路径（如 `src/app/(dashboard)/...`）必须加双引号。
-- **静态门禁**：Python 修改后必须运行 `ruff check`、`scripts/ruff_strict_gate.py --base <head>` 和 `scripts/type_discipline_gate.py --base <head>`。
+- **静态门禁与一键发布预检**：Python 修改后必须运行 `ruff check`、`scripts/ruff_strict_gate.py --base <head>` 和 `scripts/type_discipline_gate.py --base <head>`；所有涉及发布链路或推送前的整体验证统一通过 `scripts/verify_release_gate.py`（详见 [推送前 CI 门禁规范](ci-prepush-gate.md)）。
 - **前端 OpenAPI Schema**：本地运行 `npm run gen:api` 会剥离大量企业版路由导致上千行无关 diff；修改接口模型后应**只对目标 schema 做最小定向编辑**，禁止提交无关的 `schema.d.ts` 全量改动。
 - **前端检查**：在 `ui/litellm-dashboard` 下运行 `npx tsc --noEmit` 后记得 `git checkout -- ui/litellm-dashboard/tsconfig.tsbuildinfo`；ESLint 需遵守 `max-lines`（<= 800）和 `no-nested-ternary`；Vitest 须带 `$env:CI='true'` 与 `--pool=forks`；最后跑通 `npm run build`。
 - **工作区整洁**：保留并与用户汇报但**不要修改或误提交**工作区既有脏文件/本地产物（例如 `ui/litellm-dashboard/CLAUDE.md`、`.local/`、`%SystemDrive%/`、`docs/superpowers/plans/2026-10-*`）。
