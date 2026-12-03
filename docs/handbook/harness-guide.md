@@ -35,7 +35,7 @@
 | 卡片通道 | 入口密钥类型 | Chat Completions | Responses API | Anthropic Messages | 关键约束 |
 | --- | --- | --- | --- | --- | --- |
 | `cliproxyapi`（Codex / Claude / Gemini / Kimi / xAI / Antigravity / Vertex） | LiteLLM 虚拟 Key 或直接卡片 Key | 原生支持 | 原生支持（按模型/客户端策略约束） | 原生支持（`supported_endpoints` 含 `/v1/messages`） | 遵守各供应商客户端/指纹/thinking 规则 |
-| `openai_compatible`（GLM / DeepSeek / Moonshot / 百炼 / 火山 / OpenCode / 通用兼容） | **LiteLLM 虚拟 Key（推荐）** | 原生 Chat 转发 | 自动桥接 `/responses` -> `/chat/completions`（仅当未开启 `passthrough_enabled` 且非 OpenAI/xAI/Azure 原生地址） | 自动桥接 `/messages` -> `/chat/completions`（不经过 `/responses`） | GLM 标准/Coding 站带 `thinking` 的 Messages 仍直接返回 400（提示改用 Chat）；开启 `passthrough_enabled` 则关闭自动桥接、原样透传 |
+| `openai_compatible`（GLM / DeepSeek / Moonshot / 百炼 / 火山 / OpenCode / 通用兼容） | **LiteLLM 虚拟 Key（推荐）** | 原生 Chat 转发 | 自动桥接 `/responses` -> `/chat/completions`（仅当未开启 `passthrough_enabled` 且非 OpenAI/xAI/Azure 原生地址） | 自动桥接 `/messages` -> `/chat/completions`（不经过 `/responses`） | GLM 标准/Coding 站已支持将 Messages `thinking` 转为 GLM Chat 开关与档位；各类编程 Harness（Claude Code、Codex、OpenCode、Cline、Roo Code、Cursor、Aider、Gemini CLI 等）默认开启 `drop_params` 兼容且自动剥离 `top_k`/二轮 `thinking_blocks`；开启 `passthrough_enabled` 则关闭自动桥接、原样透传 |
 | `openai_compatible` | **直接卡片 Key (`sk-cpk_`)** | 原生转发至上游 `/chat/completions` | 直发上游 `/responses`（不经 LiteLLM 桥接） | 直发上游 `/messages`（不经 LiteLLM 桥接） | 若兼容上游本身无 `/responses` 或 `/messages` 端点，客户端应改用 LiteLLM 虚拟 Key |
 
 ---

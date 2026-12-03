@@ -53,7 +53,7 @@ GLM 标准与 Coding 地址的 Chat 请求都会把 `max_completion_tokens` 等�
 | --- | --- | --- | --- |
 | Chat | 原生 Chat 结构透传，工具字段及流式工具事件回归通过 | 标准 GLM 与 Coding Plan 受管部署均放行 `reasoning_effort`、`thinking`，后者使用 OpenAI SDK 的 `extra_body` 原值进入 JSON 请求体，不丢弃 `clear_thinking` 等嵌套字段 | 普通 Chat、流式和卡片 Chat 模型测试本地通过；推理字段本地传输回归通过，实际模型可接受的取值仍由上游校验 |
 | Responses | 网关转换：未开启直通时，标准 GLM、Coding Plan 及其他仅 Chat 的兼容卡经虚拟 Key `/v1/responses` 自动转换为 Chat Completions（直接卡片 Key 或显式 `passthrough_enabled` 仍走原生路径） | 支持标准 `reasoning.effort` 到 Chat `reasoning_effort` 与工具字段转换，流式与非流式均已在本地真实 Router + 网关回归 | 本地虚拟 Key 与卡片 Responses 模型测试已回归通过；真实 GLM 上游未验收 |
-| Messages | 网关转换：未开启直通且未手动配置 `/v1/messages` 端点时，标准 GLM、Coding Plan 及其他仅 Chat 的兼容卡经虚拟 Key `/v1/messages`（GLM 不带 `thinking`）默认转为 Chat Completions，工具结构随之转换；直接卡片 Key 或显式启用直通时原样转发 | 不再把精确 `thinking.budget_tokens` 悄悄近似为推理强度；标准 GLM 与 Coding Plan 部署在无法无损转换 `thinking` 时均在发送上游前明确返回 400，建议改用 Chat | 本地虚拟 Key 与卡片 Messages 模型测试已回归通过；带 `thinking` 拦截与无 `thinking` 桥接均经过本地验证，真实上游未验收 |
+| Messages | 网关转换：未开启直通且未手动配置 `/v1/messages` 端点时，标准 GLM、Coding Plan 及其他仅 Chat 的兼容卡经虚拟 Key `/v1/messages` 默认转为 Chat Completions，工具结构随之转换；直接卡片 Key 或显式启用直通时原样转发 | GLM 部署下支持把 Claude Code 等发来的 `thinking` 转为 Chat 语义：`disabled` -> `thinking: {"type": "disabled"}`，`enabled` / `adaptive` -> `thinking: {"type": "enabled"}`（`budget_tokens` 与 `output_config.effort` 映射为 `low`/`medium`/`high` 档位）；第二轮自动剥离 `thinking_blocks` 并保留 `reasoning_content`，同时屏蔽 Chat 不支持的历史/工具附加项（`top_k`、`web_search_options`） | 本地虚拟 Key、卡片 Messages 模型测试与模拟 `Router.aanthropic_messages` 端到端转换均已回归通过；真实上游未验收 |
 
 [Z.AI Chat 参数文档](https://docs.z.ai/api-reference/llm/chat-completion)描述了工具及模型相关的思考参数，但文档支持不等于本项目全链路实测。当前标准 GLM 与 Coding Plan 地址的受管部署自动放行两个推理字段，不按模型名称猜测，不设置 `drop_params`；普通兼容卡片不自动放行。切换回通用地址时撤销本次自动放行并恢复原有白名单，保留原来的其他参数。
 
@@ -61,7 +61,7 @@ GLM 标准与 Coding 地址的 Chat 请求都会把 `max_completion_tokens` 等�
 
 本轮复用既有 `allowed_openai_params`、`Responses -> Chat` 转换与 [OpenAI Python SDK 的 extra_body 扩展参数接口](https://github.com/openai/openai-python#undocumented-request-params)，不引入 GLM 专用路由、SDK 或数据库表。参照 [Z.AI 的 OpenAI SDK 接入说明](https://docs.z.ai/guides/develop/openai/python)使用标准 Chat 端点。
 
-未开启 `passthrough_enabled` 且未声明 `/v1/messages` 原生支持的 `openai_compatible` 卡片（含 GLM 标准与 Coding Plan），通过 LiteLLM 虚拟 Key 访问 `/v1/responses` 或 `/v1/messages`（GLM 不带 `thinking`）时统一桥接到 `/chat/completions`，且卡片模型连接测试面板同步支持 `Chat` / `Responses` / `Anthropic Messages` 三种协议。直接卡片 Key (`sk-cpk_`) 与显式原生透传部署仍直连配置的上游路径；当前实际发往 GLM 真实上游的验证仍为 0，不能把本地模拟通过视为官网实测。
+未开启 `passthrough_enabled` 且未声明 `/v1/messages` 原生支持的 `openai_compatible` 卡片（含 GLM 标准与 Coding Plan），通过 LiteLLM 虚拟 Key 访问 `/v1/responses` 或 `/v1/messages` 时统一桥接到 `/chat/completions`，且卡片模型连接测试面板同步支持 `Chat` / `Responses` / `Anthropic Messages` 三种协议。直接卡片 Key (`sk-cpk_`) 与显式原生透传部署仍直连配置的上游路径；当前实际发往 GLM 真实上游的验证仍为 0，不能把本地模拟通过视为官网实测。
 
 ## OpenCode API Key 接入
 
@@ -77,5 +77,5 @@ Chat 测试把 `finish_reason` 为 `stop` 或 `length`、且响应里存在可�
 
 连接失败同样给出可操作信息：消息里附上脱敏后的上游摘要（URL 整体替换为 `[url]`，`Bearer`、`sk-` 前缀和 `key=` / `token=` 之类赋值一律脱敏，最长 400 字符）。上游的具体 400 原因（例如不支持的参数或请求头）会直接出现在卡片的测试结果里，不再只有「检查请求日志」
 
-`max_completion_tokens` 到标准 GLM `max_tokens` 的转换以及 `reasoning_effort` / `thinking` 白名单与默认 Messages -> Chat 保护现在同时覆盖 `/api/paas/v4` 与 `/api/coding/paas/v4`（无原生 Messages 路由时带 `thinking` 仍会返回 400 提示改用 Chat，避免静默丢失精确思考预算）。
+`max_completion_tokens` 到标准 GLM `max_tokens` 的转换以及 `reasoning_effort` / `thinking` 白名单与默认 Messages -> Chat 桥接现在同时覆盖 `/api/paas/v4` 与 `/api/coding/paas/v4`（会把 Messages `thinking` 转成 GLM Chat `thinking` 与档位式 `reasoning_effort`，非精准 token 预算上限；`role: "developer"` 转 `system`；并过滤 `top_k`、`web_search_options` 与兼容 Chat 二轮 `thinking_blocks`）。
 

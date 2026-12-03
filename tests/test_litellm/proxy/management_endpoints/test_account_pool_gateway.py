@@ -4776,6 +4776,80 @@ def test_glm_chat_unwraps_reasoning_effort_dict_and_maps_developer_role(
 
 
 @pytest.mark.parametrize(
+    "api_base,effort_in,expected_effort,expected_thinking",
+    [
+        ("https://open.bigmodel.cn/api/paas/v4", "xhigh", "high", None),
+        ("https://open.bigmodel.cn/api/paas/v4", "max", "high", None),
+        ("https://open.bigmodel.cn/api/paas/v4", "minimal", "low", None),
+        ("https://open.bigmodel.cn/api/paas/v4", "none", None, {"type": "disabled"}),
+        ("https://api.deepseek.com/v1", "xhigh", "xhigh", None),
+    ],
+)
+def test_compatible_chat_strips_thinking_blocks_drops_glm_web_search_and_normalizes_effort(
+    api_base: str,
+    effort_in: str,
+    expected_effort: str | None,
+    expected_thinking: dict[str, str] | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.validate_url", lambda url: (url, None)
+    )
+    seen: list[dict[str, object]] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"id": "chat-ok", "model": "model-a", "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]},
+        )
+
+    client, control = setup_gateway(upstream)
+    candidate = control.resolution.candidates[0].model_copy(
+        update={
+            "channel": "openai_compatible",
+            "supplier": "openai_compatible",
+            "api_base": api_base,
+            "api_key": "fixture-standard-key",
+            "enabled_models": ("model-a",),
+            "credentials": (),
+        }
+    )
+    control.resolution = control.resolution.model_copy(update={"candidates": (candidate,)})
+    with client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {_KEY}"},
+            json={
+                "model": "model-a",
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {
+                        "role": "assistant",
+                        "content": "step 1",
+                        "reasoning_content": "thought",
+                        "thinking_blocks": [{"type": "thinking", "thinking": "thought"}],
+                    },
+                    {"role": "user", "content": "next"},
+                ],
+                "reasoning_effort": effort_in,
+                "web_search_options": {},
+            },
+        )
+    assert response.status_code == 200
+    assert len(seen) == 1
+    sent = seen[0]
+    assert "thinking_blocks" not in sent["messages"][1]
+    assert sent["messages"][1]["reasoning_content"] == "thought"
+    if "bigmodel.cn" in api_base:
+        assert "web_search_options" not in sent
+    else:
+        assert "web_search_options" in sent
+    assert sent.get("reasoning_effort") == expected_effort
+    assert sent.get("thinking") == expected_thinking
+
+
+@pytest.mark.parametrize(
     ("base", "chat", "standard"),
     (
         ("https://open.bigmodel.cn/api/paas/v4", True, True),

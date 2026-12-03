@@ -892,32 +892,69 @@ async def forward_candidate(
 
 
 def _normalized_chat_payload(
-    payload: Mapping[str, JsonValue], *, glm_chat: bool, glm_limit: bool, upstream_model: str
+    payload: Mapping[str, JsonValue],
+    *,
+    openai_compatible: bool,
+    glm_chat: bool,
+    glm_limit: bool,
+    upstream_model: str,
 ) -> dict[str, JsonValue]:  # mutable-ok: JSON encoding requires a concrete object
     raw_effort: Final = payload.get("reasoning_effort")
-    effort_value: Final = raw_effort.get("effort") if isinstance(raw_effort, Mapping) else None
-    normalized_effort: Final = (
+    effort_value: Final = raw_effort.get("effort") if isinstance(raw_effort, Mapping) else raw_effort
+    trimmed_effort: Final = (
         effort_value.strip() if isinstance(effort_value, str) and effort_value.strip() else None
     )
+    glm_effort: Final = (
+        (
+            None
+            if trimmed_effort == "none"
+            else "high"
+            if trimmed_effort in ("xhigh", "max")
+            else "low"
+            if trimmed_effort == "minimal"
+            else trimmed_effort
+        )
+        if glm_chat
+        else trimmed_effort
+    )
+    glm_disable_thinking: Final = glm_chat and trimmed_effort == "none" and "thinking" not in payload
     dropped_keys: Final = frozenset(
         name
         for name in (
             "max_completion_tokens" if glm_limit else None,
-            "reasoning_effort" if isinstance(raw_effort, Mapping) and normalized_effort is None else None,
+            "web_search_options" if glm_chat and "web_search_options" in payload else None,
+            "reasoning_effort"
+            if (isinstance(raw_effort, Mapping) and glm_effort is None) or (glm_chat and trimmed_effort == "none")
+            else None,
         )
         if name is not None
     )
     raw_messages: Final = payload.get("messages")
-    mapped_messages: Final = (
-        [  # mutable-ok: JSON encoding requires a concrete list
-            {**message, "role": "system"}  # mutable-ok: JSON encoding requires a concrete object
-            if isinstance(message, Mapping) and message.get("role") == "developer"
-            else message
+    clean_messages: Final = (
+        isinstance(raw_messages, list)
+        and any(
+            isinstance(message, Mapping)
+            and (
+                (openai_compatible and "thinking_blocks" in message)
+                or (glm_chat and message.get("role") == "developer")
+            )
             for message in raw_messages
-        ]
-        if glm_chat
-        and isinstance(raw_messages, list)
-        and any(isinstance(message, Mapping) and message.get("role") == "developer" for message in raw_messages)
+        )
+    )
+
+    def _clean_message(message: JsonValue) -> JsonValue:
+        if not isinstance(message, Mapping):
+            return message
+        pairs: Final = tuple(
+            ("role", "system") if glm_chat and key == "role" and value == "developer" else (key, value)
+            for key, value in message.items()
+            if not openai_compatible or key != "thinking_blocks"
+        )
+        return dict(pairs)  # mutable-ok: JSON encoding requires a concrete object
+
+    mapped_messages: Final = (
+        [_clean_message(message) for message in raw_messages]  # mutable-ok: JSON encoding requires a concrete list
+        if clean_messages and isinstance(raw_messages, list)
         else None
     )
     base_items: Final = tuple((name, value) for name, value in payload.items() if name not in dropped_keys)
@@ -925,7 +962,12 @@ def _normalized_chat_payload(
         pair
         for pair in (
             ("max_tokens", payload["max_completion_tokens"]) if glm_limit else None,
-            ("reasoning_effort", normalized_effort) if normalized_effort is not None else None,
+            ("reasoning_effort", glm_effort) if glm_effort is not None and glm_effort != raw_effort else None,
+            (
+                ("thinking", {"type": "disabled"})  # mutable-ok: JSON encoding requires a concrete object
+                if glm_disable_thinking
+                else None
+            ),
             ("messages", mapped_messages) if mapped_messages is not None else None,
         )
         if pair is not None
@@ -976,6 +1018,7 @@ async def execute(
         else route.model
     )
     is_chat: Final = request.url.path == "/v1/chat/completions"
+    openai_compatible: Final = route.account.supplier == "openai_compatible"
     glm_chat: Final = is_chat and is_glm_chat_api(route.account)
     glm_limit: Final = glm_chat and "max_completion_tokens" in payload
     if glm_limit and "max_tokens" in payload and payload["max_tokens"] != payload["max_completion_tokens"]:
@@ -989,7 +1032,13 @@ async def execute(
     if isinstance(payload.get("model"), str):
         request.state.account_pool_request_model = payload["model"]
     raw_body: Final = (
-        _normalized_chat_payload(payload, glm_chat=glm_chat, glm_limit=glm_limit, upstream_model=upstream_model)
+        _normalized_chat_payload(
+            payload,
+            openai_compatible=openai_compatible,
+            glm_chat=glm_chat,
+            glm_limit=glm_limit,
+            upstream_model=upstream_model,
+        )
         if is_chat
         else {  # mutable-ok: JSON encoding requires a concrete object
             **payload,

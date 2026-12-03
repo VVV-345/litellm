@@ -76,6 +76,10 @@ _CODEX_SESSION_ID_HEADERS: Final = ("session-id", "session_id", "thread-id", "co
 # codex_vscode, "Codex ...". A separator is required so an unrelated "codexfoo" client
 # does not read as Codex.
 _CODEX_CLIENT_PREFIX_RE: Final = re.compile(r"^codex[-_ /]", re.IGNORECASE)
+_OTHER_CODING_HARNESS_UA_RE: Final = re.compile(
+    r"^(?:opencode|cline|roo[-_ ]?code|kilo[-_ ]?code|cursor|aider|continue|gemini[-_ ]?cli|windsurf|codeium|factory[-_ ]?cli|droid)(?:$|[-_ /])",
+    re.IGNORECASE,
+)
 # Session-id values must be non-empty strings of alphanumerics, hyphens, or underscores
 # (covers UUIDs and most common session-id formats).
 _SESSION_ID_VALUE_RE: Final = re.compile(r"^[a-zA-Z0-9_\-]{8,}$")
@@ -723,13 +727,23 @@ def is_codex_user_agent(user_agent: str) -> bool:
     return bool(_CODEX_CLIENT_PREFIX_RE.match(user_agent))
 
 
+def is_coding_harness_user_agent(user_agent: str) -> bool:
+    """Match Claude Code, Codex, and common third-party coding harnesses whose
+    client-specific parameters should follow ``drop_params`` defaults unless overridden."""
+    return (
+        is_claude_code_user_agent(user_agent)
+        or is_codex_user_agent(user_agent)
+        or bool(_OTHER_CODING_HARNESS_UA_RE.match(user_agent))
+    )
+
+
 def should_auto_drop_params_for_agentic_cli(user_agent: str, data: dict, proxy_config: ProxyConfig) -> bool:
-    """drop_params defaults to on for agentic CLIs so their client-specific
-    params (e.g. Claude Code's thinking, Codex's service_tier) don't fail
-    requests routed to providers that reject them. An explicit drop_params
-    from the caller or in the operator's ``litellm_settings`` always wins
-    over this default."""
-    if not (is_claude_code_user_agent(user_agent) or is_codex_user_agent(user_agent)):
+    """drop_params defaults to on for coding harnesses so their client-specific
+    params (e.g. Claude Code's thinking, Codex's service_tier, Cline/OpenCode's
+    reasoning fields) don't fail requests routed to providers that reject them.
+    An explicit drop_params from the caller or in the operator's ``litellm_settings``
+    always wins over this default."""
+    if not is_coding_harness_user_agent(user_agent):
         return False
     if "drop_params" in data:
         return False

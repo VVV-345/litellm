@@ -1389,22 +1389,66 @@ async def test_anthropic_messages_leaves_non_provider_failures_unmapped():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("flag", ["account_pool_glm_standard_api", "account_pool_glm_chat_api"])
-async def test_glm_messages_rejects_lossy_thinking_conversion_before_network(flag: str):
+@pytest.mark.parametrize(
+    "thinking_in,output_config,expected_thinking,expected_effort",
+    [
+        ({"type": "enabled", "budget_tokens": 2048}, None, {"type": "enabled"}, "medium"),
+        ({"type": "disabled"}, None, {"type": "disabled"}, None),
+        ({"type": "adaptive"}, {"effort": "max"}, {"type": "enabled"}, "high"),
+        ({"type": "adaptive"}, None, {"type": "enabled"}, "medium"),
+    ],
+)
+async def test_glm_messages_translates_thinking_to_chat_thinking_and_effort(
+    monkeypatch,
+    flag: str,
+    thinking_in: dict[str, object],
+    output_config: dict[str, object] | None,
+    expected_thinking: dict[str, object],
+    expected_effort: str | None,
+):
     from litellm.llms.anthropic.experimental_pass_through.messages import handler
+    from litellm.types.utils import Choices, Message, ModelResponse, Usage
 
-    upstream = AsyncHTTPHandler()
-    upstream.client = httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(404, json={"error": {"message": "fixture endpoint unsupported"}})
-    ))
-    with pytest.raises(litellm.UnsupportedParamsError, match="GLM.*thinking") as excinfo:
-        await handler.anthropic_messages(
-            model="openai/glm-5.3", custom_llm_provider="openai", api_key="fixture-standard-key", client=upstream,
-            max_tokens=2048, messages=[{"role": "user", "content": "hi"}],
-            thinking={"type": "enabled", "budget_tokens": 1024},
-            model_info={"managed_by": "account_pool", flag: True},
+    captured: list[dict[str, object]] = []
+
+    async def fake_acompletion(**kwargs):
+        captured.append(kwargs)
+        return ModelResponse(
+            id="chat_glm",
+            model="openai/glm-5.3",
+            choices=[Choices(index=0, message=Message(role="assistant", content="ok"), finish_reason="stop")],
+            usage=Usage(prompt_tokens=3, completion_tokens=2, total_tokens=5),
         )
-    assert excinfo.value.status_code == 400
-    await upstream.client.aclose()
+
+    async def fail_responses(**kwargs):
+        raise AssertionError("GLM Chat deployment must not route Messages to Responses API")
+
+    monkeypatch.setattr(handler, "_should_route_to_responses_api", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        handler.LiteLLMMessagesToResponsesAPIHandler,
+        "anthropic_messages_handler",
+        staticmethod(fail_responses),
+    )
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    extra = {"output_config": output_config} if output_config is not None else {}
+    response = await handler.anthropic_messages(
+        model="openai/glm-5.3",
+        custom_llm_provider="openai",
+        api_key="fixture-standard-key",
+        max_tokens=2048,
+        messages=[{"role": "user", "content": "hi"}],
+        thinking=thinking_in,
+        model_info={"managed_by": "account_pool", flag: True},
+        **extra,
+    )
+    assert response["content"] == [{"type": "text", "text": "ok"}]
+    assert len(captured) == 1
+    sent = captured[0]
+    assert sent["_skip_responses_api_bridge"] is True
+    assert sent["thinking"] == expected_thinking
+    assert set(("reasoning_effort", "thinking")).issubset(sent["allowed_openai_params"])
+    assert sent.get("reasoning_effort") == expected_effort
 
 
 @pytest.mark.asyncio

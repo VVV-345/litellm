@@ -7728,3 +7728,45 @@ def test_stamped_model_access_groups_survive_the_litellm_metadata_merge():
     }
 
     assert get_litellm_metadata_from_kwargs(kwargs)[MODEL_ACCESS_GROUP_METADATA_KEY] == ["tier-a"]
+
+
+@pytest.mark.parametrize(
+    "user_agent",
+    [
+        "claude-cli/2.1.0",
+        "codex-tui/0.149.0",
+        "opencode/0.2.0",
+        "cline/3.0",
+        "roo-code/3.1",
+        "kilocode/1.0",
+        "cursor/0.49",
+        "aider/0.82",
+        "continue/1.0",
+        "gemini-cli/0.1",
+        "windsurf/1.0",
+        "droid/1.0",
+    ],
+)
+def test_should_auto_drop_params_for_coding_harnesses(user_agent: str):
+    from types import SimpleNamespace
+
+    from litellm.proxy.litellm_pre_call_utils import should_auto_drop_params_for_agentic_cli
+
+    proxy_config = SimpleNamespace(config={})
+    assert should_auto_drop_params_for_agentic_cli(user_agent, {}, proxy_config) is True
+    assert should_auto_drop_params_for_agentic_cli(user_agent, {"drop_params": False}, proxy_config) is False
+    assert (
+        should_auto_drop_params_for_agentic_cli(
+            user_agent, {}, SimpleNamespace(config={"litellm_settings": {"drop_params": False}})
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize("user_agent", ["curl/8.7.1", "OpenAI/Python 1.0.0", ""])
+def test_should_not_auto_drop_params_for_non_harness_clients(user_agent: str):
+    from types import SimpleNamespace
+
+    from litellm.proxy.litellm_pre_call_utils import should_auto_drop_params_for_agentic_cli
+
+    assert should_auto_drop_params_for_agentic_cli(user_agent, {}, SimpleNamespace(config={})) is False

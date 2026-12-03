@@ -340,6 +340,17 @@ def _is_account_pool_chat_only(model_info: object) -> bool:
     )
 
 
+def _is_account_pool_glm_chat(model_info: object) -> bool:
+    return (
+        isinstance(model_info, Mapping)
+        and model_info.get("managed_by") == "account_pool"
+        and (
+            model_info.get("account_pool_glm_standard_api") is True
+            or model_info.get("account_pool_glm_chat_api") is True
+        )
+    )
+
+
 class LiteLLMMessagesToCompletionTransformationHandler:
     @staticmethod
     def _route_openai_thinking_to_responses_api_if_needed(
@@ -589,6 +600,7 @@ class LiteLLMMessagesToCompletionTransformationHandler:
 
         if _is_account_pool_chat_only(completion_kwargs.get("model_info")):
             completion_kwargs["_skip_responses_api_bridge"] = True
+            completion_kwargs.pop("top_k", None)
             raw_effort: Final = completion_kwargs.get("reasoning_effort")
             if isinstance(raw_effort, Mapping):
                 effort_value: Final = raw_effort.get("effort")
@@ -596,6 +608,22 @@ class LiteLLMMessagesToCompletionTransformationHandler:
                     completion_kwargs["reasoning_effort"] = effort_value.strip()
                 else:
                     completion_kwargs.pop("reasoning_effort", None)
+            if _is_account_pool_glm_chat(completion_kwargs.get("model_info")) and isinstance(thinking, Mapping):
+                thinking_type: Final = thinking.get("type")
+                if thinking_type == "disabled":
+                    completion_kwargs["thinking"] = {"type": "disabled"}  # mutable-ok: GLM thinking JSON payload
+                    completion_kwargs.pop("reasoning_effort", None)
+                elif thinking_type in ("enabled", "adaptive"):
+                    completion_kwargs["thinking"] = {"type": "enabled"}  # mutable-ok: GLM thinking JSON payload
+                    if completion_kwargs.get("reasoning_effort") == "none":
+                        completion_kwargs.pop("reasoning_effort", None)
+                existing_allowed: Final = completion_kwargs.get("allowed_openai_params")
+                allowed_items: Final = (
+                    tuple(existing_allowed) if isinstance(existing_allowed, (list, tuple, set, frozenset)) else ()
+                )
+                completion_kwargs["allowed_openai_params"] = list(  # mutable-ok: litellm allowed_openai_params contract
+                    dict.fromkeys((*allowed_items, "reasoning_effort", "thinking"))
+                )
 
         LiteLLMMessagesToCompletionTransformationHandler._route_openai_thinking_to_responses_api_if_needed(
             completion_kwargs,

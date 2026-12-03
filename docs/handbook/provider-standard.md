@@ -43,15 +43,15 @@ Dashboard 负责交互，LiteLLM 负责管理员鉴权和数据面入口，Manag
 | 上游只有 Chat，客户端发 Messages 或 Responses | 优先让客户端使用 Chat。必须保留原入口时，只声明已验证的转换；记录哪些字段能保留、哪些只能近似。无法保留调用方要求的语义时，应提示具体字段和可用入口，不要用全局 `drop_params` 隐藏问题 |
 | 思考参数看起来相似 | 分开测试省略 `thinking`、显式 `disabled`、`enabled` 加 `budget_tokens`、以及模型声称支持的 `adaptive` 和 effort 档位。检查发出的请求体：精确 token 预算与 `reasoning_effort` 档位不能视为等价 |
 
-已知例子：号池受管的 GLM 标准部署没有原生 Messages 路由时，经 LiteLLM Messages 处理器的请求只要携带非 `None` 的 `thinking`，就会在发往上游前返回 400，包括显式关闭；改 effort 或换同一部署上的模型都绕不过此判断。见 [GLM 三种入口的验证边界](account-pool-compact-ui.md)
+说明：号池受管的 GLM 标准/Coding 部署即使没有原生 Messages 路由，经 LiteLLM 虚拟 Key `/v1/messages` 也会自动把 `thinking`（`enabled`/`disabled`/`adaptive`）转换为 GLM Chat 接受的 `thinking` 开关与 `low`/`medium`/`high` 档位（注意 `budget_tokens` 按阈值分档，不是精确 token 上限）；第二轮自动剥离 `thinking_blocks` 并保留 `reasoning_content`。见 [GLM 三种入口的验证边界](account-pool-compact-ui.md)
 
-其他卡不共用这条 GLM 报错。未开启 `passthrough_enabled` 且未配置原生 `/v1/messages` 支持的 `openai_compatible` 受管卡片（如 GLM、DeepSeek、OpenCode、百炼兼容等），在对账时会自动标记 `account_pool_chat_completions_bridge=true`：经 LiteLLM 虚拟 Key 发出的 `/v1/responses` 与 `/v1/messages`（GLM 携带精确 `thinking` 除外）均默认桥接到上游 `/chat/completions`，不再盲发到不存在的 `/responses`；若上游确实原生支持 `/responses` 或 `/messages`（如 OpenAI/xAI 官方地址或开启了 `passthrough_enabled`），则保持原协议直通。直接卡片 Key (`sk-cpk_`) 仍直接按请求路径转发上游，应将其与虚拟 Key 入口区分核验
+未开启 `passthrough_enabled` 且未配置原生 `/v1/messages` 支持的 `openai_compatible` 受管卡片（如 GLM、DeepSeek、OpenCode、百炼兼容等），在对账时会自动标记 `account_pool_chat_completions_bridge=true`：经 LiteLLM 虚拟 Key 发出的 `/v1/responses` 与 `/v1/messages` 均默认桥接到上游 `/chat/completions`，不再盲发到不存在的 `/responses`；若上游确实原生支持 `/responses` 或 `/messages`（如 OpenAI/xAI 官方地址或开启了 `passthrough_enabled`），则保持原协议直通。直接卡片 Key (`sk-cpk_`) 仍直接按请求路径转发上游，应将其与虚拟 Key 入口区分核验
 
 ### 十一项风险：除了首轮成功还要测什么
 
 | 场景 | 验收点 |
 | --- | --- |
-| GLM 标准/Coding Messages | 无原生路由时带 `thinking` 在发送上游前返回 400；不带 `thinking` 的虚拟 Key Messages 与 Responses 默认均桥接走 Chat；另测原生路由确实保留该字段 |
+| GLM 标准/Coding Messages | 无原生路由时经虚拟 Key `/v1/messages` 自动桥接走 Chat，`thinking` 转为 GLM 开关与档位并剥离二轮 `thinking_blocks`；另测显式原生 `/v1/messages` 路由确实保留原 `thinking` |
 | GLM Coding Plan | 检查实际 Base 和完整出口；错路径的模拟 404 不能当成官网实测；Chat `max_completion_tokens` 映射为 `max_tokens`，且与标准站共用 Chat `reasoning_effort`/`thinking` 白名单 |
 | 仅 Chat 的兼容卡 | 对账默认标记 `account_pool_chat_completions_bridge=true`（非 OpenAI/xAI/Azure 且未开启直通），虚拟 Key `/v1/responses` 与 `/v1/messages` 自动桥接至 `/chat/completions`；直接卡片 Key 或显式 `passthrough_enabled` 保留直连边界 |
 | Claude 旧会话 | 签名无效时，在尚未输出且历史可安全重建时允许受限恢复（含 Anthropic 客户端内建工具 `bash_*`/`text_editor_*`/`computer_*`），并记录失效 `thinking` 签名供同会话后续轮次精确前置清理 |
