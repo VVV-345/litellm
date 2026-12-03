@@ -37,7 +37,7 @@ from litellm.proxy.management_endpoints.account_pool_management_models import (
     UpstreamSyncView,
 )
 
-T = TypeVar("T")
+T = TypeVar("T")  # rebind-ok: TypeVar must remain unannotated for generic type recognition
 ManagementRequest = Callable[
     [Literal["GET", "POST", "PUT", "DELETE", "PATCH"], str, bytes | None], Awaitable[httpx.Response]
 ]
