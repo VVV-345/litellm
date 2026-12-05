@@ -1,0 +1,168 @@
+{
+  "zhipuai": {
+    "id": "zhipuai",
+    "models": {
+      "glm-5.3": {
+        "id": "glm-5.3",
+        "cost": {
+          "input": 8,
+          "output": 28,
+          "cache_read": 2,
+          "cache_write": 0,
+          "currency": "CNY"
+        }
+      },
+      "glm-5": {
+        "id": "glm-5",
+        "cost": {
+          "input": 4,
+          "output": 18,
+          "cache_read": 1,
+          "cache_write": 0,
+          "currency": "CNY",
+          "tiers": [
+            {
+              "input": 6,
+              "output": 22,
+              "cache_read": 1.5,
+              "tier": {
+                "size": 32000,
+                "type": "context"
+              }
+            }
+          ]
+        }
+      },
+      "glm-4.5": {
+        "id": "glm-4.5",
+        "cost": {
+          "input": 0.6,
+          "output": 2.2
+        }
+      }
+    }
+  },
+  "zai": {
+    "id": "zai",
+    "models": {
+      "glm-5.3": {
+        "id": "glm-5.3",
+        "cost": {
+          "input": 1.4,
+          "output": 4.4,
+          "cache_read": 0.26
+        }
+      },
+      "glm-5.3-cny": {
+        "id": "glm-5.3-cny",
+        "cost": {
+          "input": 8,
+          "output": 28,
+          "currency": "CNY"
+        }
+      }
+    }
+  },
+  "moonshotai": {
+    "id": "moonshotai",
+    "models": {
+      "kimi-k3": {
+        "id": "kimi-k3",
+        "cost": {
+          "input": 4,
+          "output": 16
+        }
+      }
+    }
+  },
+  "moonshotai-cn": {
+    "id": "moonshotai-cn",
+    "models": {
+      "kimi-k3": {
+        "id": "kimi-k3",
+        "cost": {
+          "input": 6,
+          "output": 24,
+          "currency": "CNY"
+        }
+      }
+    }
+  },
+  "minimax-cn": {
+    "id": "minimax-cn",
+    "models": {
+      "MiniMax-M3": {
+        "id": "MiniMax-M3",
+        "cost": {
+          "input": 2.1,
+          "output": 8.4,
+          "currency": "CNY"
+        }
+      },
+      "MiniMax-H3": {
+        "id": "MiniMax-H3",
+        "cost": {
+          "currency": "CNY",
+          "per_second_768p": 0.5
+        }
+      }
+    }
+  },
+  "volcengine": {
+    "id": "volcengine",
+    "models": {
+      "doubao-seed-1-6-251015": {
+        "id": "doubao-seed-1-6-251015",
+        "cost": {
+          "input": 0.8,
+          "output": 8,
+          "cache_read": 0.16,
+          "currency": "CNY",
+          "tiers": [
+            {
+              "input": 1.2,
+              "output": 16,
+              "tier": {
+                "size": 32000,
+                "type": "context"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "deepseek": {
+    "id": "deepseek",
+    "models": {
+      "deepseek-v4-pro": {
+        "id": "deepseek-v4-pro",
+        "cost": {
+          "input": 0.44,
+          "output": 3.96,
+          "cache_read": 0.044,
+          "currency_options": {
+            "CNY": {
+              "input": 1
+            }
+          },
+          "schedule": {
+            "timezone": "UTC"
+          }
+        }
+      }
+    }
+  },
+  "anthropic": {
+    "id": "anthropic",
+    "models": {
+      "claude-example": {
+        "id": "claude-example",
+        "cost": {
+          "input": 3,
+          "output": 15
+        }
+      }
+    }
+  }
+}
