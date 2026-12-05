@@ -8,7 +8,7 @@ export type PriceRow = {
   input: number | null;
   cache: number | null;
   output: number | null;
-  source: "catalog" | "deployment" | "official";
+  source: "catalog" | "deployment" | "official" | "provider" | "basellm";
   details: string;
 };
 
