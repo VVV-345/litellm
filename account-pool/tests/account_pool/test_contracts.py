@@ -295,3 +295,38 @@ def test_gateway_contract_keeps_internal_routing_credentials_explicit() -> None:
 
     assert gateway.api_key == "gateway-key"
     assert gateway.model_dump(mode="json")["enabled_models"] == ["gpt-5"]
+
+
+def test_to_view_reports_published_prices_only_when_present() -> None:
+    now: Final = datetime.now(timezone.utc)
+    record: Final = EnvironmentRecord(
+        id=uuid4(),
+        name="test",
+        provider=Provider.OPENAI,
+        status=EnvironmentStatus.READY,
+        enabled=True,
+        manual_cooldown=False,
+        concurrency_limit=1,
+        proxy_mode=ProxyMode.DEFAULT_GATEWAY,
+        proxy_profile_id=None,
+        available_models=("glm-5.3",),
+        enabled_models=("glm-5.3",),
+        auth_file_name="encrypted-api-keys",
+        auth_index=None,
+        quota=QuotaSnapshot(),
+        cooldown_until=None,
+        oauth_state=None,
+        oauth_expires_at=None,
+        last_error=None,
+        created_at=now,
+        updated_at=now,
+    )
+    priced: Final = EnvironmentRecord.model_validate({
+        **record.model_dump(),
+        "published_prices": [{"model": "glm-5.3", "input": 0.56, "output": 1.76, "cache_read": 0.104}],
+    })
+
+    assert "published_prices" not in to_view(record).model_dump(mode="json")
+    assert to_view(priced).model_dump(mode="json")["published_prices"] == [
+        {"model": "glm-5.3", "input": 0.56, "output": 1.76, "cache_read": 0.104, "cache_write": None},
+    ]

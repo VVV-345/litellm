@@ -493,6 +493,16 @@ class CredentialRefreshStatus(BaseModel):
     save_pending: bool = False
 
 
+class PublishedModelPrice(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    model: str
+    input: float = Field(ge=0, allow_inf_nan=False)
+    output: float = Field(ge=0, allow_inf_nan=False)
+    cache_read: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    cache_write: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
 class EnvironmentRecord(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -539,6 +549,7 @@ class EnvironmentRecord(BaseModel):
     quota_event_refresh_failures: int = Field(default=0, ge=0)
     model_quotas: tuple[ModelQuotaSnapshot, ...] = ()
     model_cooldowns: tuple[ModelCooldown, ...] = ()
+    published_prices: tuple[PublishedModelPrice, ...] = ()
     cooldown_until: datetime | None
     automatic_cooldown: bool = False
     oauth_state: str | None
@@ -595,6 +606,7 @@ class EnvironmentView(BaseModel):
     configured_models: tuple[str, ...] | None = None
     quota: QuotaSnapshot
     display_quota: QuotaSnapshot | None = Field(default=None, exclude_if=lambda value: value is None)
+    published_prices: tuple[PublishedModelPrice, ...] = Field(default=(), exclude_if=lambda value: not value)
     model_quotas: tuple[ModelQuotaSnapshot, ...] = ()
     model_cooldowns: tuple[ModelCooldown, ...] = ()
     cooldown_until: datetime | None
@@ -828,6 +840,7 @@ def to_view(record: EnvironmentRecord) -> EnvironmentView:
         configured_models=configured_models(record) if uses_codex_model_catalog(record) and record.auth_file_name else None,
         quota=record.quota,
         display_quota=record.display_quota,
+        published_prices=record.published_prices,
         model_quotas=record.model_quotas,
         model_cooldowns=record.model_cooldowns,
         cooldown_until=record.cooldown_until,

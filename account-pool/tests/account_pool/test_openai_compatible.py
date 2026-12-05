@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1049,7 +1050,7 @@ async def test_request_models_caps_unbounded_model_list_and_refresh_preserves_cu
         channel: Final = OpenAICompatibleChannel(secrets, http, public_resolver)
         catalog: Final = await channel.discover_model_catalog(record)
         assert catalog == ("compat/remote-a", "compat/manual-model")
-        refreshed_models: Final = await channel._discover_models(record)
+        refreshed_models: Final = (await channel._discover_models(record)).models
         assert refreshed_models == ("compat/manual-model", "compat/remote-a")
         oversized: Final = await channel._request_models(
             "sk-fixture-key",
@@ -1117,3 +1118,122 @@ async def test_manager_model_discovery_and_quota_align_user_agent_with_stable_cl
     else:
         assert seen[0][1] == "card-custom-ua"
         assert seen[1][1] != "LiteLLM-Account-Pool"
+
+
+_OPENCODE_MODEL_LIST: Final = {"data": [
+    {"id": "glm-5.3", "cost": {"text": {"input": {"price": 0.56, "cache": {"read": 0.104, "write": 0}}}, "output": {"price": 1.76}}},
+    {"id": "no-cache", "cost": {"text": {"input": {"price": 1}}, "output": {"price": 2}}},
+    {"id": "no-cost"},
+    {"id": "cost-string", "cost": "0.5"},
+    {"id": "cost-array", "cost": []},
+    {"id": "text-null", "cost": {"text": None, "output": {"price": 1}}},
+    {"id": "negative", "cost": {"text": {"input": {"price": -1}}, "output": {"price": 1}}},
+    {"id": "string-price", "cost": {"text": {"input": {"price": "1.4"}}, "output": {"price": 4.4}}},
+]}
+_OPENCODE_LISTED_MODELS: Final = (
+    "glm-5.3", "no-cache", "no-cost", "cost-string", "cost-array", "text-null", "negative", "string-price",
+)
+
+
+def _opencode_list(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json=_OPENCODE_MODEL_LIST)
+
+
+def _upstream_unavailable(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(503, json={"error": "upstream"})
+
+
+def _only_glm_53(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"data": [_OPENCODE_MODEL_LIST["data"][0]]})
+
+
+async def _refreshed_compatible_card(
+    respond: Callable[[httpx.Request], httpx.Response], record: EnvironmentRecord,
+) -> EnvironmentRecord:
+    channel: Final = OpenAICompatibleChannel(
+        EnvironmentSecretDeriver("s" * 32), httpx.AsyncClient(transport=httpx.MockTransport(respond)), public_resolver,
+    )
+    try:
+        return await channel.read_account(record)
+    finally:
+        await channel.close()
+
+
+def _opencode_card(base_url: str, prefix: str = "") -> EnvironmentRecord:
+    secrets: Final = EnvironmentSecretDeriver("s" * 32)
+    card: Final = _compatible_card(base_url, secrets)
+    assert card.openai_compatible is not None
+    return card.model_copy(update={"openai_compatible": card.openai_compatible.model_copy(update={"prefix": prefix})})
+
+
+@pytest.mark.parametrize("base_url", ("https://opencode.ai/zen/v1", "https://opencode.ai/zen/go/v1"))
+@pytest.mark.parametrize("prefix", ("", "pool:"))
+async def test_opencode_model_list_prices_are_kept_on_the_card_by_upstream_name(base_url: str, prefix: str) -> None:
+
+    record: Final = await _refreshed_compatible_card(_opencode_list, _opencode_card(base_url, prefix))
+
+    assert [price.model_dump() for price in record.published_prices] == [
+        {"model": "glm-5.3", "input": 0.56, "output": 1.76, "cache_read": 0.104, "cache_write": 0.0},
+        {"model": "no-cache", "input": 1.0, "output": 2.0, "cache_read": None, "cache_write": None},
+    ]
+    assert record.available_models == tuple(f"{prefix}{name}" for name in _OPENCODE_LISTED_MODELS)
+    assert record.status is EnvironmentStatus.READY
+
+
+@pytest.mark.parametrize("base_url", ("https://api.example.com/v1", "https://open.bigmodel.cn/api/paas/v4"))
+async def test_other_upstreams_reporting_cost_fields_are_not_priced(base_url: str) -> None:
+    record: Final = await _refreshed_compatible_card(
+        _opencode_list, _opencode_card(base_url),
+    )
+
+    assert record.available_models == _OPENCODE_LISTED_MODELS
+    assert record.published_prices == ()
+
+
+async def test_failed_model_list_keeps_the_last_published_prices_and_a_success_replaces_them() -> None:
+    base: Final = "https://opencode.ai/zen/v1"
+    listed: Final = await _refreshed_compatible_card(
+        _opencode_list, _opencode_card(base),
+    )
+    assert listed.published_prices
+
+    failed: Final = await _refreshed_compatible_card(
+        _upstream_unavailable, listed,
+    )
+    assert failed.available_models == listed.available_models
+    assert failed.published_prices == listed.published_prices
+
+    replaced: Final = await _refreshed_compatible_card(
+        _only_glm_53, listed,
+    )
+    assert [price.model for price in replaced.published_prices] == ["glm-5.3"]
+
+
+def test_published_prices_survive_the_stored_payload_round_trip() -> None:
+    record: Final = EnvironmentRecord.model_validate({
+        **_opencode_card("https://opencode.ai/zen/v1").model_dump(mode="json"),
+        "published_prices": [{"model": "glm-5.3", "input": 0.56, "output": 1.76, "cache_read": 0.104}],
+    })
+
+    restored: Final = EnvironmentRecord.model_validate_json(record.model_dump_json())
+
+    assert restored.published_prices == record.published_prices
+    assert repr(record).count("0.56") == 1
+
+
+async def test_prices_do_not_outlive_the_opencode_endpoint_on_a_reconfigured_card() -> None:
+    listed: Final = await _refreshed_compatible_card(
+        _opencode_list,
+        _opencode_card("https://opencode.ai/zen/v1"),
+    )
+    assert listed.openai_compatible is not None
+    reconfigured: Final = listed.model_copy(update={
+        "openai_compatible": listed.openai_compatible.model_copy(update={"base_url": "https://api.example.com/v1"}),
+    })
+
+    record: Final = await _refreshed_compatible_card(
+        _opencode_list, reconfigured,
+    )
+
+    assert record.available_models
+    assert record.published_prices == ()

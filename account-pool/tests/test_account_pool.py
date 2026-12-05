@@ -863,7 +863,7 @@ def test_compatible_card_catalog_follows_configured_endpoint(base: str, expected
     ("https://coding.dashscope.aliyuncs.com/v1", "bailian_coding", "dashscope"),
     ("https://api.kimi.com/coding/v1", "kimi_code", "kimi_code"),
     ("https://api.kimi.ai/coding/v1", "kimi_code", "kimi_code"),
-    ("https://ark.cn-beijing.volces.com/api/v3", "openai_compatible", None),
+    ("https://ark.cn-beijing.volces.com/api/v3", "openai_compatible", "volcengine"),
     ("https://coding.dashscope.aliyuncs.com.invalid/v1", "openai_compatible", None),
 ])
 def test_existing_coding_plan_card_identity(base: str, family: str, catalog: str | None) -> None:

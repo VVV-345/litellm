@@ -8,6 +8,7 @@ import json
 import socket
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from types import MappingProxyType
@@ -16,7 +17,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from account_pool.channels.cliproxyapi.client import AuthorizationStart
 from account_pool.channels.cliproxyapi.suppliers.base import SupplierDefinition, parse_empty_quota
@@ -30,6 +31,7 @@ from account_pool.domain import (
     GatewayEnvironment,
     OAuthCallback,
     OpenAICompatibleCredential,
+    PublishedModelPrice,
     QuotaSnapshot,
     SupplierKind,
     configured_proxy_url,
@@ -41,6 +43,7 @@ from account_pool.provider_families import (
     OPENCODE_GO_BASES,
     OPENCODE_GO_CATALOG_BASE,
     OPENCODE_GO_QUOTA_URL,
+    catalog_providers,
     provider_family_kind,
 )
 from account_pool.providers.usage.glm import parse_glm_coding_quota
@@ -48,12 +51,29 @@ from account_pool.providers.usage.opencode import OPENCODE_GO_PLAN, parse_openco
 from account_pool.shared.secrets import EnvironmentSecretDeriver, StateCipher
 
 _GATEWAY_USER_AGENT: Final = "LiteLLM-Account-Pool"
+_PUBLISHED_PRICE_CATALOGS: Final = frozenset(("opencode", "opencode_go"))
 
 
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
     id: str
+    cost: JsonValue | None = None
+
+    def published_price(self) -> PublishedModelPrice | None:
+        if self.cost is None:
+            return None
+        try:
+            return _PUBLISHED_PRICE.validate_python({
+                "model": self.id,
+                "input": _nested(self.cost, "text", "input", "price"),
+                "output": _nested(self.cost, "output", "price"),
+                "cache_read": _nested(self.cost, "text", "input", "cache", "read"),
+                "cache_write": _nested(self.cost, "text", "input", "cache", "write"),
+            }, strict=True)
+        except ValidationError:
+            # 上游报价结构不合预期时只放弃这个型号的参考价，不影响模型发现和路由。
+            return None
 
 
 class _ModelList(BaseModel):
@@ -64,6 +84,23 @@ class _ModelList(BaseModel):
 
 class ModelListDiscoveryError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class _ModelCatalog:
+    models: tuple[str, ...]
+    prices: tuple[PublishedModelPrice, ...]
+
+
+_PUBLISHED_PRICE: Final = TypeAdapter(PublishedModelPrice)
+
+
+def _nested(value: JsonValue, *path: str) -> JsonValue | None:
+    for key in path:
+        if not isinstance(value, dict) or key not in value:
+            return None
+        value = value[key]
+    return value
 
 
 def _model_list_error(error: httpx.HTTPError | TimeoutError | ValueError) -> str:
@@ -94,6 +131,18 @@ _MAX_DISPLAY_QUOTA_BYTES: Final = 64 * 1024
 _MAX_PREVIEW_MODELS: Final = 500
 _AZURE_WIRE_SERVER: Final = ipaddress.ip_address("168.63.129.16")
 HostResolver = Callable[[str, int], Awaitable[Sequence[str]]]
+
+
+def _published_prices(
+    record: EnvironmentRecord, catalogs: tuple[_ModelCatalog, ...],
+) -> tuple[PublishedModelPrice, ...]:
+    if not _PUBLISHED_PRICE_CATALOGS & frozenset(catalog_providers(record)):
+        # 报价只属于 OpenCode 卡，接口改成其他上游后清空。
+        return ()
+    if not catalogs:
+        # 模型列表请求失败时沿用上一次的报价。
+        return record.published_prices
+    return tuple(dict.fromkeys(price for catalog in catalogs for price in catalog.prices))
 
 
 async def _resolve_host(hostname: str, port: int) -> tuple[str, ...]:
@@ -277,7 +326,8 @@ class OpenAICompatibleChannel:
         )
         if self._ownership is not None:
             await self._ownership.claim(record.id, identity.fingerprints)
-        models: Final = recovery_models if recovery_models is not None else await self._discover_models(record)
+        catalog: Final = None if recovery_models is not None else await self._discover_models(record)
+        models: Final = catalog.models if catalog is not None else recovery_models or ()
         if not models and recovering:
             return record
         if not models:
@@ -301,6 +351,7 @@ class OpenAICompatibleChannel:
                 "credential_account_id": configuration.base_url,
                 "available_models": models,
                 "enabled_models": enabled,
+                "published_prices": catalog.prices if catalog is not None else record.published_prices,
                 "quota": QuotaSnapshot(observed_at=utc_now()),
                 "status": status,
                 "last_error": None,
@@ -429,18 +480,22 @@ class OpenAICompatibleChannel:
                 destination, host_header = await _validate_destination(configuration.base_url, self._resolver)
                 discoveries: Final = await asyncio.gather(
                     *(
-                        self._discover_models_for_credential(record, credential, headers, destination, host_header)
+                        self._request_catalog_for_credential(record, credential, headers, destination, host_header)
                         for credential in configuration.credentials
                     )
                 )
         except TimeoutError:
             discoveries = ()
-        discovered: Final = tuple(dict.fromkeys(model for models in discoveries for model in models))
+        catalogs: Final = tuple(catalog for catalog in discoveries if catalog is not None)
+        discovered: Final = tuple(dict.fromkeys(model for catalog in catalogs for model in catalog.models))
         raw: Final = tuple(dict.fromkeys((*configuration.custom_models, *discovered)))
         models: Final = tuple(
             dict.fromkeys(f"{configuration.prefix}{model}" if configuration.prefix else model for model in raw)
         )
-        return models if discovered else tuple(dict.fromkeys((*record.available_models, *models)))
+        return _ModelCatalog(
+            models if discovered else tuple(dict.fromkeys((*record.available_models, *models))),
+            _published_prices(record, catalogs),
+        )
 
     async def discover_model_catalog(self, record: EnvironmentRecord) -> tuple[str, ...]:
         configuration: Final = self._configuration(record)
@@ -470,7 +525,7 @@ class OpenAICompatibleChannel:
             for model in models
         ))
 
-    async def _discover_models_for_credential(
+    async def _request_catalog_for_credential(
         self,
         record: EnvironmentRecord,
         credential: OpenAICompatibleCredential,
@@ -478,15 +533,13 @@ class OpenAICompatibleChannel:
         destination: str,
         host_header: str | None,
     ) -> tuple[str, ...]:
-        api_key: Final = self._cipher.open(record.id, credential.api_key_ciphertext)
-        models: Final = await self._request_models(
-            api_key,
+        return await self._request_models(
+            self._cipher.open(record.id, credential.api_key_ciphertext),
             credential.proxy_url or configured_proxy_url(record) or None,
             headers,
             destination,
             host_header,
         )
-        return models or ()
 
     async def discover_models_from_source(
         self, base_url: str, api_key: str, headers: tuple[tuple[str, str], ...], proxy_url: str | None
@@ -494,15 +547,15 @@ class OpenAICompatibleChannel:
         try:
             async with asyncio.timeout(_MODEL_LIST_TIMEOUT_SECONDS):
                 destination, host_header = await _validate_destination(base_url, self._resolver)
-                models: Final = await self._request_models(
+                catalog: Final = await self._request_models(
                     api_key, proxy_url, MappingProxyType(dict(headers)), destination, host_header, bounded=True
                 )
         except TimeoutError:
             raise ModelListDiscoveryError("model_list_timeout") from None
-        if models is None:
+        if catalog is None:
             return None
         valid: Final = (
-            model for value in models if (model := value.strip()) and len(model) <= 256
+            model for value in catalog.models if (model := value.strip()) and len(model) <= 256
             and not any(character in model for character in (",", "\r", "\n"))
         )
         return tuple(dict.fromkeys(valid))[:_MAX_PREVIEW_MODELS]
@@ -516,7 +569,7 @@ class OpenAICompatibleChannel:
         host_header: str | None,
         *,
         bounded: bool = False,
-    ) -> tuple[str, ...] | None:
+    ) -> _ModelCatalog | None:
         client: Final = (
             self._client
             if proxy_url is None
@@ -543,7 +596,13 @@ class OpenAICompatibleChannel:
                             raise ModelListDiscoveryError("model_list_format")
                         return None
                     body.write(chunk)
-                return tuple(model.id for model in _ModelList.model_validate_json(body.getvalue()).data)
+                entries: Final = _ModelList.model_validate_json(body.getvalue()).data
+                return _ModelCatalog(
+                    tuple(entry.id for entry in entries),
+                    tuple(dict.fromkeys(
+                        price for entry in entries if (price := entry.published_price()) is not None
+                    )),
+                )
         except (httpx.HTTPError, TimeoutError, ValueError) as error:
             if bounded:
                 raise ModelListDiscoveryError(_model_list_error(error)) from None
