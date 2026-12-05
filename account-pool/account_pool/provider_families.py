@@ -151,6 +151,8 @@ _ENDPOINT_CATALOGS: Final = MappingProxyType({
     **{base: ("zai",) if base.startswith("https://api.z.ai/") else ("bigmodel.cn",) for base in _GLM_BASES},
     "https://api.deepseek.com": ("deepseek",), "https://api.deepseek.com/v1": ("deepseek",),
     "https://api.anthropic.com/v1": ("anthropic",), "https://api.moonshot.ai/v1": ("moonshot",),
+    "https://api.moonshot.cn/v1": ("moonshot_cn",), "https://api.minimax.cn/v1": ("minimax_cn",),
+    "https://ark.cn-beijing.volces.com/api/v3": ("volcengine",),
     "https://generativelanguage.googleapis.com/v1beta/openai": ("gemini",),
     "https://api.openai.com/v1": ("openai",), "https://api.x.ai/v1": ("xai",),
     "https://opencode.ai/zen/v1": ("opencode",), "https://opencode.ai/inference/openai/v1": ("opencode",),
