@@ -349,6 +349,16 @@ class AccountPoolRefreshCredentialRequest(BaseModel):
     confirmed: Literal[True]
 
 
+class AccountPoolPublishedModelPrice(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    model: str
+    input: float = Field(ge=0, allow_inf_nan=False)
+    output: float = Field(ge=0, allow_inf_nan=False)
+    cache_read: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    cache_write: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
 class AccountPoolEnvironment(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -401,6 +411,9 @@ class AccountPoolEnvironment(BaseModel):
     proxy_profile_id: str | None
     available_models: tuple[str, ...]
     enabled_models: tuple[str, ...]
+    published_prices: tuple[AccountPoolPublishedModelPrice, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     configured_models: tuple[str, ...] | None = None
     quota: AccountPoolQuotaSnapshot
     display_quota: AccountPoolQuotaSnapshot | None = Field(default=None, exclude_if=lambda value: value is None)

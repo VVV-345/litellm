@@ -23,6 +23,7 @@ from litellm.proxy._types import LitellmUserRoles, ProxyException, UserAPIKeyAut
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.management_endpoints.account_pool_endpoints import (
     AccountPoolManagerClient,
+    _ENVIRONMENT,
     _browser_relay_url,
     _relay_browser_websocket,
     create_account_pool_router,
@@ -1846,3 +1847,19 @@ def test_list_environments_preserves_and_defaults_in_flight_concurrency() -> Non
         items: Final = response.json()
         assert items[0]["in_flight"] == 3
         assert items[1]["in_flight"] == 0
+
+
+def test_card_response_keeps_published_prices_and_omits_them_when_empty() -> None:
+    published: Final = {"model": "glm-5.3", "input": 0.56, "output": 1.76, "cache_read": 0.104, "cache_write": 0}
+    card: Final = {
+        "id": str(_ENVIRONMENT_ID), "version": 0, "provider": "openai", "name": "opencode", "status": "ready",
+        "enabled": True, "manual_cooldown": False,
+        "concurrency_limit": 1, "proxy_mode": "default_gateway", "proxy_profile_id": None,
+        "available_models": ["glm-5.3"], "enabled_models": ["glm-5.3"], "quota": {}, "cooldown_until": None,
+        "last_error": None, "created_at": "2026-12-06T00:00:00Z", "updated_at": "2026-12-06T00:00:00Z",
+        "published_prices": [published],
+    }
+    without: Final = {name: value for name, value in card.items() if name != "published_prices"}
+
+    assert _ENVIRONMENT.validate_python(card).model_dump(mode="json")["published_prices"] == [published]
+    assert "published_prices" not in _ENVIRONMENT.validate_python(without).model_dump(mode="json")
