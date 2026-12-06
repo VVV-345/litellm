@@ -274,10 +274,10 @@ def main(argv: Sequence[str] | None = None, fetch: Fetcher = _fetch) -> int:
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(rendered)
     except (SyncError, httpx.HTTPError, OSError, ValueError) as error:
-        print(f"SYNC FAILED: {error}", file=sys.stderr)
+        sys.stderr.write(f"SYNC FAILED: {error}\n")
         return 1
-    print(render_summary(change))
-    print(f"snapshot {'unchanged at' if written else 'written to'} {SNAPSHOT_RELPATH}")
+    sys.stdout.write(f"{render_summary(change)}\n")
+    sys.stdout.write(f"snapshot {'unchanged at' if written else 'written to'} {SNAPSHOT_RELPATH}\n")
     return 0
 
 
