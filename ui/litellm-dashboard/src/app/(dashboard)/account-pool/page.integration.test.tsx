@@ -153,6 +153,48 @@ describe("account card local configuration", () => {
     expect(within(existing).getByText("日志费用：$0.00")).toBeVisible();
   });
 
+  it("displays OpenCode published USD prices and reference spend on the card", async () => {
+    listAccounts.mockResolvedValue([
+      {
+        ...environment,
+        supplier: "openai_compatible",
+        catalog_providers: ["opencode"],
+        enabled_models: ["glm-5.3"],
+        published_prices: [{ model: "glm-5.3", input: 0.56, output: 1.76, cache_read: 0.104, cache_write: null }],
+      },
+    ]);
+    const stats = {
+      card_id: environment.id,
+      total_requests: 1,
+      succeeded_requests: 1,
+      failed_requests: 0,
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      total_cost_usd: 0,
+      known_cost_requests: 0,
+    };
+    loadStats.mockResolvedValue({
+      cards: [stats],
+      summary: stats,
+      reference_usage: [
+        {
+          card_id: environment.id,
+          model: "opencode/glm-5.3",
+          requests: 1,
+          input_tokens: 1_000_000,
+          cache_read_input_tokens: 0,
+          output_tokens: 1_000_000,
+        },
+      ],
+    });
+    renderPage();
+
+    const card = await screen.findByTestId(`account-pool-card-${environment.id}`);
+    expect(await within(card).findByText("API 参考估算：USD 2.32")).toBeVisible();
+    expect(within(card).getByText("已启用模型价格")).toBeVisible();
+    expect(within(card).getByText(/USD \/ 1M · 输入 0\.56 · 缓存命中 0\.104 · 输出 1\.76/)).toBeInTheDocument();
+  });
+
   it("renders cached cards immediately on return and keeps them after a failed background refresh", async () => {
     const pending = Promise.withResolvers<AccountPoolEnvironment[]>();
     listAccounts.mockReturnValue(pending.promise);

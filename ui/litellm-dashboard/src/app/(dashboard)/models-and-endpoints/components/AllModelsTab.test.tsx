@@ -71,6 +71,15 @@ vi.mock("../../hooks/teams/useTeams", () => ({
   useTeams: () => ({ data: mockTeams, isLoading: false, error: null, refetch: vi.fn() }),
 }));
 
+let accountPoolCardsData: Record<string, unknown>[] = [];
+const accountPoolQueryCalls: boolean[] = [];
+vi.mock("@/features/account-pool/hooks/useAccountPoolQuery", () => ({
+  useAccountPoolQuery: (_token: string | null, enabled: boolean) => {
+    accountPoolQueryCalls.push(enabled);
+    return { data: enabled ? accountPoolCardsData : undefined, isLoading: false, error: null };
+  },
+}));
+
 const BASE_MODEL_INFO = {
   id: "model-1",
   db_model: true,
@@ -133,6 +142,8 @@ describe("AllModelsTab", () => {
     await i18n.changeLanguage("en");
     vi.clearAllMocks();
     modelsInfoCalls.length = 0;
+    accountPoolQueryCalls.length = 0;
+    accountPoolCardsData = [];
     setModelsInfo([makeRow()]);
     vi.spyOn(useAuthorizedModule, "default").mockReturnValue(MOCK_AUTHORIZED);
   });
@@ -178,6 +189,36 @@ describe("AllModelsTab", () => {
     expect(await screen.findByText("Unknown provider")).toBeInTheDocument();
     expect(screen.queryByText("openai/gpt-4")).not.toBeInTheDocument();
     expect(screen.queryByText(/API reference price ·/)).not.toBeInTheDocument();
+  });
+
+  it("shows OpenCode published reference prices only for account-pool admins", async () => {
+    accountPoolCardsData = [
+      {
+        id: "zen-card",
+        enabled: true,
+        catalog_providers: ["opencode"],
+        published_prices: [{ model: "glm-5.3", input: 0.56, output: 1.76, cache_read: 0.104, cache_write: null }],
+      },
+    ];
+    setModelsInfo([
+      {
+        ...makeRow({ model_info: { managed_by: "account_pool", account_pool_price_reference: "opencode/glm-5.3" } }),
+        model_name: "glm-5.3",
+        litellm_params: { model: "openai/glm-5.3" },
+      },
+    ]);
+    const { rerender } = render(<AllModelsTab {...defaultProps} />);
+    expect(accountPoolQueryCalls).toContain(true);
+    expect(await screen.findByText("opencode/glm-5.3")).toBeInTheDocument();
+    expect(screen.getByText(/API reference price · USD/)).toBeInTheDocument();
+    expect(screen.getByText("Input 0.56 · Output 1.76")).toBeInTheDocument();
+    expect(screen.getByText("Cached input 0.104")).toBeInTheDocument();
+
+    accountPoolQueryCalls.length = 0;
+    vi.mocked(useAuthorizedModule.default).mockReturnValue({ ...MOCK_AUTHORIZED, userRole: "Internal User" });
+    rerender(<AllModelsTab {...defaultProps} />);
+    expect(accountPoolQueryCalls).toEqual([false]);
+    expect(screen.queryByText(/API reference price · USD/)).not.toBeInTheDocument();
   });
 
   it("does not re-query after the mount-time debounced search settles unchanged", async () => {

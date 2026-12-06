@@ -219,7 +219,10 @@ export default function AccountPoolPage() {
     refetchInterval: 15_000,
   });
   const costMap = useQuery({ ...modelCostMapQueryOptions(), enabled: canManage && accessToken !== null && cardTabActive });
-  const priceIndex = useMemo(() => catalogPriceIndex(modelPriceCatalog(costMap.data)), [costMap.data]);
+  const priceIndex = useMemo(
+    () => catalogPriceIndex(modelPriceCatalog(costMap.data, environments)),
+    [costMap.data, environments],
+  );
   const referenceByCard = useMemo(
     () => cardReferenceSpend(dashboardStatsQuery.data?.reference_usage ?? [], priceIndex),
     [dashboardStatsQuery.data?.reference_usage, priceIndex],

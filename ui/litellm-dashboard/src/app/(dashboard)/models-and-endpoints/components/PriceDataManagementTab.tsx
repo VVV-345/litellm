@@ -3,17 +3,20 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import { useModelCostMap } from "../../hooks/models/useModelCostMap";
+import { useAccountPoolQuery } from "@/features/account-pool/hooks/useAccountPoolQuery";
+import { canManageAccountPool } from "@/features/account-pool/utils/AccountPoolPermissions";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { modelPriceCatalog, officialPricePages } from "../utils/modelPriceCatalog";
 
 const PriceDataManagementTab = ({ initialSearch = "" }: { initialSearch?: string }) => {
   const { t } = useTranslation();
-  const { accessToken } = useAuthorized();
+  const { accessToken, userRole, isViewOnly } = useAuthorized();
+  const accountPoolCards = useAccountPoolQuery(accessToken, canManageAccountPool(userRole, isViewOnly), false);
   const { data, isError, refetch: refetchModelCostMap } = useModelCostMap();
   const [search, setSearch] = useState(initialSearch);
   const [limit, setLimit] = useState(30);
-  const rows = useMemo(() => modelPriceCatalog(data), [data]);
+  const rows = useMemo(() => modelPriceCatalog(data, accountPoolCards.data ?? []), [data, accountPoolCards.data]);
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return rows.filter((row) =>

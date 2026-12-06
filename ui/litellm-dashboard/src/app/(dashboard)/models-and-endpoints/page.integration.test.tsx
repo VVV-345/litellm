@@ -154,6 +154,52 @@ describe("ModelsAndEndpointsPage", () => {
     expect(await priced.findByRole("cell", { name: "1" })).toBeVisible();
   });
 
+  it("shows BaseLLM reference and OpenCode published prices on the Enabled Model Prices panel", async () => {
+    await import("./panels/EnabledModelPricesPanel");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        if (input.endsWith("/account_pool/environments")) {
+          return Response.json([
+            {
+              id: "glm-cn",
+              enabled: true,
+              supplier: "openai_compatible",
+              provider_family: "glm",
+              catalog_providers: ["bigmodel.cn"],
+              enabled_models: ["glm-4.5-air"],
+            },
+            {
+              id: "zen",
+              enabled: true,
+              supplier: "openai_compatible",
+              catalog_providers: ["opencode"],
+              enabled_models: ["glm-5.3"],
+              published_prices: [{ model: "glm-5.3", input: 0.56, output: 1.76, cache_read: 0.104, cache_write: null }],
+            },
+          ]);
+        }
+        if (input.endsWith("/public/litellm_model_cost_map")) {
+          return Response.json({});
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(screen.getByRole("tab", { name: "Enabled Model Prices" }));
+    const panel = within(screen.getByRole("tabpanel", { name: "Enabled Model Prices" }));
+
+    const basellmRow = within(await panel.findByRole("row", { name: /glm\/glm-4\.5-air/ }));
+    expect(basellmRow.getByRole("cell", { name: "CNY / 1M" })).toBeVisible();
+    expect(basellmRow.getByRole("cell", { name: "BaseLLM reference" })).toBeVisible();
+
+    const opencodeRow = within(await panel.findByRole("row", { name: /opencode\/glm-5\.3/ }));
+    expect(opencodeRow.getByRole("cell", { name: "USD / 1M" })).toBeVisible();
+    expect(opencodeRow.getByRole("cell", { name: "Published by provider" })).toBeVisible();
+  });
+
   it("renders the model detail overlay from the ?model drill-in and hides the tabs", async () => {
     detailState.modelId = "abc-123";
     const { findByTestId, queryByRole } = renderPage();

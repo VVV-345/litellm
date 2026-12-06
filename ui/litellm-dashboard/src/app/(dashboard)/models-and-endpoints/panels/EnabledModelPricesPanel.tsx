@@ -14,7 +14,7 @@ export default function EnabledModelPricesPanel() {
   const { accessToken } = useAuthorized();
   const cards = useAccountPoolQuery(accessToken, true, false);
   const priceMap = useModelCostMap();
-  const catalog = useMemo(() => modelPriceCatalog(priceMap.data), [priceMap.data]);
+  const catalog = useMemo(() => modelPriceCatalog(priceMap.data, cards.data ?? []), [priceMap.data, cards.data]);
   const models = useMemo(() => enabledModelPrices(cards.data ?? [], catalog), [cards.data, catalog]);
   const pending = cards.isPending || priceMap.isPending;
   const empty = !cards.isError && models.length === 0;

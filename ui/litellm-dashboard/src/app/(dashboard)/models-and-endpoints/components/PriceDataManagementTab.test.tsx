@@ -4,8 +4,19 @@ import i18n from "@/i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import PriceDataManagementTab from "./PriceDataManagementTab";
 
+let accountPoolCardsData: Record<string, unknown>[] = [];
+const accountPoolQueryCalls: boolean[] = [];
+
 vi.mock("@/components/price_data_reload", () => ({ default: () => <div>reload</div> }));
-vi.mock("@/app/(dashboard)/hooks/useAuthorized", () => ({ default: () => ({ accessToken: "sk-test" }) }));
+vi.mock("@/app/(dashboard)/hooks/useAuthorized", () => ({
+  default: () => ({ accessToken: "sk-test", userRole: "Admin", isViewOnly: false }),
+}));
+vi.mock("@/features/account-pool/hooks/useAccountPoolQuery", () => ({
+  useAccountPoolQuery: (_token: string | null, enabled: boolean) => {
+    accountPoolQueryCalls.push(enabled);
+    return { data: enabled ? accountPoolCardsData : undefined, isLoading: false, error: null };
+  },
+}));
 vi.mock("@/app/(dashboard)/hooks/models/useModelCostMap", () => ({
   useModelCostMap: () => ({
     refetch: vi.fn(),
@@ -33,6 +44,8 @@ vi.mock("@/app/(dashboard)/hooks/models/useModelCostMap", () => ({
 
 describe("PriceDataManagementTab", () => {
   beforeEach(async () => {
+    accountPoolQueryCalls.length = 0;
+    accountPoolCardsData = [];
     await i18n.changeLanguage("en");
   });
   it("renders its content standalone, without a tab-panel ancestor", () => {
@@ -58,5 +71,24 @@ describe("PriceDataManagementTab", () => {
     expect(screen.getAllByText("13")).toHaveLength(2);
     expect(screen.getByText("0")).toBeVisible();
     expect(screen.getAllByText("Unknown").length).toBeGreaterThan(0);
+  });
+
+  it("includes BaseLLM reference and OpenCode published prices in the price table", () => {
+    accountPoolCardsData = [
+      {
+        id: "zen-card",
+        enabled: true,
+        catalog_providers: ["opencode"],
+        published_prices: [{ model: "glm-5.3", input: 0.56, output: 1.76, cache_read: 0.104, cache_write: null }],
+      },
+    ];
+    render(<PriceDataManagementTab initialSearch="bigmodel.cn/glm-4.5-air" />);
+    expect(accountPoolQueryCalls).toContain(true);
+    expect(screen.getAllByText("BaseLLM reference").length).toBeGreaterThan(0);
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "opencode/glm-5.3" } });
+    const row = screen.getByText("opencode/glm-5.3").closest("tr")!;
+    expect(within(row).getByText("Published by provider")).toBeVisible();
+    expect(within(row).getByText("0.56")).toBeVisible();
   });
 });

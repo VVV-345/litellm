@@ -16,6 +16,8 @@ import { Info } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useModelsInfo } from "../../hooks/models/useModels";
+import { useAccountPoolQuery } from "@/features/account-pool/hooks/useAccountPoolQuery";
+import { canManageAccountPool } from "@/features/account-pool/utils/AccountPoolPermissions";
 import { transformModelData } from "../utils/modelDataTransformer";
 import { catalogPriceIndex, modelPriceCatalog } from "../utils/modelPriceCatalog";
 import {
@@ -51,7 +53,8 @@ const AllModelsTab = ({
 }: AllModelsTabProps) => {
   const { t } = useTranslation();
   const { data: modelCostMapData, isLoading: isLoadingModelCostMap } = useModelCostMap();
-  const { accessToken, userId, userRole } = useAuthorized();
+  const { accessToken, userId, userRole, isViewOnly } = useAuthorized();
+  const accountPoolCards = useAccountPoolQuery(accessToken, canManageAccountPool(userRole, isViewOnly), false);
   const { data: teams, isLoading: isLoadingTeams } = useTeams();
   const queryClient = useQueryClient();
 
@@ -132,7 +135,10 @@ const AllModelsTab = ({
     [modelCostMapData],
   );
 
-  const catalog = useMemo(() => catalogPriceIndex(modelPriceCatalog(modelCostMapData)), [modelCostMapData]);
+  const catalog = useMemo(
+    () => catalogPriceIndex(modelPriceCatalog(modelCostMapData, accountPoolCards.data ?? [])),
+    [modelCostMapData, accountPoolCards.data],
+  );
   const modelData = useMemo(() => {
     if (!rawModelData) return { data: [] };
     return transformModelData(rawModelData, getProviderFromModel, catalog);

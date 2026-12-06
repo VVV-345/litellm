@@ -9061,6 +9061,8 @@
       "catalog": "运行时目录",
       "deployment": "部署条目",
       "official": "官方参考价",
+      "provider": "OpenCode 公布价",
+      "basellm": "BaseLLM 参考价",
       "effective": "部署有效费率",
       "custom": "自定义费率",
       "lookup": "查询 API 参考价",

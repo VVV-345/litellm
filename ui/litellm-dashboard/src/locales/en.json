@@ -9061,6 +9061,8 @@
       "catalog": "Runtime catalog",
       "deployment": "Deployment entry",
       "official": "Official reference",
+      "provider": "Published by provider",
+      "basellm": "BaseLLM reference",
       "effective": "Deployment rate",
       "custom": "Custom rate",
       "lookup": "Look up API reference prices",
