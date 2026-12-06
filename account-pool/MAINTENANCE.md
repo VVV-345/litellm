@@ -535,3 +535,28 @@ Windows 上 psycopg 异步测试使用 Selector loop，原生异步子进程测�
 浏览器诊断、登录及恢复复用 `login.mjs` 的路径归一化。密码页缺少邮箱输入框时允许使用唯一、可见的完整账号文字；已有字段冲突、身份不明、外站及错误回调不继续。内置默认预算与驱动共用常量，启动和交回时传递会话剩余时长，不延长总时限。`login.mjs` 保持只依赖 Node 内置模块，可单文件网页上传；新增回归防止相对依赖破坏此入口
 
 除模块测试外，离线真实浏览器脚本位于 `browser-worker/tests/oauth_login_browser.mjs`，参数依次为 Playwright 模块、浏览器可执行文件、chromium 或 firefox。所有页面请求均由夹具拦截，并使用不可达代理阻断漏出的网络请求；只用合成资料，覆盖英语、日本、巴西、文本账号、身份冲突、邮箱验证码和错误回调。这不是实际账号 OAuth 成功或生产部署的证明。缓存 Camoufox 镜像已不存在，不能复用旧镜像的 Docker 浏览器验收结论
+
+
+## 2026-12-06 号池切卡粘性修复与参考价来源收尾
+
+本轮在 `CLIProxyAPI分支` 上完成两项工作，全部只做本地提交，未执行 `git push` 或改动线上服务器。线上只读排查记录对应的网关切卡、冷却与限流基线修复位于 `f18dfe446e`：内部 Router 转发不再被旧失败卡的 `sticky_account_id` 过滤成空候选而误报 503，而是用 `allow_session_rebind` 改绑到目标卡；`RoutingSnapshots.sync()` 在 10 秒对账时保留尚在有效期内的本地短期冷却且不固化已清除的数据库冷却；`GatewayService.finish()` 的 `rate_limit` 非请求级模型冷却基线从 5 秒提高到 15 秒
+
+参考价来源续尾（延续 `a4d8a9d374` 至 `95c5ec7a7b` 的任务 1 至 5）分四个提交落地：`4be6e7501c` 完成任务 6 的 `publishedPrices.ts` 与 `modelPriceCatalog.ts`（含停用卡片留在合并目录中，且忽略 `cache_write` 差异去重），`75f29adb82` 完成任务 7 的四个前端调用点（`AllModelsTab` 与 `PriceDataManagementTab` 按 `canManageAccountPool(userRole, isViewOnly)` 门控）与中英文案，`c9ef99130d` 更新 `docs/handbook/modules/dashboard-api.md` 与 `docs/handbook/troubleshooting.md`，`f99889ff2e` 将 `scripts/sync_basellm_reference_prices.py` 的三处 `print` 改为标准流输出以通过 `T201` 检查
+
+### 验证记录
+
+| 检查 | 提交或范围 | 本轮结果 |
+| --- | --- | --- |
+| 网关与切卡单测 | `f18dfe446e` 后跑 `test_account_pool_gateway.py` | 467 项通过，含内部转发与直连卡粘性改绑回归 |
+| 对账与原生路由单测 | `f18dfe446e`（`MappingProxyType` 清理后）跑 `test_account_pool_reconciler.py` 与 `test_account_pool_native_routing.py` | 124 项通过，验证 10 秒对账保留本地短冷却而不固化已清库冷却 |
+| 额度切换与 Manager 服务单测 | `f18dfe446e` 后跑 `test_account_pool_quota_failover.py` 与 `account-pool/tests/account_pool/test_gateway_service.py` | 104 项通过，验证 429 结算 15 秒冷却且保留无关会话 |
+| BaseLLM 刷新脚本单测 | `f99889ff2e` 后跑 `tests/test_litellm/test_sync_basellm_reference_prices.py` | 16 项通过 |
+| 迁移安全扫描 | `tests/code_coverage_tests/check_migrations_no_data_rewrites.py` | 162 个迁移通过 |
+| 快速发布门禁与后端静态检查 | `f99889ff2e` 上跑 `scripts/verify_release_gate.py --mode quick` 及改动文件 `ruff check` | 10 项门禁全部通过（含 `workflow-selectors`、`release-platforms`、`cliproxy-pin`、`git-diff-check`、`test-release-workflow`、`pytest-collect-only`、`ui-node-security`、`ruff-check`、`ruff-strict-gate`、`type-discipline-gate`） |
+| 后端 `basedpyright` | 直接对改动 Python 文件运行 `basedpyright` | 未全量清零（既有文件存在历史错误，`f18dfe446e` 清理前 4 文件报 68 错误，清理后 `account_pool_native_routing.py` 与 `gateway_service.py` 报 20 错误）；`type_discipline_gate` 在基线预算内通过 |
+| 前端 Vitest 单元、组件与集成 | `4be6e7501c` 与 `75f29adb82` 上分别运行 `--project unit`、`--project component`、`--project integration`（含修复 `max-params` 后复跑 `enabledModelPrices.test.ts`） | 单元 5 文件 35 项通过、组件 2 文件 37 项通过、集成 2 文件 33 项通过（均使用模拟接口与组件 fixture） |
+| 前端源码类型与测试类型 | `ui/litellm-dashboard` 下运行 `npx tsc --noEmit --incremental false` 与 `npm run test:types` | 源码及测试 `tsc` 0 错误；`test:types` 3 文件 7 项通过 |
+| 前端 ESLint、Knip 与生产构建 | `75f29adb82` 下对 14 个改动 TS/TSX 文件跑 `eslint`、`npx knip --reporter json` 及 `npm run build` | ESLint 0 错误（9 条既有警告）；Knip 在改动文件范围 0 未用导出；`next build` 生成 56 个静态页面通过 |
+| 前端手工变异探针 | 依次改坏 `basellmPrices.ts` 币种过滤、分档标签边界与 `modelPriceCatalog.ts` 人民币来源顺序 | 3 次探针均使对应 Vitest 单测变红（1/8、2/8、1/8 失败），全部还原后复跑 35 项全绿 |
+| 后端变异测试 `mutmut` | `.venv/Scripts/python.exe -m mutmut --version` | 未验证（`.venv` 未安装 `mutmut`，报 `No module named mutmut`） |
+| 本机真实代理与页面 curl 验收 | 任务 9 第 3 步真实代理与线上调用 | 未验证（本轮未启动本机代理或消费真实上游额度；`.superpowers/sdd/2026-12-06-account-pool-reference-prices/progress.md` 中 2026-12-06 `sync_basellm_reference_prices.py` 实跑仅作历史记录） |
