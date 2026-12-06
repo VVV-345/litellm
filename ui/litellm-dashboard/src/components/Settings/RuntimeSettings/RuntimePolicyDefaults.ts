@@ -1,5 +1,9 @@
 import type { MultiSelectOption } from "@/components/shared/MultiSelect";
-import type { AccountPolicy, PolicyView } from "@/features/account-pool/api/AccountPoolManagementApi";
+import type {
+  AccountPolicy,
+  AccountPoolSettings,
+  PolicyView,
+} from "@/features/account-pool/api/AccountPoolManagementApi";
 import type { AccountPoolEnvironment } from "@/features/account-pool/utils/AccountPoolTypes";
 
 export type Routing = NonNullable<AccountPolicy["routing"]>;
@@ -164,3 +168,30 @@ export const POLICY_SECTION_LABELS = {
   transport: "accountPool.policy.transport",
   provider: "accountPool.policy.provider",
 } as const;
+
+export function inheritedPolicyDefaults(settings: AccountPoolSettings | undefined, cardId: string): FormPolicy {
+  if (!settings) return policyFormDefaults;
+  const commonProfile = (settings.common_profiles ?? []).find(
+    (profile) => !profile.inherit_global && profile.card_ids.includes(cardId),
+  );
+  const networkProfile = (settings.network_profiles ?? []).find(
+    (profile) => !profile.inherit_global && profile.card_ids.includes(cardId),
+  );
+  const cadenceFloor = (settings.quota_refresh_interval_minutes ?? 5) * 120 + 60;
+  return {
+    ...policyFormDefaults,
+    routing: {
+      ...policyFormDefaults.routing,
+      strategy: commonProfile?.values?.default_route ?? settings.default_route,
+      max_attempts: networkProfile?.values?.max_attempts ?? settings.max_attempts,
+      quota_reserve_percent: settings.quota_reserve_percent,
+      quota_reserve_5h_percent: settings.quota_reserve_5h_percent,
+      quota_reserve_weekly_percent: settings.quota_reserve_weekly_percent,
+      quota_snapshot_max_age: Math.max(cadenceFloor, settings.quota_snapshot_max_age ?? 300),
+    },
+    transport: {
+      ...policyFormDefaults.transport,
+      request_timeout_seconds: networkProfile?.values?.request_timeout_seconds ?? settings.request_timeout_seconds,
+    },
+  };
+}

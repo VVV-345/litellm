@@ -30,6 +30,7 @@ import {
   claudeDefaults,
   codexDefaults,
   compatibleIdentityDefaults,
+  inheritedPolicyDefaults,
   kimiDefaults,
   normalizeCompatibleIdentity,
   POLICY_SECTION_LABELS,
@@ -51,6 +52,7 @@ import {
 import { RuntimePolicyRoutingSection } from "./RuntimePolicyRoutingSection";
 import {
   getAccountPolicy,
+  getAccountPoolSettings,
   saveAccountPolicy,
   type AccountPolicy,
   type PolicyView,
@@ -98,9 +100,23 @@ export function RuntimePolicyDialog({
     initialDataUpdatedAt: 0,
   };
   const query = useQuery(queryOptions);
+  const settingsQuery = useQuery({
+    queryKey: accountPoolQueryKeys.settings(accessToken),
+    queryFn: () => getAccountPoolSettings(accessToken),
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    enabled: query.data?.version === 0,
+  });
   const options = useMemo(
     () => buildAccountPoolPolicyOptions(environment, environments, policies),
     [environment, environments, policies],
+  );
+  const waitingForInheritedSettings = query.data?.version === 0 && settingsQuery.isLoading;
+  const inheritedDefaults = useMemo(
+    () =>
+      query.data?.version === 0 ? inheritedPolicyDefaults(settingsQuery.data?.values, environment.id) : undefined,
+    [environment.id, query.data?.version, settingsQuery.data?.values],
   );
   const save = async (policy: AccountPolicy, version: number) => {
     try {
@@ -142,7 +158,9 @@ export function RuntimePolicyDialog({
           </div>
         </DialogHeader>
         <div className="min-h-0 overflow-y-auto overscroll-contain px-6 scroll-pt-24 scroll-pb-20 max-[360px]:scroll-pt-36 sm:scroll-pt-16">
-          {query.isPending && <p className="py-6">{t("accountPool.management.loading")}</p>}
+          {(query.isPending || waitingForInheritedSettings) && (
+            <p className="py-6">{t("accountPool.management.loading")}</p>
+          )}
           {query.isError && (
             <div className="grid gap-3 py-6" role="alert">
               <p>{t("accountPool.policy.loadFailed")}</p>
@@ -151,12 +169,13 @@ export function RuntimePolicyDialog({
               </Button>
             </div>
           )}
-          {query.data && (
+          {query.data && !waitingForInheritedSettings && (
             <PolicyForm
               key={environment.id}
               value={query.data}
               environment={environment}
               options={options}
+              inheritedDefaults={inheritedDefaults}
               save={save}
             />
           )}
@@ -170,11 +189,13 @@ function PolicyForm({
   value,
   environment,
   options,
+  inheritedDefaults,
   save,
 }: {
   value: PolicyView;
   environment: AccountPoolEnvironment;
   options: AccountPoolPolicyOptions;
+  inheritedDefaults?: FormPolicy;
   save: (policy: AccountPolicy, version: number) => Promise<PolicyView>;
 }) {
   const { t } = useTranslation();
@@ -182,13 +203,29 @@ function PolicyForm({
   const canEditCompatibleIdentity =
     environment.supplier === "openai_compatible" &&
     value.capabilities?.some(({ name, status }) => name === "identity" && status === "gateway") === true;
-  const source = value.policy ?? defaults;
-  const sourceRouting = { ...defaults.routing, ...source.routing };
+  const baseDefaults = value.version === 0 && inheritedDefaults ? inheritedDefaults : defaults;
+  const inheritedRouting =
+    value.version === 0 && inheritedDefaults
+      ? {
+          strategy: inheritedDefaults.routing.strategy,
+          max_attempts: inheritedDefaults.routing.max_attempts,
+          quota_reserve_percent: inheritedDefaults.routing.quota_reserve_percent,
+          quota_reserve_5h_percent: inheritedDefaults.routing.quota_reserve_5h_percent,
+          quota_reserve_weekly_percent: inheritedDefaults.routing.quota_reserve_weekly_percent,
+          quota_snapshot_max_age: inheritedDefaults.routing.quota_snapshot_max_age,
+        }
+      : {};
+  const inheritedTransport =
+    value.version === 0 && inheritedDefaults
+      ? { request_timeout_seconds: inheritedDefaults.transport.request_timeout_seconds }
+      : {};
+  const source = value.policy ?? baseDefaults;
+  const sourceRouting = { ...baseDefaults.routing, ...source.routing, ...inheritedRouting };
   const initial: FormPolicy = {
-    ...defaults,
+    ...baseDefaults,
     ...source,
     routing: sourceRouting,
-    transport: { ...defaults.transport, ...source.transport },
+    transport: { ...baseDefaults.transport, ...source.transport, ...inheritedTransport },
     compatible_identity: normalizeCompatibleIdentity(source.compatible_identity),
     codex: source.codex ?? null,
     claude: source.claude ?? null,
@@ -201,12 +238,14 @@ function PolicyForm({
   const [activeSection, setActiveSection] = useState<keyof typeof POLICY_SECTION_LABELS>("overview");
   const [aliases, setAliases] = useState(policy.model_aliases.map((item) => `${item.alias}=${item.target}`).join(", "));
   const [base, setBase] = useState(value);
+  const [baseDefaultsState, setBaseDefaultsState] = useState(inheritedDefaults);
   const [baseline, setBaseline] = useState(initial);
   const initialAliases = (input: FormPolicy) =>
     input.model_aliases.map((item) => `${item.alias}=${item.target}`).join(", ");
   const edited = JSON.stringify(policy) !== JSON.stringify(baseline) || aliases !== initialAliases(baseline);
-  if (!edited && !busy && base !== value) {
+  if (!edited && !busy && (base !== value || baseDefaultsState !== inheritedDefaults)) {
     setBase(value);
+    setBaseDefaultsState(inheritedDefaults);
     setPolicy(initial);
     setBaseline(initial);
     setAliases(initial.model_aliases.map((item) => `${item.alias}=${item.target}`).join(", "));

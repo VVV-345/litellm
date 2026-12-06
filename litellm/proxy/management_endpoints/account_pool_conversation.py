@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import math
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -701,7 +702,16 @@ class Conversation:
             self.history is None or not self._history_replayable() or has_server_reference(list(self.history))
         ):
             raise _PreviousResponseNotFound() from error
-        if budget <= 0 or time.time() >= self.identity.retry_deadline:
+        router_timeout: Final = getattr(router, "timeout", None)
+        effective_deadline: Final = (
+            max(self.identity.retry_deadline, self.identity.started_at + router_timeout)
+            if not self.identity.retry_deadline_explicit
+            and isinstance(router_timeout, (int, float))
+            and math.isfinite(router_timeout)
+            and router_timeout > 0
+            else self.identity.retry_deadline
+        )
+        if budget <= 0 or time.time() >= effective_deadline:
             raise error
         if missing and self.history is not None:
             deployments: Final = _DEPLOYMENTS.validate_python(router.get_model_list(model_name=self.model) or ())

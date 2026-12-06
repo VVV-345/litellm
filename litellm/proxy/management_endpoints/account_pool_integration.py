@@ -16,7 +16,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from starlette.requests import Request
 from typing_extensions import ReadOnly
 
@@ -48,6 +48,11 @@ CARD_ROUTES: Final = (
 )
 
 
+_TICKET_TTL_MIN_SECONDS: Final = 120
+_TICKET_TTL_MARGIN_SECONDS: Final = 60
+_TICKET_TTL_MAX_SECONDS: Final = 3660
+
+
 class PoolIdentity(BaseModel):
     model_config = ConfigDict(frozen=True)
     key_hash: str
@@ -55,11 +60,22 @@ class PoolIdentity(BaseModel):
     model_test: bool = False
     attempt_limit: int = Field(default=10, ge=1, le=10)
     request_id: UUID
+    started_at: float = Field(default_factory=time.time, allow_inf_nan=False)
     retry_deadline: float = Field(default_factory=lambda: time.time() + RETRY_WINDOW_SECONDS, allow_inf_nan=False)
+    retry_deadline_explicit: bool = False
     card_id: UUID | None = None
     binding_id: UUID | None = None
     headers: tuple[tuple[str, str], ...] = ()
     router_settings: UpdateRouterConfig | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _mark_explicit_deadline(cls, value: object) -> object:
+        if isinstance(value, Mapping):
+            fields: Final = TypeAdapter(dict[str, object]).validate_python(value)
+            if "retry_deadline" in fields and "retry_deadline_explicit" not in fields:
+                return MappingProxyType({**fields, "retry_deadline_explicit": True})
+        return value
 
 
 class ForwardRetryPolicy(BaseModel):
@@ -315,10 +331,32 @@ def create_ticket(
     retry_policy: ForwardRetryPolicy | None = None,
     timeout_seconds: int | None = None,
 ) -> str:
+    now: Final = time.time()
+    ticket_identity: Final = identity.model_copy(
+        update=MappingProxyType(
+            {
+                "router_settings": None,
+                "retry_deadline": max(identity.retry_deadline, identity.started_at + timeout_seconds),
+            }
+            if timeout_seconds is not None and not identity.retry_deadline_explicit
+            else {"router_settings": None}
+        )
+    )
+    effective_timeout: Final = max(
+        timeout_seconds or 0,
+        math.ceil(ticket_identity.retry_deadline - now)
+        if ticket_identity.retry_deadline > now + _TICKET_TTL_MIN_SECONDS
+        else 0,
+    )
+    ttl: Final = (
+        min(_TICKET_TTL_MAX_SECONDS, max(_TICKET_TTL_MIN_SECONDS, effective_timeout + _TICKET_TTL_MARGIN_SECONDS))
+        if effective_timeout > 0
+        else _TICKET_TTL_MIN_SECONDS
+    )
     body: Final = ForwardTicket(
-        identity=identity.model_copy(update={"router_settings": None}),
+        identity=ticket_identity,
         account_id=account_id,
-        expires=int(time.time()) + 120,
+        expires=int(now) + ttl,
         retry_policy=retry_policy,
         timeout_seconds=timeout_seconds,
         conversation_replay=conversation_replay.get(),
@@ -368,10 +406,26 @@ def bind_identity(request: Request, auth: UserAPIKeyAuth) -> None:
     binding: Final = resolution.key_id if isinstance(resolution, Resolution) else metadata.binding_id
     if card is not None and request.url.path not in CARD_ROUTES:
         raise HTTPException(403, "This endpoint is not available to card keys")
+    started: Final = time.time()
+    router_timeout: Final = scope.router_settings.timeout if scope.router_settings is not None else None
+    policy_timeout: Final = (
+        resolution.policy.transport.request_timeout_seconds if isinstance(resolution, Resolution) else None
+    )
+    timeout_hint: Final = (
+        router_timeout
+        if isinstance(router_timeout, (int, float)) and math.isfinite(router_timeout) and router_timeout > 0
+        else policy_timeout
+    )
+    deadline_window: Final = (
+        max(RETRY_WINDOW_SECONDS, timeout_hint) if timeout_hint is not None else RETRY_WINDOW_SECONDS
+    )
     identity: Final = PoolIdentity(
         key_hash=auth.api_key or "master",
         protocol=request_protocol(request.url.path),
         request_id=uuid4(),
+        started_at=started,
+        retry_deadline=started + deadline_window,
+        retry_deadline_explicit=False,
         card_id=card,
         binding_id=binding,
         router_settings=scope.router_settings,

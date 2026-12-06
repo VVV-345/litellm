@@ -826,6 +826,79 @@ async def test_expired_shared_retry_deadline_does_not_start_another_upstream_att
     assert b"retry_deadline_exceeded" in b"".join(message.get("body", b"") for message in messages)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed_seconds,expected_status", [(150, 200), (605, 503)])
+async def test_non_explicit_retry_deadline_honors_600s_request_timeout(elapsed_seconds: int, expected_status: int) -> None:
+    import time
+
+    from starlette.requests import Request
+
+    from litellm.proxy.management_endpoints.account_pool_gateway_forwarder import forward
+
+    _, control = setup_gateway(lambda _: httpx.Response(200, json={"id": "ok"}), retry=True, max_attempts=2)
+    control.resolution = control.resolution.model_copy(
+        update={
+            "policy": control.resolution.policy.model_copy(
+                update={"transport": control.resolution.policy.transport.model_copy(update={"request_timeout_seconds": 600})}
+            ),
+            "candidates": tuple(
+                item.model_copy(
+                    update={
+                        "policy": item.policy.model_copy(
+                            update={"transport": item.policy.transport.model_copy(update={"request_timeout_seconds": 600})}
+                        )
+                    }
+                )
+                for item in control.resolution.candidates
+            ),
+        }
+    )
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    request = Request(
+        {
+            "type": "http",
+            "path": "/v1/responses",
+            "method": "POST",
+            "headers": [],
+            "query_string": b"",
+            "asgi": {"spec_version": "2.4"},
+        },
+        receive,
+    )
+    started = time.time() - elapsed_seconds
+    request.state.account_pool_request_started_at = started
+    request.state.account_pool_retry_deadline = started + 120
+    request.state.account_pool_retry_deadline_explicit = False
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+
+    selected = routes(control.resolution, "model-a", request.url.path, Headers())
+    assert not isinstance(selected, Rejected)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"id": "ok"}))) as client:
+        await forward(
+            request,
+            {"model": "model-a", "input": "hello"},
+            _KEY,
+            None,
+            control.resolution,
+            selected,
+            control,
+            client,
+            send,
+        )
+    assert messages[0]["status"] == expected_status
+    if expected_status == 503:
+        assert control.acquisitions == []
+        assert b"retry_deadline_exceeded" in b"".join(message.get("body", b"") for message in messages)
+    else:
+        assert len(control.acquisitions) == 1
+
+
 def test_retry_after_beyond_remaining_budget_stops_without_sleeping_or_rotating() -> None:
     client, control = setup_gateway(
         lambda _: httpx.Response(429, json={"error": {"code": "rate_limit_exceeded"}}, headers={"retry-after": "300"}),

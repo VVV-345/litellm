@@ -38,7 +38,6 @@ from litellm.proxy.management_endpoints.account_pool_compatible_identity import 
 )
 from litellm.proxy.management_endpoints.account_pool_conversation import compaction_history, visible_input
 from litellm.proxy.management_endpoints.account_pool_failover import (
-    RETRY_WINDOW_SECONDS,
     Failure,
     capacity_request_scoped_retry_after,
     classify_failure,
@@ -523,11 +522,19 @@ async def forward(
     client: httpx.AsyncClient,
     send: Send,
 ) -> None:
+    request_timeout: Final = resolution.policy.transport.request_timeout_seconds
     shared_deadline: Final = getattr(request.state, "account_pool_retry_deadline", None)
-    remaining: Final = min(
-        RETRY_WINDOW_SECONDS,
-        resolution.policy.transport.request_timeout_seconds,
-        shared_deadline - time.time() if isinstance(shared_deadline, (int, float)) else RETRY_WINDOW_SECONDS,
+    deadline_explicit: Final = getattr(request.state, "account_pool_retry_deadline_explicit", True)
+    started_at: Final = getattr(request.state, "account_pool_request_started_at", None)
+    effective_shared: Final = (
+        None
+        if not isinstance(shared_deadline, (int, float))
+        else shared_deadline
+        if deadline_explicit or not isinstance(started_at, (int, float))
+        else max(shared_deadline, started_at + request_timeout)
+    )
+    remaining: Final = (
+        float(request_timeout) if effective_shared is None else min(request_timeout, effective_shared - time.time())
     )
     if remaining <= 0:
         exhausted_detail: Final[_GatewayErrorDetail] = {

@@ -106,11 +106,29 @@ def test_native_retry_settings_use_key_then_model_then_global_and_bound_attempts
 
 def test_signed_forward_tickets_preserve_one_request_retry_deadline(signing_secret):
     identity = PoolIdentity(key_hash="caller", request_id=uuid4(), retry_deadline=time.time() - 1)
+    assert identity.retry_deadline_explicit is True
     cards = (uuid4(), uuid4())
     for card in cards:
-        ticket = verify_ticket(create_ticket(identity, card), card)
+        ticket = verify_ticket(create_ticket(identity, card, timeout_seconds=600), card)
         assert ticket.identity.retry_deadline == identity.retry_deadline
         assert ticket.identity.retry_deadline < time.time()
+        assert ticket.identity.retry_deadline_explicit is True
+
+
+def test_signed_forward_tickets_scale_expiry_and_non_explicit_deadline_with_timeout(signing_secret):
+    started = time.time()
+    identity = PoolIdentity(
+        key_hash="caller",
+        request_id=uuid4(),
+        started_at=started,
+        retry_deadline=started + 120,
+        retry_deadline_explicit=False,
+    )
+    card = uuid4()
+    ticket = verify_ticket(create_ticket(identity, card, timeout_seconds=600), card)
+    assert ticket.identity.retry_deadline >= started + 600
+    assert ticket.expires >= int(started) + 655
+    assert ticket.identity.retry_deadline_explicit is False
 
 
 def test_unbound_native_key_preserves_native_alias_and_card_candidates():

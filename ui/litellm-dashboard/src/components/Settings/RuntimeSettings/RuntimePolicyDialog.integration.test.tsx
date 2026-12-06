@@ -12,12 +12,14 @@ import { accountPoolQueryKeys } from "@/features/account-pool/hooks/accountPoolQ
 
 const getPolicy = vi.fn();
 const savePolicy = vi.fn();
+const getSettings = vi.fn();
 
 vi.mock("@/features/account-pool/api/AccountPoolManagementApi", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/features/account-pool/api/AccountPoolManagementApi")>();
   return {
     ...original,
     getAccountPolicy: (...args: unknown[]) => getPolicy(...args),
+    getAccountPoolSettings: (...args: unknown[]) => getSettings(...args),
     saveAccountPolicy: (...args: unknown[]) => savePolicy(...args),
   };
 });
@@ -497,6 +499,21 @@ describe("RuntimePolicyDialog", () => {
     vi.resetAllMocks();
     getPolicy.mockResolvedValue(policyView);
     savePolicy.mockResolvedValue(policyView);
+    getSettings.mockResolvedValue({
+      version: 1,
+      values: {
+        default_route: "auto",
+        max_attempts: 3,
+        request_timeout_seconds: 120,
+        quota_reserve_percent: 0,
+        quota_reserve_5h_percent: null,
+        quota_reserve_weekly_percent: null,
+        quota_snapshot_max_age: 300,
+        quota_refresh_interval_minutes: 5,
+        common_profiles: [],
+        network_profiles: [],
+      },
+    });
   });
 
   it("preserves same-card attempts and preferred fallback cards independently of the fallback switch", async () => {
@@ -625,5 +642,125 @@ describe("RuntimePolicyDialog", () => {
     expect((savePolicy.mock.calls[0][3] as AccountPolicy).routing?.retryable_statuses).toEqual([
       408, 429, 500, 502, 503, 504,
     ]);
+  });
+
+  it("inherits global runtime settings when editing a virgin version-0 card policy", async () => {
+    const user = userEvent.setup();
+    getPolicy.mockResolvedValue({
+      ...policyView,
+      version: 0,
+      policy: {
+        group: "",
+        tags: [],
+        excluded_models: [],
+        model_aliases: [],
+        routing: { strategy: "auto", max_attempts: 1, quota_reserve_percent: 0, quota_snapshot_max_age: 300 },
+        transport: { request_timeout_seconds: 120, debug_log_enabled: false },
+      },
+    });
+    getSettings.mockResolvedValue({
+      version: 5,
+      values: {
+        default_route: "quota",
+        max_attempts: 3,
+        request_timeout_seconds: 600,
+        quota_reserve_percent: 10,
+        quota_reserve_5h_percent: 5,
+        quota_reserve_weekly_percent: 15,
+        quota_snapshot_max_age: 900,
+        quota_refresh_interval_minutes: 5,
+        common_profiles: [],
+        network_profiles: [],
+      },
+    });
+    renderDialog();
+
+    const timeoutInput = await screen.findByRole("spinbutton", { name: /请求超时|Request timeout/i });
+    expect(timeoutInput).toHaveValue(600);
+    expect(screen.getByRole("spinbutton", { name: /最多尝试次数|Maximum attempts/i })).toHaveValue(3);
+
+    await user.click(screen.getByRole("button", { name: /保存配置|Save configuration/i }));
+    await waitFor(() => expect(savePolicy).toHaveBeenCalledTimes(1));
+    const saved = savePolicy.mock.calls[0][3] as AccountPolicy;
+    expect(saved.transport?.request_timeout_seconds).toBe(600);
+    expect(saved.routing).toMatchObject({
+      strategy: "quota",
+      max_attempts: 3,
+      quota_reserve_percent: 10,
+      quota_reserve_5h_percent: 5,
+      quota_reserve_weekly_percent: 15,
+      quota_snapshot_max_age: 900,
+    });
+  });
+
+  it("prefers card-scoped non-inheriting network and common profiles for version-0 policies", async () => {
+    const user = userEvent.setup();
+    getPolicy.mockResolvedValue({
+      ...policyView,
+      version: 0,
+      policy: {
+        group: "",
+        tags: [],
+        excluded_models: [],
+        model_aliases: [],
+        routing: { strategy: "auto", max_attempts: 1 },
+        transport: { request_timeout_seconds: 120 },
+      },
+    });
+    getSettings.mockResolvedValue({
+      version: 6,
+      values: {
+        default_route: "auto",
+        max_attempts: 3,
+        request_timeout_seconds: 600,
+        quota_reserve_percent: 0,
+        quota_reserve_5h_percent: null,
+        quota_reserve_weekly_percent: null,
+        quota_snapshot_max_age: 300,
+        quota_refresh_interval_minutes: 5,
+        common_profiles: [
+          {
+            id: "common-1",
+            name: "Common",
+            inherit_global: false,
+            card_ids: [environment.id],
+            values: { default_route: "priority", default_concurrency_limit: 2, default_model_discovery: true },
+          },
+        ],
+        network_profiles: [
+          {
+            id: "net-1",
+            name: "Long",
+            inherit_global: false,
+            card_ids: [environment.id],
+            values: { default_proxy_profile_id: null, max_attempts: 4, request_timeout_seconds: 480, websocket_enabled: false },
+          },
+        ],
+      },
+    });
+    renderDialog();
+
+    expect(await screen.findByRole("spinbutton", { name: /请求超时|Request timeout/i })).toHaveValue(480);
+    expect(screen.getByRole("spinbutton", { name: /最多尝试次数|Maximum attempts/i })).toHaveValue(4);
+
+    await user.click(screen.getByRole("button", { name: /保存配置|Save configuration/i }));
+    await waitFor(() => expect(savePolicy).toHaveBeenCalledTimes(1));
+    const saved = savePolicy.mock.calls[0][3] as AccountPolicy;
+    expect(saved.transport?.request_timeout_seconds).toBe(480);
+    const expectedRouting = { strategy: "priority", max_attempts: 4 };
+    expect(saved.routing).toMatchObject(expectedRouting);
+  });
+
+  it("falls back to form defaults when runtime settings lookup fails for a version-0 policy", async () => {
+    getPolicy.mockResolvedValue({
+      ...policyView,
+      version: 0,
+      policy: null,
+    });
+    getSettings.mockRejectedValue(new Error("settings unavailable"));
+    renderDialog();
+
+    expect(await screen.findByRole("spinbutton", { name: /请求超时|Request timeout/i })).toHaveValue(120);
+    expect(screen.getByRole("spinbutton", { name: /最多尝试次数|Maximum attempts/i })).toHaveValue(1);
   });
 });
