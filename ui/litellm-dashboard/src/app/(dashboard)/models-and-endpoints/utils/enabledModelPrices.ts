@@ -3,7 +3,15 @@ import { catalogPriceIndex, type PriceRow } from "./modelPriceCatalog";
 
 type PriceCard = Pick<
   AccountPoolEnvironment,
-  "id" | "enabled" | "supplier" | "provider_family" | "configured_models" | "enabled_models" | "catalog_providers" | "model_prefix"
+  | "id"
+  | "enabled"
+  | "supplier"
+  | "provider_family"
+  | "configured_models"
+  | "enabled_models"
+  | "catalog_providers"
+  | "model_prefix"
+  | "published_prices"
 >;
 
 const catalogProviders = new Map([
@@ -32,14 +40,18 @@ export function enabledModelPrices(cards: readonly PriceCard[], catalog: readonl
   return enabledModelPricesFromIndex(cards, catalogPriceIndex(catalog));
 }
 
-export function enabledModelPricesFromIndex(cards: readonly PriceCard[], pricesByModel: ReadonlyMap<string, readonly PriceRow[]>) {
+export function enabledModelPricesFromIndex(
+  cards: readonly PriceCard[],
+  pricesByModel: ReadonlyMap<string, readonly PriceRow[]>,
+) {
   const groups = new Map<string, { model: string; cards: Set<string>; prices: Set<PriceRow> }>();
   for (const card of cards) {
     if (!card.enabled) continue;
     const family = card.provider_family || card.supplier;
     const providers = card.catalog_providers ?? catalogProviders.get(family) ?? [];
     for (const name of card.configured_models ?? card.enabled_models) {
-      const upstream = card.model_prefix && name.startsWith(card.model_prefix) ? name.slice(card.model_prefix.length) : name;
+      const upstream =
+        card.model_prefix && name.startsWith(card.model_prefix) ? name.slice(card.model_prefix.length) : name;
       const lookupName = providers.length ? upstream.replace(/^openai\//, "") : upstream;
       const keys = lookupName.includes("/") ? [lookupName] : providers.map((provider) => `${provider}/${lookupName}`);
       const matches = keys

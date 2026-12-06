@@ -1,4 +1,6 @@
-/** 只读价格目录。供应商原币参考价与运行时部署费率不参与路由或计费。 */
+/** 只读价格目录。参考价与运行时部署费率不参与路由或计费。 */
+import { basellmPrices } from "./basellmPrices";
+import { publishedPriceRows, type PublishedPriceCard } from "./publishedPrices";
 export type PriceRow = {
   model: string;
   names: string[];
@@ -59,8 +61,14 @@ const glmReferences = [
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 const baseRates = new Set(["input_cost_per_token", "cache_read_input_token_cost", "output_cost_per_token"]);
-const referenceKey = (row: PriceRow) =>
-  JSON.stringify([row.model, row.currency, row.region, row.input, row.cache, row.output]);
+const firstSourceWins = (groups: readonly (readonly PriceRow[])[]): PriceRow[] => {
+  const covered = new Set<string>();
+  return groups.flatMap((rows) => {
+    const fresh = rows.filter((row) => !covered.has(row.model));
+    for (const row of rows) covered.add(row.model);
+    return fresh;
+  });
+};
 function priceIdentity(name: string, value: Record<string, unknown>) {
   const deployment = value.id === name || value.managed_by === "account_pool";
   const base = typeof value.base_model === "string" ? value.base_model : "";
@@ -72,9 +80,11 @@ function priceIdentity(name: string, value: Record<string, unknown>) {
   return { deployment, model, provider };
 }
 
-export function modelPriceCatalog(map: Record<string, unknown> = {}): PriceRow[] {
+export function modelPriceCatalog(
+  map: Record<string, unknown> = {},
+  cards: readonly PublishedPriceCard[] = [],
+): PriceRow[] {
   const rows = new Map<string, PriceRow>();
-  const present = new Set<string>();
   for (const [name, value] of Object.entries(map)) {
     if (!isRecord(value) || name === "sample_spec") continue;
     const identity = priceIdentity(name, value);
@@ -120,13 +130,18 @@ export function modelPriceCatalog(map: Record<string, unknown> = {}): PriceRow[]
     const existing = rows.get(key);
     if (existing) existing.names.push(name);
     else rows.set(key, row);
-    if (!deployment && region === "International" && !extras.some((key) => /tier|above_|below_/.test(key))) {
-      present.add(referenceKey(row));
-    }
   }
-  return [...rows.values(), ...glmReferences.filter((row) => !present.has(referenceKey(row)))].sort(
-    (a, b) => a.model.localeCompare(b.model) || a.tier.localeCompare(b.tier),
-  );
+  const listed = [...rows.values()];
+  return [
+    ...listed.filter((row) => row.source === "deployment"),
+    ...firstSourceWins([
+      publishedPriceRows(cards),
+      glmReferences,
+      basellmPrices.filter((row) => row.currency === "CNY"),
+      listed.filter((row) => row.source !== "deployment"),
+      basellmPrices.filter((row) => row.currency === "USD"),
+    ]),
+  ].sort((a, b) => a.model.localeCompare(b.model) || a.tier.localeCompare(b.tier));
 }
 
 export function deploymentPriceModel(model: string, apiBase?: string, baseModel?: string): string | null {
