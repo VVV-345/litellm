@@ -3192,6 +3192,123 @@ def test_sticky_backup_is_kept_while_it_remains_eligible() -> None:
     assert control.acquisitions[0].routing_reason == "session_affinity"
 
 
+@pytest.mark.parametrize("replay_mode", ["disabled", "migrated"])
+def test_internal_forward_ignores_stale_sticky_account_and_rebinds(
+    monkeypatch: pytest.MonkeyPatch, replay_mode: Literal["disabled", "migrated"]
+) -> None:
+    from litellm.proxy.management_endpoints.account_pool_integration import (
+        INTERNAL_PREFIX,
+        PoolIdentity,
+        conversation_replay,
+        create_ticket,
+    )
+
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "test-only-manager-token-" * 3)
+    card_a: Final = uuid4()
+    card_b: Final = uuid4()
+    seen: list[str] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        return httpx.Response(
+            200,
+            json={"id": "ok", "model": "model-a", "choices": [{"message": {"role": "assistant", "content": "hi"}}]},
+        )
+
+    class FailoverControl(Control):
+        async def resolve(self, request: ResolveRequest) -> Resolution:
+            assert request.trusted_card_id == card_b
+            return self.resolution
+
+    control: Final = FailoverControl(
+        Resolution(
+            card_id=card_b,
+            key_id=uuid4(),
+            card_version=1,
+            policy_version=1,
+            policy=AccountPolicy(routing=RoutingPolicy(session_affinity=True, fallback_enabled=True)),
+            candidates=(candidate(card_b),),
+            sticky_account_id=card_a,
+        )
+    )
+    app: Final = FastAPI()
+    app.add_middleware(
+        AccountPoolGatewayMiddleware,
+        control_factory=lambda _: control,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+    )
+    token: Final = conversation_replay.set(replay_mode)
+    try:
+        ticket: Final = create_ticket(PoolIdentity(key_hash="caller", request_id=uuid4()), card_b)
+    finally:
+        conversation_replay.reset(token)
+    with TestClient(app) as client:
+        response: Final = client.post(
+            INTERNAL_PREFIX + str(card_b) + "/v1/chat/completions",
+            json={
+                "model": "model-a",
+                "messages": [{"role": "user", "content": "run"}],
+                "tools": [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}],
+            },
+            headers={"Authorization": f"Bearer {ticket}", "x-session-id": "stale-session"},
+        )
+    assert response.status_code == 200
+    assert seen == [f"cliproxy-{card_b.hex}"]
+    assert len(control.acquisitions) == 1
+    assert control.acquisitions[0].account_id == card_b
+    assert control.acquisitions[0].allow_session_rebind is True
+    assert control.acquisitions[0].routing_reason == "session_rebind"
+
+
+@pytest.mark.parametrize("rebuildable", [True, False])
+def test_direct_card_sticky_unavailable_only_rebinds_when_failover_ready(rebuildable: bool) -> None:
+    card_a: Final = uuid4()
+    card_b: Final = uuid4()
+    control: Final = Control(
+        Resolution(
+            card_id=card_b,
+            key_id=uuid4(),
+            card_version=1,
+            policy_version=1,
+            policy=AccountPolicy(routing=RoutingPolicy(session_affinity=True, fallback_enabled=True)),
+            candidates=(candidate(card_b),),
+            sticky_account_id=card_a,
+        )
+    )
+    app: Final = FastAPI()
+    app.add_middleware(
+        lambda inner, **kwargs: _dispatch_card(AccountPoolGatewayMiddleware(inner, **kwargs)),
+        control_factory=lambda _: control,
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"id": "ok", "output": []}))
+        ),
+    )
+    payload: Final[dict[str, object]] = (
+        {
+            "model": "model-a",
+            "input": "run",
+            "tools": [{"type": "function", "name": "read", "parameters": {"type": "object"}}],
+        }
+        if rebuildable
+        else {"model": "model-a", "input": "run", "previous_response_id": "resp_prev"}
+    )
+    with TestClient(app) as client:
+        response: Final = client.post(
+            "/v1/responses",
+            json=payload,
+            headers={"Authorization": f"Bearer {_KEY}", "x-session-id": "direct-session"},
+        )
+    if rebuildable:
+        assert response.status_code == 200
+        assert len(control.acquisitions) == 1
+        assert control.acquisitions[0].account_id == card_b
+        assert control.acquisitions[0].allow_session_rebind is True
+    else:
+        assert response.status_code == 503
+        assert control.acquisitions == []
+
+
+
 @pytest.mark.parametrize("cost", [None, "", "-0.01", "nan", "inf", "1_000", "invalid"])
 def test_untrusted_upstream_cost_is_not_recorded(cost: str | None) -> None:
     headers: Final = {} if cost is None else {"x-litellm-response-cost": cost}

@@ -80,9 +80,75 @@ class RoutingSnapshot(BaseModel):
 class RoutingSnapshots:
     def __init__(self) -> None:
         self.values: Mapping[str, RoutingSnapshot] = MappingProxyType({})
+        self._local_cooldowns: Mapping[str, Mapping[str, datetime]] = MappingProxyType({})
 
     def replace(self, values: Mapping[str, RoutingSnapshot]) -> None:
         self.values = MappingProxyType(dict(values))
+        self._local_cooldowns = MappingProxyType(
+            {env: models for env, models in self._local_cooldowns.items() if env in self.values}
+        )
+
+    def record_model_cooldown(self, environment: str, model: str, until: datetime) -> bool:
+        current: Final = self.values.get(environment)
+        if current is None:
+            return False
+        existing_local: Final = self._local_cooldowns.get(environment, MappingProxyType({}))
+        local_until: Final = max(existing_local[model], until) if model in existing_local else until
+        self._local_cooldowns = MappingProxyType(
+            {
+                **self._local_cooldowns,
+                environment: MappingProxyType({**existing_local, model: local_until}),
+            }
+        )
+        existing_snapshot: Final = current.model_cooldowns.get(model)
+        effective_until: Final = (
+            max(existing_snapshot, local_until) if existing_snapshot is not None else local_until
+        )
+        updated: Final = current.model_copy(
+            update=MappingProxyType({"model_cooldowns": {**current.model_cooldowns, model: effective_until}})
+        )
+        self.values = MappingProxyType({**self.values, environment: updated})
+        return True
+
+    def sync(self, values: Mapping[str, RoutingSnapshot], now: datetime) -> None:
+        active_local: Final = MappingProxyType(
+            {
+                env: active_models
+                for env, models in self._local_cooldowns.items()
+                if env in values
+                and (
+                    active_models := MappingProxyType(
+                        {model: until for model, until in models.items() if until > now}
+                    )
+                )
+            }
+        )
+        self._local_cooldowns = active_local
+        self.values = MappingProxyType(
+            {
+                env: (
+                    snapshot.model_copy(
+                        update=MappingProxyType(
+                            {
+                                "model_cooldowns": {
+                                    model: (
+                                        max(local_models[model], snapshot.model_cooldowns[model])
+                                        if model in local_models and model in snapshot.model_cooldowns
+                                        else local_models[model]
+                                        if model in local_models
+                                        else snapshot.model_cooldowns[model]
+                                    )
+                                    for model in (*snapshot.model_cooldowns, *local_models)
+                                }
+                            }
+                        )
+                    )
+                    if (local_models := active_local.get(env)) is not None
+                    else snapshot
+                )
+                for env, snapshot in values.items()
+            }
+        )
 
 
 snapshots: Final = RoutingSnapshots()
@@ -252,11 +318,7 @@ def cooldown_failed_deployment(
     now: Final = now_utc()
     target_model: Final = current.model_aliases.get(model, model)
     cooldown_until: Final = now + timedelta(seconds=seconds)
-    existing: Final = current.model_cooldowns.get(target_model)
-    effective_until: Final = max(existing, cooldown_until) if existing is not None else cooldown_until
-    updated: Final = current.model_copy(update={"model_cooldowns": {**current.model_cooldowns, target_model: effective_until}})
-    snapshots.replace({**snapshots.values, environment: updated})
-    return True
+    return snapshots.record_model_cooldown(environment, target_model, cooldown_until)
 
 
 def preflight_rejected(error: Exception) -> bool:

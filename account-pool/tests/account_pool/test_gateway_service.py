@@ -1559,3 +1559,55 @@ async def test_exhausted_unavailable_failure_sets_minimum_model_cooldown(
         )
     )
     assert leases.model_cooldowns.get((card.id, "gpt-5"), 0) == expected_cooldown
+
+
+@pytest.mark.asyncio
+async def test_exhausted_rate_limit_sets_15s_cooldown_and_keeps_unrelated_sessions() -> None:
+    card: Final = _record(status=EnvironmentStatus.READY)
+    keys: Final = CardKeyService(MemoryKeys())
+    issued: Final = await keys.issue(card.id)
+    assert isinstance(issued, Success)
+    policies: Final = MemoryPolicies()
+    policies.records[card.id] = PolicyView(
+        card_id=card.id,
+        version=1,
+        policy=AccountPolicy(routing=RoutingPolicy(session_affinity=True)),
+    )
+    leases: Final = MemoryLeases()
+    service: Final = GatewayService(
+        keys,
+        MemoryRepository(card),
+        policies,
+        leases,
+        ErrorLogService(MemoryLogs()),
+        gateway,
+    )
+    resolved: Final = await service.resolve(ResolveRequest(card_key=issued.value.key, session_hash="ab" * 32))
+    account: Final = resolved.candidates[0]
+    lease: Final = await service.acquire(
+        AcquireRequest(
+            card_key=issued.value.key,
+            session_hash="ab" * 32,
+            account_id=card.id,
+            request_id=uuid4(),
+            model="gpt-5",
+            card_version=resolved.card_version,
+            policy_version=resolved.policy_version,
+            account_version=account.environment_version,
+            account_policy_version=account.policy_version,
+            timeout_seconds=30,
+            attempt=1,
+        )
+    )
+    await service.finish(
+        FinishRequest(
+            lease_id=lease.lease_id,
+            http_status=429,
+            message="Upstream HTTP 429",
+            endpoint="/v1/chat/completions",
+            failure_reason="rate_limit",
+            retryable=False,
+        )
+    )
+    assert leases.model_cooldowns.get((card.id, "gpt-5"), 0) == 15
+    assert len(leases.bindings) == 1

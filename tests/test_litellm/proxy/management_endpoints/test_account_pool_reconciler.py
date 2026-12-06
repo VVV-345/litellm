@@ -563,3 +563,74 @@ async def test_policy_center_weight_and_order_changes_sync_and_preserve_later_na
         update={"litellm_params": edited_params, "model_info": saved["model_info"]}
     )
     assert await store.upsert(updated_policy) is False
+
+
+@pytest.mark.asyncio
+async def test_reconcile_preserves_active_local_cooldown_without_pinning_cleared_db_cooldown() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from litellm.proxy.management_endpoints.account_pool_native_routing import (
+        available,
+        cooldown_failed_deployment,
+        snapshots,
+    )
+    from litellm.proxy.management_endpoints.account_pool_reconciler import ModelCooldown
+
+    primary: Final = _environment(routable=True, models=("glm-5.4",))
+    backup: Final = _environment(routable=True, models=("glm-5.4",))
+    deployments: Final = (
+        {"model_info": {"id": f"dep-{primary.id}", "account_pool_environment_id": str(primary.id)}},
+        {"model_info": {"id": f"dep-{backup.id}", "account_pool_environment_id": str(backup.id)}},
+    )
+
+    class CooldownError(Exception):
+        def __init__(self, deployment_id: str) -> None:
+            super().__init__("rate limited")
+            self.failed_deployment_id = deployment_id
+            self.headers = {"x-account-pool-failure": "rate_limit", "x-account-pool-rebuild": "retry-exhausted"}
+
+    previous: Final = snapshots.values
+    try:
+        await reconcile(
+            FakeGatewayClient((primary, backup)),
+            FakeDeploymentStore(desired_deployments((primary, backup))),
+        )
+        assert cooldown_failed_deployment(CooldownError(f"dep-{primary.id}"), deployments, "glm-5.4") is True
+        local_until: Final = snapshots.values[str(primary.id)].model_cooldowns["glm-5.4"]
+
+        shorter_db_until: Final = datetime.now(timezone.utc) + timedelta(seconds=3)
+        primary_short_db: Final = primary.model_copy(
+            update={"model_cooldowns": (ModelCooldown(model="glm-5.4", retry_at=shorter_db_until),)}
+        )
+        await reconcile(
+            FakeGatewayClient((primary_short_db, backup)),
+            FakeDeploymentStore(desired_deployments((primary_short_db, backup))),
+        )
+        assert snapshots.values[str(primary.id)].model_cooldowns["glm-5.4"] == local_until
+        assert not available(snapshots.values[str(primary.id)], "glm-5.4", datetime.now(timezone.utc))
+
+        snapshots.sync(
+            {
+                str(primary.id): snapshots.values[str(primary.id)].model_copy(update={"model_cooldowns": {}}),
+                str(backup.id): snapshots.values[str(backup.id)],
+            },
+            local_until + timedelta(seconds=1),
+        )
+        assert "glm-5.4" not in snapshots.values[str(primary.id)].model_cooldowns
+
+        remote_only_until: Final = datetime.now(timezone.utc) + timedelta(seconds=20)
+        backup_remote: Final = backup.model_copy(
+            update={"model_cooldowns": (ModelCooldown(model="glm-5.4", retry_at=remote_only_until),)}
+        )
+        await reconcile(
+            FakeGatewayClient((primary, backup_remote)),
+            FakeDeploymentStore(desired_deployments((primary, backup_remote))),
+        )
+        assert snapshots.values[str(backup.id)].model_cooldowns["glm-5.4"] == remote_only_until
+        await reconcile(
+            FakeGatewayClient((primary, backup)),
+            FakeDeploymentStore(desired_deployments((primary, backup))),
+        )
+        assert "glm-5.4" not in snapshots.values[str(backup.id)].model_cooldowns
+    finally:
+        snapshots.replace(previous)

@@ -556,14 +556,17 @@ async def forward(
         1 if getattr(request.state, "account_pool_model_test", False) else 10,
     )
     max_attempts: Final = configured_attempts if allow_retry else 1
+    standard_accounting: Final = getattr(request.state, "account_pool_standard_accounting", False) is True
     bound_id: Final = (
-        resolution.sticky_account_id if not allow_failover and resolution.sticky_account_id else resolution.card_id
+        resolution.sticky_account_id
+        if not standard_accounting and not allow_failover and resolution.sticky_account_id
+        else resolution.card_id
     )
     scoped: Final = tuple(route for route in selected if route.account.id == bound_id)
     ordered: Final = (
         selected
         if resolution.sticky_account_id is not None and selected[0].account.id == resolution.sticky_account_id
-        else (*scoped, *(route for route in selected if route.account.id != resolution.card_id))
+        else (*scoped, *(route for route in selected if route.account.id != bound_id))
     )
     eligible: Final = (
         ordered if routing.fallback_enabled and (allow_failover or failover_ready)

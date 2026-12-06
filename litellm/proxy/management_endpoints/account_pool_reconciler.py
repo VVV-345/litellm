@@ -22,6 +22,7 @@ from litellm.proxy.management_endpoints.account_pool_native_routing import (
     RoutingQuota,
     RoutingQuotaWindow,
     RoutingSnapshot,
+    now_utc,
     snapshots,
 )
 from litellm.proxy.management_endpoints.account_pool_routing import (
@@ -392,7 +393,7 @@ def desired_deployments(environments: tuple[GatewayEnvironment, ...]) -> tuple[M
 
 async def reconcile(client: ManagerGatewayClient, store: DeploymentStore) -> bool:
     environments: Final = await client.list_environments()
-    snapshots.replace(
+    snapshots.sync(
         {
             str(environment.id): RoutingSnapshot(
                 policy_version=environment.policy_version,
@@ -416,7 +417,8 @@ async def reconcile(client: ManagerGatewayClient, store: DeploymentStore) -> boo
                 subscription_active_until=environment.quota.subscription_active_until,
             )
             for environment in environments
-        }
+        },
+        now_utc(),
     )
     desired: Final = desired_deployments(environments)
     current: Final = await store.list_managed()

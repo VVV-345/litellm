@@ -472,7 +472,7 @@ class GatewayService:
                 if request.failure_reason == "model_unavailable"
                 else 15
                 if request.failure_reason == "upstream_unavailable"
-                else 5
+                else 15
                 if request.failure_reason == "rate_limit"
                 else 0,
             ),
