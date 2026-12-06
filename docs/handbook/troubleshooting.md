@@ -17,8 +17,8 @@
 | 代理保存成功但仍连接失败 | 实际监听器、单卡 proxy_url、前置是否配置/存在、ISP 探测结果 | 入站路由和出站是两层；已配置失效前置不能静默绕过 | 查[代理手册](modules/proxies.md)，不关闭隔离或暴露控制端口 |
 | 额度未知、零额度或冷却残留 | 来源、观测时间、窗口重置点、每模型额度及独立运行时冷却 | 未知不是零，也不是可用；整卡与模型冷却不同 | 按[恢复手册](modules/quota.md)查询原操作及证据，避免重复兑换 |
 | 前端展示旧状态 | API 返回、权限、查询键、版本、保存结果与缓存失效 | 可能是缓存，也可能后台未完成 | 先查 [Dashboard/API](modules/dashboard-api.md)，不只靠刷新页面判成功 |
-| 两张卡同模型仍重复打同一张失败卡 | 卡片策略中的 `fallback_enabled`、`retryable_statuses`、`max_attempts` 及本地/Manager 冷却状态 | 旧卡片可能持久保存了 `fallback_enabled: false` 或遗漏 `529`；当前新默认已开启故障切换与 `408/429/500/502/503/504/529`，并在多卡耗尽时写入短冷却（瞬态 15 秒 / 不可用 60 秒） | 在卡片或策略中心开启「故障切换」、恢复推荐 7 项状态码并按需提高 `max_attempts` |
-| 卡片“日志费用”显示暂无可信金额或与参考估算不一致 | 部署自定义费率、`base_model` 与 `model_info.account_pool_price_reference` | 日志费用优先按部署覆写、`base_model` 和美元目录参考（如 `zai/*`、`moonshot/*`、`dashscope/*`）计价；国内人民币目录（`bigmodel.cn/*`）与套餐卡不会强行折算成美元入账 | 人民币站或套餐卡看原币「API 参考估算」；需按美元入账时在部署配置中显式填写美元费率或 `base_model` |
+| 两张卡同模型仍重复打同一张失败卡 | 卡片策略中的 `fallback_enabled`、`retryable_statuses`、`max_attempts`、`request_timeout_seconds` 及本地/Manager 冷却状态 | 旧卡片可能持久保存了 `fallback_enabled: false`、较短的单卡 `request_timeout_seconds`（会覆盖全局超时）或遗漏 `529`；当前新默认已开启故障切换与 `408/429/500/502/503/504/529`，多卡耗尽时写入 15 秒 / 60 秒短冷却且内部切卡会直接将旧会话粘性改绑到目标卡而非拒成 503 | 在卡片或策略中心开启「故障切换」、核对单卡超时与推荐 7 项状态码并按需提高 `max_attempts` |
+| 卡片“日志费用”显示暂无可信金额或与参考估算不一致 | 部署自定义费率、`base_model` 与 `model_info.account_pool_price_reference` | 日志费用优先按部署覆写、`base_model` 和美元目录参考（如 `zai/*`、`moonshot/*`、`dashscope/*`）计价；国内人民币目录（如 `bigmodel.cn/*`、`moonshot_cn/*`、`minimax_cn/*`、`volcengine/*`）、BaseLLM 人民币价与 OpenCode 公布价只进入「API 参考估算」，不强行折算成美元入账或改变网关计价 | 人民币站或套餐卡看原币「API 参考估算」；需按美元入账时在部署配置中显式填写美元费率或 `base_model` |
 | 反馈 CLI 连接失败或 401 | API 根地址、token 有效期、TLS、退出码 | 无法连接不等于没有反馈 | 明确报错，按[共享反馈工作流](../FEEDBACK_WORKFLOW.md)恢复授权，不改全局身份 |
 
 ## 只读健康检查的限度
