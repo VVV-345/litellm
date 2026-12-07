@@ -1180,6 +1180,29 @@ async def test_opencode_model_list_prices_are_kept_on_the_card_by_upstream_name(
     assert record.status is EnvironmentStatus.READY
 
 
+async def test_zero_cache_price_is_kept_and_non_finite_prices_are_dropped() -> None:
+    def model_list(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "application/json"}, content=b"""{"data": [
+            {"id": "free", "cost": {"text": {"input": {"price": 0}}, "output": {"price": 0}}},
+            {"id": "infinite-input", "cost": {"text": {"input": {"price": Infinity}}, "output": {"price": 1}}},
+            {"id": "infinite-output", "cost": {"text": {"input": {"price": 1}}, "output": {"price": Infinity}}},
+            {"id": "free-cache", "cost": {"text": {"input": {"price": 1, "cache": {"read": 0}}}, "output": {"price": 2}}},
+            {"id": "infinite", "cost": {"text": {"input": {"price": 0.5, "cache": {"read": Infinity}}}, "output": {"price": 1}}},
+            {"id": "not-a-number", "cost": {"text": {"input": {"price": 1}}, "output": {"price": NaN}}},
+            {"id": "infinite-write", "cost": {"text": {"input": {"price": 1, "cache": {"write": Infinity}}}, "output": {"price": 1}}}
+        ]}""")
+
+    record: Final = await _refreshed_compatible_card(model_list, _opencode_card("https://opencode.ai/zen/v1"))
+
+    assert record.available_models == (
+        "free", "infinite-input", "infinite-output", "free-cache", "infinite", "not-a-number", "infinite-write",
+    )
+    assert [price.model_dump() for price in record.published_prices] == [
+        {"model": "free", "input": 0.0, "output": 0.0, "cache_read": None, "cache_write": None},
+        {"model": "free-cache", "input": 1.0, "output": 2.0, "cache_read": 0.0, "cache_write": None},
+    ]
+
+
 @pytest.mark.parametrize("base_url", ("https://api.example.com/v1", "https://open.bigmodel.cn/api/paas/v4"))
 async def test_other_upstreams_reporting_cost_fields_are_not_priced(base_url: str) -> None:
     record: Final = await _refreshed_compatible_card(
