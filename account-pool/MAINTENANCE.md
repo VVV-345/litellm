@@ -579,7 +579,7 @@ Windows 上 psycopg 异步测试使用 Selector loop，原生异步子进程测�
 | OpenCode 通道与卡片契约单测 | `f600c14807`，`test_openai_compatible.py` 与 `test_contracts.py` | 100 项和 7 项通过 |
 | `openai_compatible.py` 类型标注 | `88fd55e27a`，直接对该文件运行 `basedpyright` | 修复 `_discover_models` 和 `_request_catalog_for_credential` 的返回类型后，诊断从 26 条降到 1 条，剩下的是既有的 `Final` 变量重新赋值 |
 | 后端变异测试 `mutmut` | 未运行 | 未验证：`mutmut` 3.5.0 的命令行拒绝在 Windows 上运行，本机没有 WSL 发行版，Docker Desktop 处于停止状态 |
-| 后端手工变异探测 | 自写脚本 `mutation_probe.py`，逐个改坏一处关键字、布尔值、数字、字符串或运算符后运行对应测试 | 见下表。它是 `mutmut` 的替身，算子集合不同，不能当作 `mutmut` 的分数 |
+| 后端手工变异探测 | 一次性脚本，未入库，逐个改坏一处关键字、布尔值、数字、字符串或运算符后运行对应测试 | 见下表。它是 `mutmut` 的替身，算子集合不同，不能当作 `mutmut` 的分数 |
 | 真实上游公布价 | 2026-12-07 直接请求 OpenCode 两个地址的 `/models` | `glm-5.3` 在 `zen/v1` 的输入、缓存读取、输出价为 0.56、0.104、1.76，在 `inference/go/v1` 为 1.4、0.26、4.4，与设计文档一致 |
 | 刷新脚本真实运行 | 2026-12-07 在独立检出里运行 `scripts/sync_basellm_reference_prices.py` | 成功，保留 79 个型号且价格不变，只有来源时间戳和校验值随上游更新而变化，该变化没有提交 |
 | 本机代理与页面验收 | 设计文档 curl 步骤 2 到 6 | 未验证：本机没有带真实卡片的 Manager 在运行，`.env` 里也没有这些厂商的 Key，无法产生真实用量 |
