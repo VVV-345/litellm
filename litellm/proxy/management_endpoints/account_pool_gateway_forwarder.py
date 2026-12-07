@@ -14,6 +14,7 @@ from contextlib import AsyncExitStack
 from functools import cache, reduce
 from types import MappingProxyType
 from typing import Final, Protocol, TypedDict, cast
+from urllib.parse import urlparse
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import anyio
@@ -1412,11 +1413,25 @@ async def execute(
             and asyncio.get_running_loop().time() < deadline
         )
         retry_connection: Final = next_id is not None and safe_connection
+        error_detail: Final = (
+            None
+            if disconnected
+            else _transport_error_detail(error, proxy_url=credential.proxy_url, secrets=(credential.api_key,))
+        )
+        if error_detail is not None:
+            verbose_proxy_logger.warning(
+                "Account pool upstream transport failure: account=%s status=%s code=%s detail=%s",
+                route.account.id,
+                status,
+                failure_code,
+                error_detail,
+            )
         attempt.outcome(
             status,
             "Downstream disconnected" if disconnected else "Upstream connection or response failed",
             stage="response" if attempt.started else "connection",
             upstream_code=failure_code,
+            detail=error_detail,
             failure_reason="upstream_unavailable" if safe_connection else None,
             retryable=retry_connection,
             switched_account=retry_connection and next_id != route.account.id,
@@ -1559,6 +1574,57 @@ def _safe_error_value(value: JsonValue, secrets: tuple[str, ...], key: str | Non
     if isinstance(value, dict):
         return {name: _safe_error_value(item, secrets, name) for name, item in value.items()}
     return value
+
+
+def _proxy_endpoint_label(proxy_url: str | None) -> str | None:
+    if not proxy_url:
+        return None
+    try:
+        parsed: Final = urlparse(proxy_url)
+        port: Final = parsed.port
+    except ValueError:
+        return None
+    hostname: Final = parsed.hostname
+    if not hostname:
+        return None
+    return f"{hostname}:{port}" if port is not None else hostname
+
+
+def _format_exception_text(error: BaseException, *, secrets: tuple[str, ...]) -> str:
+    collapsed: Final = " ".join(str(error).split())
+    scrubbed: Final = re.sub(r"(https?|socks5h?)://[^/\s@]+@", r"\1://[REDACTED]@", collapsed)
+    redacted: Final = reduce(
+        lambda text, secret: text.replace(secret, "[REDACTED]") if secret else text,
+        secrets,
+        redact_secrets(scrubbed),
+    )
+    return f"{error.__class__.__name__}: {redacted}" if redacted else error.__class__.__name__
+
+
+def _exception_chain(
+    error: BaseException | None,
+    *,
+    secrets: tuple[str, ...],
+    seen: frozenset[int] = frozenset(),
+    depth: int = 0,
+) -> tuple[str, ...]:
+    if error is None or id(error) in seen or depth >= 4:
+        return ()
+    part: Final = _format_exception_text(error, secrets=secrets)
+    rest: Final = _exception_chain(
+        error.__cause__,
+        secrets=secrets,
+        seen=seen | frozenset((id(error),)),
+        depth=depth + 1,
+    )
+    return rest if rest and rest[0] == part else (part, *rest)
+
+
+def _transport_error_detail(error: BaseException, *, proxy_url: str | None, secrets: tuple[str, ...]) -> str:
+    summary: Final = " <- ".join(_exception_chain(error, secrets=secrets))
+    proxy_label: Final = _proxy_endpoint_label(proxy_url)
+    detail: Final = f"{summary} (proxy={proxy_label})" if proxy_label else summary
+    return detail[:400]
 
 
 def public_response_headers(headers: httpx.Headers) -> dict[str, str]:

@@ -777,6 +777,54 @@ def test_connect_failure_marks_safe_failover_but_read_timeout_does_not(safe: boo
     assert len(control.acquisitions) == (2 if safe else 1)
 
 
+def test_connect_failure_records_redacted_transport_error_detail_and_proxy(monkeypatch) -> None:
+    from contextlib import asynccontextmanager
+
+    import litellm.proxy.management_endpoints.account_pool_gateway_forwarder as forwarder
+
+    @asynccontextmanager
+    async def mock_upstream_client(client: httpx.AsyncClient, _proxy: str | None):
+        yield client
+
+    monkeypatch.setattr(forwarder, "upstream_client", mock_upstream_client)
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        root_cause = OSError(
+            "[Errno -2] Name or service not known via http://secretuser:secretpass@host.docker.internal:7891 key=internal-secret"
+        )
+        raise httpx.ConnectError("All connection attempts failed", request=request) from root_cause
+
+    client, control = setup_gateway(upstream, retry=False, max_attempts=1)
+    proxy_candidate: Final = control.resolution.candidates[0].model_copy(
+        update={
+            "credentials": (
+                GatewayCredential(
+                    api_key="internal-secret",
+                    proxy_url="http://secretuser:secretpass@host.docker.internal:7891",
+                ),
+            ),
+        }
+    )
+    control.resolution = control.resolution.model_copy(update={"candidates": (proxy_candidate,)})
+
+    with client:
+        result = client.post(
+            "/v1/chat/completions",
+            json={"model": "model-a", "messages": [{"role": "user", "content": "hi"}]},
+            headers={"Authorization": f"Bearer {_KEY}"},
+        )
+
+    assert result.status_code == 502
+    assert result.json() == {"error": {"message": "Upstream connection or response failed"}}
+    detail: Final = control.finished[0].detail or ""
+    assert "ConnectError: All connection attempts failed" in detail
+    assert "OSError: [Errno -2] Name or service not known" in detail
+    assert "proxy=host.docker.internal:7891" in detail
+    assert "secretuser" not in detail
+    assert "secretpass" not in detail
+    assert "internal-secret" not in detail
+
+
 @pytest.mark.asyncio
 async def test_expired_shared_retry_deadline_does_not_start_another_upstream_attempt() -> None:
     import time

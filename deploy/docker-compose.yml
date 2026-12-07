@@ -68,6 +68,8 @@ services:
       INFISICAL_TOKEN: ${INFISICAL_TOKEN:-}
       NOVITA_API_KEY: ${NOVITA_API_KEY:-}
       INFINITY_API_KEY: ${INFINITY_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - account_pool_full_logs:/var/lib/litellm/full-logs
     depends_on:

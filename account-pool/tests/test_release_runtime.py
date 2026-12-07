@@ -43,6 +43,13 @@ def test_release_worker_uses_separate_exec_proxy_without_widening_manager_access
     assert "release-socket" not in services["litellm"]["networks"]
 
 
+def test_deploy_compose_grants_litellm_host_gateway_for_clash_proxies() -> None:
+    compose = yaml.safe_load((Path(__file__).parents[2] / "deploy/docker-compose.yml").read_text(encoding="utf-8"))
+    services = compose["services"]
+    assert "host.docker.internal:host-gateway" in services["litellm"].get("extra_hosts", [])
+    assert "host.docker.internal:host-gateway" in services["account-pool"].get("extra_hosts", [])
+
+
 def test_release_settings_accepts_private_release_proxy_but_manager_does_not(tmp_path: Path) -> None:
     from account_pool.config import Settings
 
