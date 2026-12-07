@@ -560,3 +560,40 @@ Windows 上 psycopg 异步测试使用 Selector loop，原生异步子进程测�
 | 前端手工变异探针 | 依次改坏 `basellmPrices.ts` 币种过滤、分档标签边界与 `modelPriceCatalog.ts` 人民币来源顺序 | 3 次探针均使对应 Vitest 单测变红（1/8、2/8、1/8 失败），全部还原后复跑 35 项全绿 |
 | 后端变异测试 `mutmut` | `.venv/Scripts/python.exe -m mutmut --version` | 未验证（`.venv` 未安装 `mutmut`，报 `No module named mutmut`） |
 | 本机真实代理与页面 curl 验收 | 任务 9 第 3 步真实代理与线上调用 | 未验证（本轮未启动本机代理或消费真实上游额度；`.superpowers/sdd/2026-12-06-account-pool-reference-prices/progress.md` 中 2026-12-06 `sync_basellm_reference_prices.py` 实跑仅作历史记录） |
+
+## 2026-12-07 参考价来源整体验证
+
+本节记录 `docs/superpowers/plans/2026-12-06-account-pool-reference-prices.md` 任务 9 的结果，范围是该计划从 `5f96f84954` 到 `f600c14807` 的提交。全部只做本地提交，未执行 `git push`。静态检查和变异探测在 `42c752515f` 的独立检出里运行，因为主目录当时有另一个会话未提交的改动；之后的三个提交只涉及 Python 标注和测试，已在主目录单独验证
+
+### 验证记录
+
+| 检查 | 提交或范围 | 结果 |
+| --- | --- | --- |
+| 快速发布门禁 | `42c752515f` 的独立检出，`scripts/verify_release_gate.py --mode quick --base "a4d8a9d374~1"` | 10 项全部通过，含 `ruff-check`、`ruff-strict-gate` 和 `type-discipline-gate` |
+| 前端源码类型与测试类型 | `42c752515f` 的独立检出，`npx tsc --noEmit --incremental false` 与 `npm run test:types` | `tsc` 0 错误；`test:types` 3 文件 7 项通过 |
+| 前端 ESLint 与 Knip | `42c752515f` 的独立检出，对本计划涉及的 20 个 TS 与 TSX 文件运行 `eslint`，全量运行 `npx knip --reporter json` | ESLint 0 错误、19 条警告（复杂度和内联对象提示）；Knip 报出的 262 条既有问题里没有一条落在本计划的文件上 |
+| 前端生产构建 | `42c752515f` 的独立检出，`npm run build` | 通过。通过目录联接借用 `node_modules` 时 Turbopack 找不到 `next` 包，改为复制依赖后通过 |
+| 生成接口类型 | 本机运行 `npm run gen:api` | 未通过：生成结果会丢掉 11 个已有接口并让 `in_flight` 变成必填，所以 `schema.d.ts` 只手工并入了公布价相关部分（`f2c30a1b28`），需要在所有路由都能导入的环境里重新生成一次 |
+| 代理卡片接口单测 | `0b340f3fa6`，`tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py` | 94 项通过。`test_browser_websocket_forwards_derived_relay_auth_header` 在本机时过时不过，已排除，它与卡片响应模型无关 |
+| BaseLLM 刷新脚本单测 | `1c9671e7e0`，`tests/test_litellm/test_sync_basellm_reference_prices.py` | 20 项通过 |
+| OpenCode 通道与卡片契约单测 | `f600c14807`，`test_openai_compatible.py` 与 `test_contracts.py` | 100 项和 7 项通过 |
+| `openai_compatible.py` 类型标注 | `88fd55e27a`，直接对该文件运行 `basedpyright` | 修复 `_discover_models` 和 `_request_catalog_for_credential` 的返回类型后，诊断从 26 条降到 1 条，剩下的是既有的 `Final` 变量重新赋值 |
+| 后端变异测试 `mutmut` | 未运行 | 未验证：`mutmut` 3.5.0 的命令行拒绝在 Windows 上运行，本机没有 WSL 发行版，Docker Desktop 处于停止状态 |
+| 后端手工变异探测 | 自写脚本 `mutation_probe.py`，逐个改坏一处关键字、布尔值、数字、字符串或运算符后运行对应测试 | 见下表。它是 `mutmut` 的替身，算子集合不同，不能当作 `mutmut` 的分数 |
+| 真实上游公布价 | 2026-12-07 直接请求 OpenCode 两个地址的 `/models` | `glm-5.3` 在 `zen/v1` 的输入、缓存读取、输出价为 0.56、0.104、1.76，在 `inference/go/v1` 为 1.4、0.26、4.4，与设计文档一致 |
+| 刷新脚本真实运行 | 2026-12-07 在独立检出里运行 `scripts/sync_basellm_reference_prices.py` | 成功，保留 79 个型号且价格不变，只有来源时间戳和校验值随上游更新而变化，该变化没有提交 |
+| 本机代理与页面验收 | 设计文档 curl 步骤 2 到 6 | 未验证：本机没有带真实卡片的 Manager 在运行，`.env` 里也没有这些厂商的 Key，无法产生真实用量 |
+
+手工变异探测的结果：
+
+| 文件 | 变异数 | 被杀死 | 说明 |
+| --- | --- | --- | --- |
+| `scripts/sync_basellm_reference_prices.py` | 135 | 94（69.6%） | 补了三个测试后，价格为 0 的型号、价格写成文字、下载地址这三类漏洞都已堵上。存活的多数是帮助文字、输出顺序这类改了结果不变的变异，真实下载函数和「禁止改动」开关没有测试 |
+| `account-pool/account_pool/channels/openai_compatible.py` | 278 | 196（70.5%） | 整个文件的比例，存活的集中在本次没有改动的旧代码 |
+| `account-pool/account_pool/provider_families.py` | 144 | 39（27.1%） | 本次新增两行上的 6 个变异全部被杀死；比例低是因为文件里原有的展示名称和说明文字一直没有测试 |
+| `account-pool/account_pool/domain.py` 中本次改动的行 | 10 | 10（100%） | 补了 `test_zero_cache_price_is_kept_and_non_finite_prices_are_dropped` 之后全部被杀死 |
+| `account-pool/account_pool/domain.py` 整个文件 | 441 | 未跑完 | 每轮测试要 30 到 130 秒，全部跑完预计超过一个半小时，本次只跑了上面一行 |
+
+探测脚本在机器负载高时可能把无关原因导致的测试失败算作「被杀死」，同一文件两次运行的杀死数相差 5 个，所以上表的比例应当看作下限的参考，而不是精确分数。按设计文档 90% 的目标，这四个文件都没有达到
+
+独立审查由一个没有参与实现的审查员完成，没有发现严重问题。一项重要问题（上面两个函数的返回类型标注）已经修复，三项小问题记在最终汇报里，没有处理
