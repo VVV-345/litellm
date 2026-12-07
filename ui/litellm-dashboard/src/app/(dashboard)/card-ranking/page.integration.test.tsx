@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import Ranking from "./page";
+import { buildRankingCsv } from "./cardRankingUtils";
 
 const { auth, environments, stats } = vi.hoisted(() => ({ auth: vi.fn(), environments: vi.fn(), stats: vi.fn() }));
 vi.mock("@/app/(dashboard)/hooks/useAuthorized", () => ({ default: auth }));
@@ -17,20 +18,37 @@ const renderPage = () =>
       <Ranking />
     </QueryClientProvider>,
   );
-const card = (id: string, provider_family: string, quota: number | null) => ({
+const card = (
+  id: string,
+  provider_family: string,
+  quota: number | null,
+  extra: Partial<{
+    status: string;
+    enabled: boolean;
+    enabled_models: string[];
+    proxy_mode: string;
+    proxy_profile_id: string | null;
+    last_error: string | null;
+    weekly: number;
+  }> = {},
+) => ({
   id,
   name: id,
   supplier: "openai_compatible",
   provider_family,
-  status: "ready",
-  enabled_models: ["sample-model"],
+  status: extra.status ?? "ready",
+  enabled: extra.enabled ?? true,
+  proxy_mode: extra.proxy_mode ?? "default_gateway",
+  proxy_profile_id: extra.proxy_profile_id ?? null,
+  last_error: extra.last_error ?? null,
+  enabled_models: extra.enabled_models ?? ["sample-model"],
   quota: {
     windows:
       quota == null
         ? []
         : [
             { name: "5 hour", window_minutes: 300, remaining_percent: quota },
-            { name: "Weekly", window_minutes: 10080, remaining_percent: 0 },
+            { name: "Weekly", window_minutes: 10080, remaining_percent: extra.weekly ?? 0 },
           ],
     observed_at: new Date().toISOString(),
   },
@@ -78,7 +96,7 @@ describe("card ranking", () => {
     stats.mockRejectedValue(new Error("unavailable"));
     renderPage();
     expect(await screen.findByRole("alert")).toHaveTextContent("Request statistics are unavailable");
-    expect(within(screen.getByRole("row", { name: /First/ })).getAllByText("—")).toHaveLength(2);
+    expect(within(screen.getByRole("row", { name: /First/ })).getAllByText("—")).toHaveLength(4);
   });
 
   it("keeps providers together without losing the request order within each provider", async () => {
@@ -93,6 +111,107 @@ describe("card ranking", () => {
     await user.click(screen.getByRole("checkbox", { name: "Group by provider" }));
     expect(names()).toEqual(["First", "Second", "Third"]);
   });
+
+  it("supports search, model, status, quota filters, presets, expandable details, and CSV formula safety", async () => {
+    const user = userEvent.setup();
+    environments.mockResolvedValue([
+      card("Alpha-GLM", "glm", 15, { enabled_models: ["glm-5.4", "glm-5.3"], status: "error", last_error: "502 upstream", weekly: 10 }),
+      card("Beta-GLM", "glm", 85, { enabled_models: ["glm-5.4"], proxy_mode: "profile", proxy_profile_id: "clash-gateway-7891", weekly: 90 }),
+      card("Gamma-Kimi", "kimi_code", 65, { enabled_models: ["kimi-k2"], enabled: false, weekly: 90 }),
+    ]);
+    stats.mockResolvedValue({
+      cards: [
+        {
+          card_id: "Alpha-GLM",
+          total_requests: 10,
+          succeeded_requests: 6,
+          failed_requests: 4,
+          retried_requests: 1,
+          average_duration_ms: 420,
+          input_tokens: 1200,
+          output_tokens: 300,
+          cache_rate: 0.25,
+          total_cost_usd: 0.0125,
+        },
+        {
+          card_id: "Beta-GLM",
+          total_requests: 20,
+          succeeded_requests: 20,
+          failed_requests: 0,
+          average_duration_ms: 150,
+          input_tokens: 4000,
+          output_tokens: 1000,
+        },
+      ],
+    });
+
+    renderPage();
+    await screen.findByText("150 ms");
+    expect(names()).toEqual(["Beta-GLM", "Alpha-GLM", "Gamma-Kimi"]);
+
+    // Search filter matches model or name
+    await user.type(screen.getByRole("textbox", { name: "Search cards" }), "kimi-k2");
+    expect(names()).toEqual(["Gamma-Kimi"]);
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect(names()).toEqual(["Beta-GLM", "Alpha-GLM", "Gamma-Kimi"]);
+
+    // Active only + status + quota filters
+    await user.click(screen.getByRole("checkbox", { name: "Active only" }));
+    expect(names()).toEqual(["Beta-GLM", "Alpha-GLM"]);
+    await user.selectOptions(screen.getByRole("combobox", { name: "Status" }), "error");
+    expect(names()).toEqual(["Alpha-GLM"]);
+    await user.selectOptions(screen.getByRole("combobox", { name: "Status" }), "");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Quota" }), "short_low");
+    expect(names()).toEqual(["Alpha-GLM"]);
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+
+    // Preset switching & expanding detail row + filtering by model chip
+    await user.click(screen.getByRole("button", { name: "Attention needed" }));
+    expect(names()).toEqual(["Alpha-GLM"]);
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+
+    await user.click(screen.getByRole("button", { name: "Expand details for Alpha-GLM" }));
+    expect(await screen.findByText(/502 upstream/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Filter by model glm-5.3" }));
+    expect(names()).toEqual(["Alpha-GLM"]);
+
+    // CSV formula-injection escaping check
+    const csv = buildRankingCsv(
+      [
+        {
+          card: card("=cmd|' /C calc'!A0", "glm", 50) as never,
+          counts: undefined,
+          quota: { observed_at: null, plan_type: null, windows: [], balances: [] } as never,
+          shortWindow: undefined,
+          weeklyWindow: undefined,
+          allWindows: [],
+          kind: "glm",
+          name: "=SUM(A1)",
+          provider: "GLM",
+          proxyLabel: "Default",
+          status: "Ready",
+          short: 50,
+          weekly: 80,
+          successRate: 100,
+          succeeded: 5,
+          failed: 0,
+          retried: 0,
+          duration: 120,
+          requests: 5,
+          tokens: 500,
+          inputTokens: 400,
+          outputTokens: 100,
+          cacheRate: null,
+          costUsd: null,
+          needsAttention: false,
+        },
+      ],
+      ["Name", "ID", "Provider", "Proxy", "5h", "Weekly", "Success", "Duration", "Requests", "Succeeded", "Failed", "Tokens", "Status", "Models"],
+    );
+    expect(csv.startsWith("\uFEFF")).toBe(true);
+    expect(csv).toContain("\"'=SUM(A1)\"");
+  });
+
   it("does not query for view-only users", async () => {
     auth.mockReturnValue({ accessToken: "token", userRole: "Admin", isViewOnly: true });
     renderPage();
