@@ -61,10 +61,16 @@ def complete_text(payload: dict[str, JsonValue], mode: Literal["chat", "response
     )
 
 
+_INFER_TIMEOUT_SECONDS: Final = 60
+_TRANSIENT_HTTP_STATUSES: Final = frozenset({502, 503})
+_TRANSIENT_ERRORS: Final = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError)
+
+
 @dataclass(frozen=True, slots=True)
 class AutomationWorker:
     runtime: ComposeRuntime
     http: httpx.AsyncClient
+    retry_delay_seconds: float = 1.0
 
     @property
     def image(self) -> str | None:
@@ -170,6 +176,7 @@ class AutomationWorker:
     async def _infer(
         self, endpoint: GatewayEnvironment, model: str, mode: Literal["chat", "responses"]
     ) -> tuple[bool, str]:
+        transient_retried = False
         for budget in (256, 2048):
             payload = {
                 "model": model,
@@ -181,34 +188,48 @@ class AutomationWorker:
                     else {"input": "Hello. Reply briefly with Hello.", "max_output_tokens": budget, "store": False}
                 ),
             }
-            try:
-                response = await self.http.post(
-                    endpoint.api_base + ("/chat/completions" if mode == "chat" else "/responses"),
-                    json=payload,
-                    headers={"Authorization": f"Bearer {endpoint.api_key}"},
-                    timeout=30,
-                    follow_redirects=False,
-                )
-                if not response.is_success:
-                    return False, f"HTTP {response.status_code}"
-                if len(response.content) > 1024 * 1024:
-                    return False, "响应过大"
-                body = TypeAdapter(dict[str, JsonValue]).validate_json(response.content)
-                if complete_text(body, mode):
-                    return True, "通过"
-                truncated = (
-                    any(choice.get("finish_reason") == "length" for choice in _objects(body.get("choices")))
-                    if mode == "chat"
-                    else body.get("status") == "incomplete" and any(
-                        item.get("reason") == "max_output_tokens" for item in _objects((body.get("incomplete_details"),))
+            while True:
+                try:
+                    response = await self.http.post(
+                        endpoint.api_base + ("/chat/completions" if mode == "chat" else "/responses"),
+                        json=payload,
+                        headers={"Authorization": f"Bearer {endpoint.api_key}"},
+                        timeout=_INFER_TIMEOUT_SECONDS,
+                        follow_redirects=False,
                     )
-                )
-                if not truncated:
-                    return False, "未返回完整文本"
-                if budget == 2048:
-                    return False, "输出预算不足，响应被截断；可仅重试验收，不代表凭据失效"
-            except httpx.HTTPError:
-                return False, "网络错误或超时，结果未知"
-            except ValueError:
-                return False, "响应格式无效"
+                    if response.status_code in _TRANSIENT_HTTP_STATUSES and not transient_retried:
+                        transient_retried = True
+                        if self.retry_delay_seconds > 0:
+                            await asyncio.sleep(self.retry_delay_seconds)
+                        continue
+                    if not response.is_success:
+                        return False, f"HTTP {response.status_code}"
+                    if len(response.content) > 1024 * 1024:
+                        return False, "响应过大"
+                    body = TypeAdapter(dict[str, JsonValue]).validate_json(response.content)
+                    if complete_text(body, mode):
+                        return True, "通过"
+                    truncated = (
+                        any(choice.get("finish_reason") == "length" for choice in _objects(body.get("choices")))
+                        if mode == "chat"
+                        else body.get("status") == "incomplete" and any(
+                            item.get("reason") == "max_output_tokens" for item in _objects((body.get("incomplete_details"),))
+                        )
+                    )
+                    if not truncated:
+                        return False, "未返回完整文本"
+                    if budget == 2048:
+                        return False, "输出预算不足，响应被截断；可仅重试验收，不代表凭据失效"
+                    break
+                except _TRANSIENT_ERRORS:
+                    if not transient_retried:
+                        transient_retried = True
+                        if self.retry_delay_seconds > 0:
+                            await asyncio.sleep(self.retry_delay_seconds)
+                        continue
+                    return False, "网络错误或超时，结果未知"
+                except httpx.HTTPError:
+                    return False, "网络错误或超时，结果未知"
+                except ValueError:
+                    return False, "响应格式无效"
         raise AssertionError("unreachable model budget state")

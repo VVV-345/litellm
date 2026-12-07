@@ -1738,3 +1738,575 @@ async def test_resume_accepts_callback_received_from_worker(memory_execution) ->
         result: Final = await resilient_runner.action(submitted.value.id, "resume")
         assert isinstance(result, Success)
         assert result.value.stage == "callback_pending"
+
+
+def _make_runtime(tmp_path: Path, starts: list[object], removals: list[object]):
+    import json
+
+    from account_pool.compose_runtime import ComposeRuntime
+    from test_account_pool import _settings
+
+    class FakeAutomationComposeRuntime(ComposeRuntime):
+        async def oauth_worker_check(self, args: tuple[str, ...], *, stdin: str | None = None) -> str:
+            if args[0] == "self-check":
+                return json.dumps({"healthy": True, "sdk": "0.5.9", "browser": "firefox", "elapsed_ms": 12})
+            locale = "en-US" if args[1] == "US" else args[1]
+            return json.dumps({
+                "version": "camoufox-0.5.9",
+                "locale": locale,
+                "fingerprint": json.dumps({"ua": "fixture-agent"}),
+                "os": args[2],
+            })
+
+        async def start_oauth_browser(self, session, **kwargs):
+            starts.append(session.id)
+
+        async def remove_oauth_browser(self, session_id):
+            removals.append(session_id)
+
+    settings = _settings(tmp_path).model_copy(update={"oauth_browser_image": IMAGE})
+    return FakeAutomationComposeRuntime(settings, EnvironmentSecretDeriver("s" * 32))
+
+
+async def _async_fenced(store: MemoryAutomationStore, fn) -> frozenset[str]:
+    return fn((await store.read()).jobs)
+
+
+async def _make_envs(first, *rest) -> MemoryRepository:
+    envs: Final = MemoryRepository(first)
+    for item in rest:
+        await envs.save(item)
+    return envs
+
+
+def _test_card(**updates):
+    return _record(status=EnvironmentStatus.AWAITING_AUTHORIZATION, auth_file_name=None).model_copy(
+        update={"proxy_profile_id": "ordinary-proxy", **updates}
+    )
+
+
+@pytest.mark.asyncio
+async def test_fenced_cleanup_failure_does_not_block_other_card_auto_or_manual_login(tmp_path: Path) -> None:
+    from account_pool.controlled_oauth_browser import ControlledOAuthBrowser
+    from account_pool.domain import utc_now
+    from account_pool.oauth_automation.models import AutomationSettings
+    from account_pool.oauth_automation.runner import AutomationRunner, fenced_operations, operation
+    from account_pool.oauth_automation.worker import AutomationWorker
+    from account_pool.oauth_browser import OAuthBrowserSessionService, OAuthBrowserSessionStatus
+    from account_pool.service import EnvironmentService
+    from account_pool.shared.result import FailureCode
+    from test_account_pool import FakeRuntime, _fake_channels, _settings
+    from test_oauth_browser_api import MemoryBrowserSessions
+
+    now: Final = utc_now()
+    card_a: Final = _test_card(name="Card A", updated_at=now)
+    card_b: Final = _test_card(id=uuid4(), name="Card B", updated_at=now)
+    card_c: Final = _test_card(id=uuid4(), name="Card C", updated_at=now)
+    envs: Final = await _make_envs(card_a, card_b, card_c)
+    profiles: Final = StaticProfiles("http://ordinary-proxy.test:8080")
+    sessions: Final = OAuthBrowserSessionService(
+        MemoryBrowserSessions.create(), fingerprint_key=b"test-only-automation-browser-key", clock=lambda: now
+    )
+    starts: Final[list[object]] = []
+    removals: Final[list[object]] = []
+    browser_runtime: Final = _make_runtime(tmp_path, starts, removals)
+
+    cli: Final = FakeCLIProxy()
+    fake_runtime: Final = FakeRuntime()
+    ownership: Final = CredentialOwnership()
+    manager: Final = EnvironmentService(
+        settings=_settings(tmp_path),
+        repository=envs,
+        runtime=fake_runtime,
+        cli_proxy=cli,
+        proxy_profiles=profiles,
+        secrets=EnvironmentSecretDeriver("s" * 32),
+        channels=_fake_channels(fake_runtime, cli),
+        ownership=ownership,
+    )
+
+    async def failing_cancel(environment_id, *, operation_id=None):
+        if environment_id == card_a.id:
+            return Failure(FailureCode.UPSTREAM, "upstream cancel failure")
+        return Success(None)
+
+    setattr(manager, "cancel_oauth_session", failing_cancel)
+
+    worker_http: Final = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, json={"status": "running", "reason": None, "expires_at": (now + timedelta(minutes=5)).isoformat()}
+            )
+        )
+    )
+    try:
+        store: Final = MemoryAutomationStore()
+        worker: Final = AutomationWorker(browser_runtime, worker_http, retry_delay_seconds=0)
+        registry: Final = AutomationRegistry(
+            store, envs, worker, manager._secrets, ownership, profiles, FixtureLocationProbe()
+        )
+        await registry.create_profile(ProfileInput(name="profile-a"))
+        await registry.create_profile(ProfileInput(name="profile-b"))
+        checked: Final = await registry.self_check()
+        await registry.save_settings(AutomationSettings(enabled=True), checked.value.version)
+
+        started_a: Final = await sessions.start(card_a.id, card_a.proxy_profile_id, "http://ordinary-proxy.test:8080")
+        assert isinstance(started_a, Success)
+        session_a_id: Final = started_a.value.session.id
+        sub_a: Final = await registry.submit(JobInput(id=uuid4(), environment_id=card_a.id, credentials=CREDENTIAL))
+        sub_b: Final = await registry.submit(
+            JobInput(
+                id=uuid4(),
+                environment_id=card_b.id,
+                credentials="two@example.test----test-only-password----GEZDGNBVGY3TQOJQ",
+            )
+        )
+        assert isinstance(sub_a, Success) and isinstance(sub_b, Success)
+        async with registry.repository.transaction() as tx:
+            job_a, job_b = tx.snapshot.jobs
+            finished_a: Final = job_a.model_copy(
+                update={
+                    "cleanup_pending": True,
+                    "session_ciphertext": "enc",
+                    "item": job_a.item.model_copy(
+                        update={"stage": "failed", "message": "登录失败", "browser_session_id": session_a_id}
+                    ),
+                }
+            )
+            queued_a2: Final = job_a.model_copy(
+                update={"item": job_a.item.model_copy(update={"id": uuid4()})}
+            )
+            await tx.save(tx.snapshot.model_copy(update={"jobs": (finished_a, queued_a2, job_b)}))
+        current_a: Final = await envs.get(card_a.id)
+        assert current_a is not None
+        locked_a: Final = await envs.save_if_version(
+            current_a.model_copy(
+                update={
+                    "version": current_a.version + 1,
+                    "oauth_automation_operation": operation(finished_a),
+                    "oauth_state": "oauth-state-a",
+                    "oauth_state_consumed_at": None,
+                }
+            ),
+            current_a.version,
+        )
+        assert locked_a is not None
+
+        browser: Final = ControlledOAuthBrowser(
+            envs,
+            profiles,
+            sessions,
+            browser_runtime,
+            manager,
+            ownership,
+            fenced_operations=lambda: _async_fenced(store, fenced_operations),
+        )
+        runner: Final = AutomationRunner(registry, browser, worker, clock=lambda: now)
+        await runner.run_once()
+
+        jobs_after: Final = (await registry.repository.read()).jobs
+        assert jobs_after[0].browser_fenced is True
+        assert jobs_after[0].cleanup_pending is True
+        assert "旧浏览器已停止，不影响其他卡排队" in jobs_after[0].item.message
+        assert session_a_id in removals
+        cleaned_a: Final = await sessions.get(session_a_id)
+        assert cleaned_a is not None and cleaned_a.status is OAuthBrowserSessionStatus.CANCELLED
+        # Queued job on card_a keeps explicit same-card wait reason instead of head-of-line blocking card_b.
+        assert jobs_after[1].item.stage == "queued"
+        assert "锁释放" in jobs_after[1].item.message
+        assert jobs_after[2].item.stage == "running"
+
+        manual_other_while_running: Final = await browser.start(card_c.id, automation=None)
+        assert isinstance(manual_other_while_running, Failure)
+        await runner.action(jobs_after[2].item.id, "cancel")
+        await runner.run_once()
+        manual_other_while_fenced_only: Final = await browser.start(card_c.id, automation=None)
+        assert isinstance(manual_other_while_fenced_only, Success)
+        manual_same: Final = await browser.start(card_a.id, automation=None)
+        assert isinstance(manual_same, Failure) and "自动化" in manual_same.message
+    finally:
+        await worker_http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reclaims_orphan_automation_lock_and_expired_browser_session(tmp_path: Path) -> None:
+    from account_pool.controlled_oauth_browser import ControlledOAuthBrowser
+    from account_pool.domain import utc_now
+    from account_pool.oauth_automation.models import AutomationSettings
+    from account_pool.oauth_automation.runner import AutomationRunner
+    from account_pool.oauth_automation.worker import AutomationWorker
+    from account_pool.oauth_browser import OAuthBrowserSessionService, OAuthBrowserSessionStatus
+    from account_pool.service import EnvironmentService
+    from test_account_pool import FakeRuntime, _fake_channels, _settings
+    from test_oauth_browser_api import MemoryBrowserSessions
+
+    now: Final = utc_now()
+    card_orphan: Final = _test_card(
+        oauth_automation_operation="automation:deadbeef000000000000000000000001:1"
+    )
+    card_manual: Final = _test_card(
+        id=uuid4(), oauth_automation_operation="manual:keep-lock"
+    )
+    card_target: Final = _test_card(id=uuid4())
+    envs: Final = await _make_envs(card_orphan, card_manual, card_target)
+    profiles: Final = StaticProfiles("http://ordinary-proxy.test:8080")
+    sessions_repo: Final = MemoryBrowserSessions.create()
+    sessions: Final = OAuthBrowserSessionService(
+        sessions_repo, fingerprint_key=b"test-only-automation-browser-key", clock=lambda: now
+    )
+    started_old: Final = await sessions.start(card_orphan.id, card_orphan.proxy_profile_id, "http://ordinary-proxy.test:8080")
+    assert isinstance(started_old, Success)
+    expired_session: Final = started_old.value.session.model_copy(update={"expires_at": now - timedelta(seconds=5)})
+    sessions_repo.sessions[expired_session.id] = expired_session
+
+    starts: Final[list[object]] = []
+    removals: Final[list[object]] = []
+    browser_runtime: Final = _make_runtime(tmp_path, starts, removals)
+
+    cli: Final = FakeCLIProxy()
+    fake_runtime: Final = FakeRuntime()
+    ownership: Final = CredentialOwnership()
+    manager: Final = EnvironmentService(
+        settings=_settings(tmp_path),
+        repository=envs,
+        runtime=fake_runtime,
+        cli_proxy=cli,
+        proxy_profiles=profiles,
+        secrets=EnvironmentSecretDeriver("s" * 32),
+        channels=_fake_channels(fake_runtime, cli),
+        ownership=ownership,
+    )
+    worker_http: Final = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, json={"status": "running", "reason": None, "expires_at": (now + timedelta(minutes=5)).isoformat()}
+            )
+        )
+    )
+    try:
+        store: Final = MemoryAutomationStore()
+        worker: Final = AutomationWorker(browser_runtime, worker_http, retry_delay_seconds=0)
+        registry: Final = AutomationRegistry(
+            store, envs, worker, manager._secrets, ownership, profiles, FixtureLocationProbe()
+        )
+        await registry.create_profile(ProfileInput(name="profile-target"))
+        checked: Final = await registry.self_check()
+        await registry.save_settings(AutomationSettings(enabled=True), checked.value.version)
+        submitted: Final = await registry.submit(
+            JobInput(id=uuid4(), environment_id=card_target.id, credentials=CREDENTIAL)
+        )
+        assert isinstance(submitted, Success)
+
+        browser: Final = ControlledOAuthBrowser(
+            envs, profiles, sessions, browser_runtime, manager, ownership
+        )
+        runner: Final = AutomationRunner(registry, browser, worker, clock=lambda: now)
+        await runner.run_once()
+
+        assert (await envs.get(card_orphan.id)).oauth_automation_operation is None
+        assert (await envs.get(card_manual.id)).oauth_automation_operation == "manual:keep-lock"
+        expired_after: Final = await sessions.get(expired_session.id)
+        assert expired_after is not None and expired_after.status is OAuthBrowserSessionStatus.EXPIRED
+        assert expired_session.id in removals
+        # card_manual still holds a non-automation lock, so queued job updates its message instead of silently stalling.
+        queued_view: Final = (await registry.view()).jobs[0]
+        assert queued_view.stage == "queued"
+        assert "释放授权锁" in queued_view.message
+    finally:
+        await worker_http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_queued_job_surfaces_live_session_wait_reason_and_unblocks_after_expiry(tmp_path: Path) -> None:
+    from account_pool.controlled_oauth_browser import ControlledOAuthBrowser
+    from account_pool.domain import utc_now
+    from account_pool.oauth_automation.models import AutomationSettings
+    from account_pool.oauth_automation.runner import AutomationRunner
+    from account_pool.oauth_automation.worker import AutomationWorker
+    from account_pool.oauth_browser import OAuthBrowserSessionService, OAuthBrowserSessionStatus
+    from account_pool.service import EnvironmentService
+    from test_account_pool import FakeRuntime, _fake_channels, _settings
+    from test_oauth_browser_api import MemoryBrowserSessions
+
+    current_time = utc_now()
+    card_a: Final = _test_card()
+    card_b: Final = _test_card(id=uuid4())
+    envs: Final = await _make_envs(card_a, card_b)
+    profiles: Final = StaticProfiles("http://ordinary-proxy.test:8080")
+    sessions_repo: Final = MemoryBrowserSessions.create()
+    sessions: Final = OAuthBrowserSessionService(
+        sessions_repo, fingerprint_key=b"test-only-automation-browser-key", clock=lambda: current_time
+    )
+    live_grant: Final = await sessions.start(card_a.id, card_a.proxy_profile_id, "http://ordinary-proxy.test:8080")
+    assert isinstance(live_grant, Success)
+    await sessions.transition(live_grant.value.session.id, OAuthBrowserSessionStatus.ACTIVE)
+
+    starts: Final[list[object]] = []
+    removals: Final[list[object]] = []
+    browser_runtime: Final = _make_runtime(tmp_path, starts, removals)
+
+    cli: Final = FakeCLIProxy()
+    fake_runtime: Final = FakeRuntime()
+    ownership: Final = CredentialOwnership()
+    manager: Final = EnvironmentService(
+        settings=_settings(tmp_path),
+        repository=envs,
+        runtime=fake_runtime,
+        cli_proxy=cli,
+        proxy_profiles=profiles,
+        secrets=EnvironmentSecretDeriver("s" * 32),
+        channels=_fake_channels(fake_runtime, cli),
+        ownership=ownership,
+    )
+    worker_http: Final = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={"status": "running", "reason": None, "expires_at": (current_time + timedelta(minutes=5)).isoformat()},
+            )
+        )
+    )
+    try:
+        store: Final = MemoryAutomationStore()
+        worker: Final = AutomationWorker(browser_runtime, worker_http, retry_delay_seconds=0)
+        registry: Final = AutomationRegistry(
+            store, envs, worker, manager._secrets, ownership, profiles, FixtureLocationProbe()
+        )
+        await registry.create_profile(ProfileInput(name="profile-b"))
+        checked: Final = await registry.self_check()
+        await registry.save_settings(AutomationSettings(enabled=True), checked.value.version)
+        await registry.submit(JobInput(id=uuid4(), environment_id=card_b.id, credentials=CREDENTIAL))
+
+        browser: Final = ControlledOAuthBrowser(
+            envs, profiles, sessions, browser_runtime, manager, ownership
+        )
+        runner: Final = AutomationRunner(registry, browser, worker, clock=lambda: current_time)
+        await runner.run_once()
+        waiting_active: Final = (await registry.view()).jobs[0]
+        assert waiting_active.stage == "queued"
+        assert "starting" in waiting_active.message and "600 秒" in waiting_active.message
+
+        await sessions.transition(live_grant.value.session.id, OAuthBrowserSessionStatus.CALLBACK_PENDING)
+        await runner.run_once()
+        waiting: Final = (await registry.view()).jobs[0]
+        assert waiting.stage == "queued"
+        assert "回调完成" in waiting.message and "秒" in waiting.message
+
+        current_time = live_grant.value.session.expires_at + timedelta(seconds=1)
+        await runner.run_once()
+        assert (await registry.view()).jobs[0].stage == "running"
+    finally:
+        await worker_http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_validate_surfaces_redacted_credential_error_summary(tmp_path: Path, caplog) -> None:
+    from account_pool.controlled_oauth_browser import ControlledOAuthBrowser
+    from account_pool.domain import utc_now
+    from account_pool.oauth_automation.models import AutomationSettings
+    from account_pool.oauth_automation.runner import AutomationRunner, operation
+    from account_pool.oauth_automation.worker import AutomationWorker
+    from account_pool.oauth_browser import OAuthBrowserSessionService
+    from account_pool.service import EnvironmentService
+    from test_account_pool import FakeRuntime, _fake_channels, _settings
+    from test_oauth_browser_api import MemoryBrowserSessions
+
+    now: Final = utc_now()
+    card: Final = _test_card()
+    envs: Final = MemoryRepository(card)
+    profiles: Final = StaticProfiles("http://ordinary-proxy.test:8080")
+    sessions: Final = OAuthBrowserSessionService(
+        MemoryBrowserSessions.create(), fingerprint_key=b"test-only-automation-browser-key"
+    )
+    starts: Final[list[object]] = []
+    removals: Final[list[object]] = []
+    browser_runtime: Final = _make_runtime(tmp_path, starts, removals)
+
+    cli: Final = FakeCLIProxy()
+    fake_runtime: Final = FakeRuntime()
+    ownership: Final = CredentialOwnership()
+    manager: Final = EnvironmentService(
+        settings=_settings(tmp_path),
+        repository=envs,
+        runtime=fake_runtime,
+        cli_proxy=cli,
+        proxy_profiles=profiles,
+        secrets=EnvironmentSecretDeriver("s" * 32),
+        channels=_fake_channels(fake_runtime, cli),
+        ownership=ownership,
+    )
+    worker_http: Final = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"status": "running", "reason": None}))
+    )
+    try:
+        store: Final = MemoryAutomationStore()
+        worker: Final = AutomationWorker(browser_runtime, worker_http, retry_delay_seconds=0)
+        registry: Final = AutomationRegistry(
+            store, envs, worker, manager._secrets, ownership, profiles, FixtureLocationProbe()
+        )
+        await registry.create_profile(ProfileInput(name="profile-v"))
+        checked: Final = await registry.self_check()
+        await registry.save_settings(AutomationSettings(enabled=True), checked.value.version)
+        submitted: Final = await registry.submit(JobInput(id=uuid4(), environment_id=card.id, credentials=CREDENTIAL))
+        assert isinstance(submitted, Success)
+        async with registry.repository.transaction() as tx:
+            (row,) = tx.snapshot.jobs
+            await tx.save(
+                tx.snapshot.model_copy(
+                    update={
+                        "jobs": (
+                            row.model_copy(
+                                update={
+                                    "item": row.item.model_copy(
+                                        update={"stage": "validating", "expires_at": now + timedelta(minutes=5)}
+                                    )
+                                }
+                            ),
+                        )
+                    }
+                )
+            )
+        op: Final = operation(row)
+        errored: Final = await envs.save_if_version(
+            card.model_copy(
+                update={
+                    "version": card.version + 1,
+                    "status": EnvironmentStatus.ERROR,
+                    "last_error": "Account channel startup validation timed out: secret-raw-token",
+                    "oauth_automation_operation": op,
+                    "oauth_state_consumed_at": now,
+                }
+            ),
+            card.version,
+        )
+        assert errored is not None
+
+        browser: Final = ControlledOAuthBrowser(
+            envs, profiles, sessions, browser_runtime, manager, ownership
+        )
+        runner: Final = AutomationRunner(registry, browser, worker)
+        await runner.run_once()
+
+        failed: Final = (await registry.view()).jobs[0]
+        assert failed.stage == "verification_failed"
+        assert "通道启动超时" in failed.message
+        assert "secret-raw-token" not in failed.message + caplog.text
+    finally:
+        await worker_http.aclose()
+
+
+def test_select_verification_model_prefers_enabled_non_cooling_lightweight_model() -> None:
+    from account_pool.oauth_automation.runner import _select_verification_model
+
+    assert (
+        _select_verification_model(("gpt-5.4-pro", "gpt-5.4", "gpt-5.4-mini", "gemini-2.5-flash"), frozenset())
+        == "gpt-5.4-mini"
+    )
+    assert (
+        _select_verification_model(
+            ("gpt-5.4-pro", "gpt-5.4", "gpt-5.4-mini", "gemini-2.5-flash"),
+            frozenset({"gpt-5.4-mini"}),
+        )
+        == "gemini-2.5-flash"
+    )
+    assert (
+        _select_verification_model(
+            ("gpt-5.4-pro", "gpt-5.4", "gpt-5.4-mini"),
+            frozenset({"gpt-5.4-mini"}),
+        )
+        == "gpt-5.4"
+    )
+    assert (
+        _select_verification_model(("gpt-5.4-mini", "gpt-5.4"), frozenset({"gpt-5.4-mini", "gpt-5.4"})) is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_worker_infer_uses_60s_timeout_and_retries_once_on_transient_reload(tmp_path: Path) -> None:
+    from account_pool.domain import GatewayEnvironment
+    from account_pool.oauth_automation.worker import AutomationWorker
+
+    endpoint: Final = GatewayEnvironment(
+        id=uuid4(),
+        routable=True,
+        concurrency_limit=1,
+        enabled_models=("gpt-5.4-mini",),
+        api_base="http://gateway.test/v1",
+        api_key="test-key",
+    )
+    runtime: Final = _make_runtime(tmp_path, [], [])
+
+    observed_timeouts: Final[list[object]] = []
+    connect_calls = 0
+
+    def connect_then_ok(request: httpx.Request) -> httpx.Response:
+        nonlocal connect_calls
+        connect_calls += 1
+        observed_timeouts.append(request.extensions.get("timeout"))
+        if connect_calls == 1:
+            raise httpx.ConnectError("reloading", request=request)
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": "Hello"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(connect_then_ok)) as http:
+        worker: Final = AutomationWorker(runtime, http, retry_delay_seconds=0)
+        ok, detail = await worker._infer(endpoint, "gpt-5.4-mini", "chat")
+        assert ok is True and detail == "通过"
+        assert connect_calls == 2
+        assert observed_timeouts[0]["read"] == 60
+
+    retry_503_calls = 0
+
+    def bad_gateway_then_ok(request: httpx.Request) -> httpx.Response:
+        nonlocal retry_503_calls
+        retry_503_calls += 1
+        if retry_503_calls == 1:
+            return httpx.Response(503, json={"error": "reloading"})
+        return httpx.Response(
+            200,
+            json={"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "Hello"}]}]},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(bad_gateway_then_ok)) as http:
+        worker = AutomationWorker(runtime, http, retry_delay_seconds=0)
+        ok, detail = await worker._infer(endpoint, "gpt-5.4-mini", "responses")
+        assert ok is True and detail == "通过"
+        assert retry_503_calls == 2
+
+    always_502_calls = 0
+
+    def always_502(request: httpx.Request) -> httpx.Response:
+        nonlocal always_502_calls
+        always_502_calls += 1
+        return httpx.Response(502, json={"error": "down"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(always_502)) as http:
+        worker = AutomationWorker(runtime, http, retry_delay_seconds=0)
+        ok, detail = await worker._infer(endpoint, "gpt-5.4-mini", "chat")
+        assert ok is False and detail == "HTTP 502"
+        assert always_502_calls == 2
+
+    read_timeout_calls = 0
+
+    def read_timeout(request: httpx.Request) -> httpx.Response:
+        nonlocal read_timeout_calls
+        read_timeout_calls += 1
+        raise httpx.ReadTimeout("slow", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(read_timeout)) as http:
+        worker = AutomationWorker(runtime, http, retry_delay_seconds=0)
+        ok, detail = await worker._infer(endpoint, "gpt-5.4-mini", "chat")
+        assert ok is False
+        assert read_timeout_calls == 1
+
+    unauthorized_calls = 0
+
+    def unauthorized(request: httpx.Request) -> httpx.Response:
+        nonlocal unauthorized_calls
+        unauthorized_calls += 1
+        return httpx.Response(401, json={"error": "unauthorized"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unauthorized)) as http:
+        worker = AutomationWorker(runtime, http, retry_delay_seconds=0)
+        ok, detail = await worker._infer(endpoint, "gpt-5.4-mini", "chat")
+        assert ok is False and detail == "HTTP 401"
+        assert unauthorized_calls == 1

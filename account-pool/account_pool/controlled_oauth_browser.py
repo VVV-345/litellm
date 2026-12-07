@@ -44,6 +44,7 @@ class ControlledOAuthBrowser:
     runtime: OAuthBrowserRuntime
     service: EnvironmentService
     ownership: CredentialOwnership
+    fenced_operations: Callable[[], Awaitable[frozenset[str]]] | None = None
 
     async def current_binding(self, session: OAuthBrowserSession) -> bool:
         record: Final = await self.environments.get(session.environment_id)
@@ -111,8 +112,13 @@ class ControlledOAuthBrowser:
     ) -> Result[OAuthBrowserSessionGrant]:
         await cleanup_oauth_browser_sessions(self.sessions, self.runtime)
         async with self.ownership.operation(OAUTH_AUTOMATION_LOCK), self.ownership.operation(environment_id):
+            fenced: Final = (
+                frozenset() if self.fenced_operations is None else await self.fenced_operations()
+            )
             if automation is None and any(
-                record.oauth_automation_operation is not None for record in await self.environments.list()
+                record.oauth_automation_operation is not None
+                and (record.id == environment_id or record.oauth_automation_operation not in fenced)
+                for record in await self.environments.list()
             ):
                 return Failure(FailureCode.CONFLICT, "授权自动化正在运行，请等待或取消后再手动登录")
             record: Final = await self.environments.get(environment_id)

@@ -28,6 +28,7 @@ from account_pool.manager_logs import (
 from account_pool.oauth_automation.models import (
     ACTIVE,
     AutomationScreen,
+    AutomationState,
     JobView,
     SessionSecrets,
     Stage,
@@ -36,13 +37,26 @@ from account_pool.oauth_automation.models import (
 )
 from account_pool.oauth_automation.service import AutomationRegistry
 from account_pool.oauth_automation.worker import AutomationWorker
-from account_pool.oauth_browser import OAuthBrowserAutomation, OAuthBrowserSessionGrant, OAuthBrowserSessionStatus
+from account_pool.oauth_browser import (
+    OAuthBrowserAutomation,
+    OAuthBrowserSession,
+    OAuthBrowserSessionGrant,
+    OAuthBrowserSessionStatus,
+    cleanup_oauth_browser_sessions,
+)
 from account_pool.onboarding.models import onboarding_card_name
 from account_pool.shared.result import Failure, FailureCode, Result, Success
 from account_pool.shared.secrets import StateCipher
 
 _LOGGER: Final = logging.getLogger(__name__)
 _CLEANUP_MESSAGE: Final = "\n清理状态："
+_LIVE_SESSION_STATUSES: Final = frozenset({
+    OAuthBrowserSessionStatus.STARTING,
+    OAuthBrowserSessionStatus.ACTIVE,
+    OAuthBrowserSessionStatus.CALLBACK_PENDING,
+})
+_LIGHT_MODEL_TOKENS: Final = frozenset({"mini", "nano", "flash", "haiku", "spark", "lite", "small", "air", "tiny"})
+_HEAVY_MODEL_TOKENS: Final = frozenset({"pro", "max", "opus", "ultra", "heavy", "thinking", "reasoning", "research"})
 _MAX_CONSECUTIVE_STATUS_FAILURES: Final = 3
 _JOB_DIAGNOSTICS: Final[Mapping[Stage, ManagerDiagnostic]] = MappingProxyType({
     "queued": ManagerDiagnostic(step="authorize", state="started"),
@@ -107,13 +121,101 @@ def operation(job: StoredJob) -> str:
     return f"automation:{job.item.id.hex}:{job.item.attempt}"
 
 
+def fenced_operations(jobs: tuple[StoredJob, ...]) -> frozenset[str]:
+    return frozenset(
+        operation(job) for job in jobs if job.browser_fenced and job.cleanup_pending and job.item.stage not in ACTIVE
+    )
+
+
 def _unfenced_operations(jobs: tuple[StoredJob, ...], records: tuple[EnvironmentRecord, ...]) -> bool:
-    fenced: Final = frozenset(operation(job) for job in jobs if job.browser_fenced and job.cleanup_pending
-                              and job.item.stage not in ACTIVE)
+    fenced: Final = fenced_operations(jobs)
     return any(job.cleanup_pending and not job.browser_fenced and job.item.stage not in ACTIVE for job in jobs) or any(
         record.oauth_automation_operation is not None and record.oauth_automation_operation not in fenced
         for record in records
     )
+
+
+def _live_sessions(
+    sessions: tuple[tuple[OAuthBrowserSession, ...], ...],
+    now: datetime,
+) -> tuple[OAuthBrowserSession, ...]:
+    return tuple(
+        session
+        for group in sessions
+        for session in group
+        if session.expires_at > now and session.status in _LIVE_SESSION_STATUSES
+    )
+
+
+def _blocking_wait_message(
+    row: StoredJob,
+    state: AutomationState,
+    records: tuple[EnvironmentRecord, ...],
+    sessions: tuple[tuple[OAuthBrowserSession, ...], ...],
+    now: datetime,
+) -> str | None:
+    if any(job.cleanup_pending and not job.browser_fenced and job.item.stage not in ACTIVE for job in state.jobs):
+        return "正在等待前置任务清理旧浏览器容器，确认停止后自动启动"
+    fenced: Final = fenced_operations(state.jobs)
+    if any(
+        record.id == row.item.environment_id and record.oauth_automation_operation is not None
+        for record in records
+    ) and any(job.cleanup_pending and job.item.environment_id == row.item.environment_id for job in state.jobs):
+        return "正在等待同一卡片的前置任务完成锁释放，完成后自动启动"
+    if any(
+        record.id != row.item.environment_id
+        and record.oauth_automation_operation is not None
+        and record.oauth_automation_operation not in fenced
+        for record in records
+    ):
+        return "正在等待其他卡片释放授权锁后自动启动"
+    live: Final = _live_sessions(sessions, now)
+    if live:
+        blocking: Final = live[0]
+        remaining: Final = max(1, int((blocking.expires_at - now).total_seconds()))
+        if blocking.status is OAuthBrowserSessionStatus.CALLBACK_PENDING:
+            return f"正在等待上一条授权回调完成（预计剩余 {remaining} 秒），完成后自动启动"
+        return f"正在等待未结束的浏览器授权会话（状态：{blocking.status.value}，预计剩余 {remaining} 秒），释放后自动启动"
+    return None
+
+
+def _safe_credential_error_summary(record: EnvironmentRecord) -> str:
+    if record.status is EnvironmentStatus.DELETING:
+        return "卡片正在删除中"
+    lowered: Final = (record.last_error or "").casefold()
+    if "timed out" in lowered or "timeout" in lowered:
+        return "通道启动超时"
+    if "proxy" in lowered or "connect" in lowered:
+        return "代理或网络异常"
+    if "token" in lowered or "exchange" in lowered or "oauth" in lowered:
+        return "Token 兑换或回调处理失败"
+    if any(token in lowered for token in ("被拒绝", "reject", "invalid", "unauthorized", "401", "403")):
+        return "上游校验或账户状态异常"
+    if "startup" in lowered or "启动" in lowered or "channel" in lowered:
+        return "账号通道启动失败"
+    return "账号状态异常"
+
+
+def _model_priority(model: str) -> int:
+    lowered: Final = model.strip().casefold()
+    tokens: Final = frozenset(
+        part
+        for part in lowered.replace("_", "-").replace(".", "-").replace("/", "-").replace(":", "-").split("-")
+        if part
+    )
+    if tokens & _LIGHT_MODEL_TOKENS:
+        return 0
+    if "deep-research" in lowered or (tokens & _HEAVY_MODEL_TOKENS):
+        return 2
+    return 1
+
+
+def _select_verification_model(enabled_models: tuple[str, ...], cooling: frozenset[str]) -> str | None:
+    candidates: Final = [(index, model) for index, model in enumerate(enabled_models) if model not in cooling]
+    if not candidates:
+        return None
+    _, selected = min(candidates, key=lambda pair: (_model_priority(pair[1]), pair[0]))
+    return selected
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,30 +259,109 @@ class AutomationRunner:
             )
         return updated
 
+    async def _list_env_sessions(self, environment_id: UUID) -> tuple[OAuthBrowserSession, ...]:
+        sessions_service: Final = getattr(self.browser, "sessions", None)
+        if sessions_service is None or not hasattr(sessions_service, "list_for_environment"):
+            return ()
+        return await sessions_service.list_for_environment(environment_id)
+
+    async def _set_queued_wait_message(self, row: StoredJob, message: str) -> StoredJob:
+        if row.item.stage != "queued" or row.item.message == message:
+            return row
+        return await self._save(
+            row.model_copy(update={"item": row.item.model_copy(update={"message": message})})
+        )
+
+    async def _reclaim_stale_locks(self, state: AutomationState) -> None:
+        sessions_service: Final = getattr(self.browser, "sessions", None)
+        runtime: Final = getattr(self.browser, "runtime", None)
+        now: Final = self.clock()
+        if (
+            sessions_service is not None
+            and runtime is not None
+            and hasattr(sessions_service, "expire_due")
+            and hasattr(sessions_service, "list_cleanup_due")
+        ):
+            await cleanup_oauth_browser_sessions(sessions_service, runtime, now=now)
+        known_ops: Final = frozenset(
+            operation(job) for job in state.jobs if job.item.stage in ACTIVE or job.cleanup_pending
+        )
+        for record in await self.registry.environments.list():
+            op = record.oauth_automation_operation
+            if op is None or not op.startswith("automation:") or op in known_ops:
+                continue
+            env_sessions = await self._list_env_sessions(record.id)
+            if _live_sessions((env_sessions,), now):
+                continue
+            async with self.registry.ownership.operation(record.id):
+                current = await self.registry.environments.get(record.id)
+                if current is None or current.oauth_automation_operation != op:
+                    continue
+                await self.registry.environments.save_if_version(
+                    current.model_copy(update={"version": current.version + 1, "oauth_automation_operation": None}),
+                    current.version,
+                )
+
     async def run_once(self) -> None:
         async with self.registry.repository.worker_lock() as acquired:
             if not acquired:
                 return
-            state: Final = await self.registry.repository.read()
+            state = await self.registry.repository.read()
             current: Final = next((job for job in state.jobs if job.item.stage in ACTIVE), None)
             if current is not None:
                 await self._advance(current)
                 return
-            cleanup: Final = next((
-                job for job in state.jobs if job.cleanup_pending
-                and (job.cleanup_retry_at is None or job.cleanup_retry_at <= self.clock())
-            ), None)
+            now: Final = self.clock()
+            cleanup: Final = next(
+                (
+                    job for job in state.jobs
+                    if job.cleanup_pending and not job.browser_fenced
+                    and (job.cleanup_retry_at is None or job.cleanup_retry_at <= now)
+                ),
+                next(
+                    (
+                        job for job in state.jobs
+                        if job.cleanup_pending
+                        and (job.cleanup_retry_at is None or job.cleanup_retry_at <= now)
+                    ),
+                    None,
+                ),
+            )
             if cleanup is not None:
                 await self._cleanup(cleanup)
-                state_after_cleanup: Final = await self.registry.repository.read()
-                pending: Final = next((job for job in state_after_cleanup.jobs if job.item.id == cleanup.item.id), None)
+                state = await self.registry.repository.read()
+                pending: Final = next((job for job in state.jobs if job.item.id == cleanup.item.id), None)
                 if pending is not None and pending.cleanup_pending and not pending.browser_fenced:
+                    next_queued: Final = next((job for job in state.jobs if job.item.stage == "queued"), None)
+                    if next_queued is not None:
+                        await self._set_queued_wait_message(
+                            next_queued, "正在等待前置任务清理旧浏览器容器，确认停止后自动启动"
+                        )
                     return
+            await self._reclaim_stale_locks(state)
+            state = await self.registry.repository.read()
             if not state.settings.enabled or self.registry.worker.image is None or state.checked_image != self.registry.worker.image:
                 return
-            queued: Final = next((job for job in state.jobs if job.item.stage == "queued"), None)
-            if queued is not None:
+            if any(job.cleanup_pending and not job.browser_fenced and job.item.stage not in ACTIVE for job in state.jobs):
+                blocking_queued: Final = next((job for job in state.jobs if job.item.stage == "queued"), None)
+                if blocking_queued is not None:
+                    await self._set_queued_wait_message(
+                        blocking_queued, "正在等待前置任务清理旧浏览器容器，确认停止后自动启动"
+                    )
+                return
+            fenced_card_ids: Final = frozenset(
+                job.item.environment_id
+                for job in state.jobs
+                if job.cleanup_pending and job.browser_fenced and job.item.stage not in ACTIVE
+            )
+            for queued in (job for job in state.jobs if job.item.stage == "queued"):
+                if queued.item.environment_id in fenced_card_ids:
+                    await self._set_queued_wait_message(
+                        queued, "正在等待同一卡片的前置任务完成锁释放，完成后自动启动"
+                    )
+                    continue
                 await self._launch(queued)
+                break
 
     async def _launch(self, row: StoredJob) -> None:
         scripts: Final = self.registry.login_scripts
@@ -189,7 +370,9 @@ class AutomationRunner:
             await self._finish(row, "failed", script.message, reason="script_invalid")
             return
         bundle: Final = script.value
-        state: Final = await self.registry.repository.read()
+        state = await self.registry.repository.read()
+        await self._reclaim_stale_locks(state)
+        state = await self.registry.repository.read()
         profile: Final = next((profile for profile in state.profiles if profile.item.id == row.item.profile_id), None)
         if row.item.draft_pending and row.draft is not None:
             if profile is None or not profile.item.enabled or row.item.cancel_requested:
@@ -217,21 +400,14 @@ class AutomationRunner:
             self.registry.ownership.operation(row.item.environment_id),
             self.browser.service.proxy_profile_operation(row.item.proxy_profile_id),
         ):
+            latest_state: Final = await self.registry.repository.read()
             records: Final = await self.registry.environments.list()
             sessions: Final = await asyncio.gather(
-                *(self.browser.sessions.list_for_environment(record.id) for record in records)
+                *(self._list_env_sessions(record.id) for record in records)
             )
-            if _unfenced_operations(state.jobs, records) or any(
-                session.expires_at > self.clock()
-                and session.status
-                in {
-                    OAuthBrowserSessionStatus.STARTING,
-                    OAuthBrowserSessionStatus.ACTIVE,
-                    OAuthBrowserSessionStatus.CALLBACK_PENDING,
-                }
-                for group in sessions
-                for session in group
-            ):
+            wait_message: Final = _blocking_wait_message(row, latest_state, records, sessions, self.clock())
+            if wait_message is not None:
+                await self._set_queued_wait_message(row, wait_message)
                 return
             record: Final = await self.registry.environments.get(row.item.environment_id)
             email: Final = None if record is None else record.credential_email
@@ -488,8 +664,10 @@ class AutomationRunner:
         )
         if not saved:
             if record.status in {EnvironmentStatus.ERROR, EnvironmentStatus.DELETING}:
+                summary: Final = _safe_credential_error_summary(record)
                 await self._finish(
-                    updated, "verification_failed", "回调已消费但凭据尚未就绪；不会重放回调，请检查后重试",
+                    updated, "verification_failed",
+                    f"回调已消费但凭据尚未就绪（{summary}）；不会重放回调，请检查后重试",
                     reason="credentials_unavailable",
                 )
             return
@@ -536,8 +714,8 @@ class AutomationRunner:
         endpoint: Final = self.browser.service.gateway_environment(
             record.model_copy(update={"oauth_automation_operation": None, "oauth_verification_pending": False})
         )
-        cooling: Final = {item.model for item in record.model_cooldowns if item.retry_at > self.clock()}
-        model: Final = row.item.model or next((item for item in endpoint.enabled_models if item not in cooling), None)
+        cooling: Final = frozenset(item.model for item in record.model_cooldowns if item.retry_at > self.clock())
+        model: Final = row.item.model or _select_verification_model(endpoint.enabled_models, cooling)
         if not endpoint.routable:
             message: Final = (
                 "配置尚未同步" if record.configuration_pending else
@@ -678,10 +856,17 @@ class AutomationRunner:
             ):
                 await self._cleanup_blocked(row, "回调仍在完成，等待清理")
                 return
+            async with self.registry.ownership.operation(row.item.environment_id):
+                if not row.browser_fenced and row.item.browser_session_id is not None:
+                    await self.browser.sessions.transition(
+                        row.item.browser_session_id, OAuthBrowserSessionStatus.CANCELLED
+                    )
+                    await self.browser.runtime.remove_oauth_browser(row.item.browser_session_id)
+                    await self.browser.sessions.mark_cleaned(row.item.browser_session_id)
+                if not row.browser_fenced:
+                    row = await self._save(row.model_copy(update={"browser_fenced": True}))
             record: Final = await self.registry.environments.get(row.item.environment_id)
             if (
-                not row.browser_fenced
-                and
                 record is not None
                 and record.oauth_automation_operation == operation(row)
                 and record.oauth_state_consumed_at is None
@@ -693,14 +878,6 @@ class AutomationRunner:
                     return
             async with self.registry.ownership.operation(row.item.environment_id):
                 current: Final = await self.registry.environments.get(row.item.environment_id)
-                if not row.browser_fenced and row.item.browser_session_id is not None:
-                    await self.browser.sessions.transition(
-                        row.item.browser_session_id, OAuthBrowserSessionStatus.CANCELLED
-                    )
-                    await self.browser.runtime.remove_oauth_browser(row.item.browser_session_id)
-                    await self.browser.sessions.mark_cleaned(row.item.browser_session_id)
-                if not row.browser_fenced:
-                    row = await self._save(row.model_copy(update={"browser_fenced": True}))
                 if current is not None and current.oauth_automation_operation == operation(row):
                     email: Final = current.credential_email
                     # 仅替换已验收账号的默认占位名，不改自定义名称或代理配置。

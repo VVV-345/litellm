@@ -49,7 +49,7 @@ from account_pool.management_repository import (
 from account_pool.manager_logs import ManagerLogs
 from account_pool.oauth_automation.login_scripts import LoginScriptStore
 from account_pool.oauth_automation.repository import PostgresAutomationRepository
-from account_pool.oauth_automation.runner import AutomationRunner
+from account_pool.oauth_automation.runner import AutomationRunner, fenced_operations
 from account_pool.oauth_automation.service import AutomationRegistry
 from account_pool.oauth_automation.worker import AutomationWorker
 from account_pool.oauth_browser import OAuthBrowserSessionService, cleanup_oauth_browser_sessions
@@ -168,9 +168,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         sync_policy=service.sync_policy,
     )
     automation_repository: Final = PostgresAutomationRepository(resolved.database_url)
-    automation_http: Final = httpx.AsyncClient(timeout=30, trust_env=False, transport=httpx.AsyncHTTPTransport(retries=0))
+    automation_http: Final = httpx.AsyncClient(timeout=60, trust_env=False, transport=httpx.AsyncHTTPTransport(retries=0))
     automation_worker: Final = AutomationWorker(browser_runtime, automation_http)
-    browser_controller: Final = ControlledOAuthBrowser(environments, profiles, browser_sessions, browser_runtime, service, ownership)
+
+    async def _fenced_automation_operations() -> frozenset[str]:
+        return fenced_operations((await automation_repository.read()).jobs)
+
+    browser_controller: Final = ControlledOAuthBrowser(
+        environments,
+        profiles,
+        browser_sessions,
+        browser_runtime,
+        service,
+        ownership,
+        fenced_operations=_fenced_automation_operations,
+    )
     automation: Final = AutomationRunner(
         AutomationRegistry(
             automation_repository, environments, automation_worker, secrets, ownership, profiles,
