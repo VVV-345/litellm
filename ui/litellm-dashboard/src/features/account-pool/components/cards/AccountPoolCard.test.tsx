@@ -257,21 +257,22 @@ describe("AccountPoolCard", () => {
     expect(screen.getByTestId("account-pool-card-env-claude-1")).toHaveTextContent("日志费用：$12.34");
   });
 
-  it("shows GLM unit prices on an existing card and separates its estimate from the logged zero", async () => {
+  it("shows GLM unit prices on an existing card, formats CNY cleanly, and excludes failed requests from unpriced", async () => {
     await i18n.changeLanguage("zh-CN");
     renderCard(
-      { supplier: "openai_compatible", provider_family: "glm", catalog_providers: ["bigmodel.cn"], enabled_models: ["openai/glm-5.3", "glm-5.4"] },
+      { supplier: "openai_compatible", provider_family: "glm", catalog_providers: ["bigmodel.cn"], enabled_models: ["openai/glm-5.3", "glm-5.4", "glm-unknown"] },
       undefined,
       undefined,
       {
-        requestStats: { ...createCostStats(0, 1), total_requests: 2 },
-        referenceSpend: { requests: 1, totals: new Map([["CNY", 20.5]]) },
+        requestStats: { ...createCostStats(0, 1), total_requests: 102, succeeded_requests: 2, failed_requests: 100 },
+        referenceSpend: { requests: 1, totals: new Map([["CNY", 3.46724]]) },
       },
     );
-    expect(screen.getByText("日志费用：$0.00")).toBeInTheDocument();
-    expect(screen.getByText("API 参考估算：CNY 20.5 · 1 笔未估价")).toBeInTheDocument();
+    expect(screen.queryByText("日志费用：$0.00")).not.toBeInTheDocument();
+    expect(screen.getByText("API 参考估算：¥3.47 · 1 笔未估价")).toBeInTheDocument();
     fireEvent.click(screen.getByText("已启用模型价格"));
-    expect(screen.getByText(/CNY \/ 1M · 输入 8 · 缓存命中 2 · 输出 28/)).toBeVisible();
+    expect(screen.getAllByText(/CNY \/ 1M · 输入 8 · 缓存命中 2 · 输出 28 1M/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/glm\/glm-5\.4/)).toBeVisible();
     expect(screen.getByText(/暂无匹配价格/)).toBeVisible();
   });
 

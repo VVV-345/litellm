@@ -20,7 +20,7 @@ describe("cardReferenceSpend", () => {
         usage("old", "bigmodel.cn/glm-5.3"),
         usage("old", "bigmodel.cn/glm-5.3-flash"),
         usage("old", "zai/glm-5.3"),
-        usage("old", "bigmodel.cn/glm-5.4"),
+        usage("old", "bigmodel.cn/glm-unlisted"),
         usage("old", "bigmodel.cn/glm-5"),
         usage("new", "bigmodel.cn/glm-5.3"),
         usage("other", "openai/glm-5.3"),
@@ -32,6 +32,7 @@ describe("cardReferenceSpend", () => {
     expect(result.get("old")?.requests).toBe(3);
     expect(result.get("new")?.totals.get("CNY")).toBe(20.5);
     expect(result.has("other")).toBe(false);
+    expect(cardReferenceSpend([usage("c", "bigmodel.cn/glm-5.4")], prices).get("c")?.totals.get("CNY")).toBe(20.5);
   });
 
   it("estimates dollars for an OpenCode card from its published price even when the card is disabled", () => {

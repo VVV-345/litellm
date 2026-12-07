@@ -5,6 +5,7 @@
 import { modelCostMapQueryOptions } from "../hooks/models/useModelCostMap";
 import { catalogPriceIndex, modelPriceCatalog } from "../models-and-endpoints/utils/modelPriceCatalog";
 import { cardReferenceSpend } from "@/features/account-pool/utils/cardReferenceSpend";
+import { useAccountPoolReferencePrices } from "@/features/account-pool/hooks/useAccountPoolReferencePrices";
 import { accountPoolQueryKeys } from "@/features/account-pool/hooks/accountPoolQueryKeys";
 import { getAccountPoolSettings } from "@/features/account-pool/api/AccountPoolManagementApi";
 import dynamic from "next/dynamic";
@@ -219,9 +220,10 @@ export default function AccountPoolPage() {
     refetchInterval: 15_000,
   });
   const costMap = useQuery({ ...modelCostMapQueryOptions(), enabled: canManage && accessToken !== null && cardTabActive });
+  const { basellmRows } = useAccountPoolReferencePrices(accessToken, canManage && cardTabActive);
   const priceIndex = useMemo(
-    () => catalogPriceIndex(modelPriceCatalog(costMap.data, environments)),
-    [costMap.data, environments],
+    () => catalogPriceIndex(modelPriceCatalog(costMap.data, environments, basellmRows)),
+    [costMap.data, environments, basellmRows],
   );
   const referenceByCard = useMemo(
     () => cardReferenceSpend(dashboardStatsQuery.data?.reference_usage ?? [], priceIndex),

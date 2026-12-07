@@ -79,6 +79,12 @@ vi.mock("@/features/account-pool/hooks/useAccountPoolQuery", () => ({
     return { data: enabled ? accountPoolCardsData : undefined, isLoading: false, error: null };
   },
 }));
+vi.mock("@/features/account-pool/hooks/useAccountPoolReferencePrices", async () => {
+  const { basellmPrices } = await import("../utils/basellmPrices");
+  return {
+    useAccountPoolReferencePrices: () => ({ basellmRows: basellmPrices, fetchedAt: null, isRefreshing: false, refresh: vi.fn() }),
+  };
+});
 
 const BASE_MODEL_INFO = {
   id: "model-1",

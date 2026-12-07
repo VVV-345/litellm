@@ -71,6 +71,7 @@ from account_pool.quota_reset import QuotaResetService
 from account_pool.quota_reset_clients import ProviderResetClient
 from account_pool.quota_reset_repository import PostgresResetStore
 from account_pool.quota_scheduler import QuotaRefreshScheduler, RefreshScheduler
+from account_pool.reference_prices import BaseLLMReferencePriceStore
 from account_pool.repository import (
     PostgresEnvironmentRepository,
     PostgresOAuthBrowserSessionRepository,
@@ -207,6 +208,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     access_fallback: Final = AccessTokenFallbackService(
         environments, policies, CodexResetClient(reset_http, secrets), ownership, leases,
     )
+    reference_prices: Final = BaseLLMReferencePriceStore(resolved.data_root / ".basellm-reference-prices.json")
 
     async def discover_access_models() -> tuple[object, ...]:
         await service.refresh_auth_files()
@@ -293,6 +295,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _reap_oauth_browser_sessions_until_cancelled(browser_sessions, browser_runtime, retry_stopped)
         )
         proxy_expiry_task: Final = asyncio.create_task(proxy_expiry_scheduler.run_until_cancelled(retry_stopped))
+        reference_prices_task: Final = asyncio.create_task(reference_prices.run_until_cancelled(retry_stopped))
         try:
             yield
         finally:
@@ -311,6 +314,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             access_discovery_task.cancel()
             browser_cleanup_task.cancel()
             proxy_expiry_task.cancel()
+            reference_prices_task.cancel()
             await asyncio.gather(log_retention_task, return_exceptions=True)
             await asyncio.gather(batch_task, return_exceptions=True)
             await asyncio.gather(onboarding_task, return_exceptions=True)
@@ -324,6 +328,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await asyncio.gather(access_discovery_task, return_exceptions=True)
             await asyncio.gather(browser_cleanup_task, return_exceptions=True)
             await asyncio.gather(proxy_expiry_task, return_exceptions=True)
+            await asyncio.gather(reference_prices_task, return_exceptions=True)
             try:
                 await retry_task
             except asyncio.CancelledError:
@@ -406,6 +411,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             access_token_fallback=access_fallback,
             ownership=ownership,
             credential_refresh=CredentialRefreshService(environments, ownership, CodexResetClient(reset_http, secrets)),
+            reference_prices=reference_prices,
         )
     )
     return app

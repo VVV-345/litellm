@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useModelsInfo } from "../../hooks/models/useModels";
 import { useAccountPoolQuery } from "@/features/account-pool/hooks/useAccountPoolQuery";
+import { useAccountPoolReferencePrices } from "@/features/account-pool/hooks/useAccountPoolReferencePrices";
 import { canManageAccountPool } from "@/features/account-pool/utils/AccountPoolPermissions";
 import { transformModelData } from "../utils/modelDataTransformer";
 import { catalogPriceIndex, modelPriceCatalog } from "../utils/modelPriceCatalog";
@@ -54,7 +55,9 @@ const AllModelsTab = ({
   const { t } = useTranslation();
   const { data: modelCostMapData, isLoading: isLoadingModelCostMap } = useModelCostMap();
   const { accessToken, userId, userRole, isViewOnly } = useAuthorized();
-  const accountPoolCards = useAccountPoolQuery(accessToken, canManageAccountPool(userRole, isViewOnly), false);
+  const canManagePool = canManageAccountPool(userRole, isViewOnly);
+  const accountPoolCards = useAccountPoolQuery(accessToken, canManagePool, false);
+  const { basellmRows } = useAccountPoolReferencePrices(accessToken, canManagePool);
   const { data: teams, isLoading: isLoadingTeams } = useTeams();
   const queryClient = useQueryClient();
 
@@ -136,8 +139,8 @@ const AllModelsTab = ({
   );
 
   const catalog = useMemo(
-    () => catalogPriceIndex(modelPriceCatalog(modelCostMapData, accountPoolCards.data ?? [])),
-    [modelCostMapData, accountPoolCards.data],
+    () => catalogPriceIndex(modelPriceCatalog(modelCostMapData, accountPoolCards.data ?? [], basellmRows)),
+    [modelCostMapData, accountPoolCards.data, basellmRows],
   );
   const modelData = useMemo(() => {
     if (!rawModelData) return { data: [] };

@@ -52,6 +52,12 @@ vi.mock("@/features/account-pool/api/AccountPoolManagementApi", async (original)
   getAccountPoolDashboardStats: (...args: unknown[]) => loadStats(...args),
   getAccountPolicy: async () => ({ card_id: environment.id, version: 3, policy: {}, capabilities: [] }),
 }));
+vi.mock("@/features/account-pool/hooks/useAccountPoolReferencePrices", async () => {
+  const { basellmPrices } = await import("../models-and-endpoints/utils/basellmPrices");
+  return {
+    useAccountPoolReferencePrices: () => ({ basellmRows: basellmPrices, fetchedAt: null, isRefreshing: false, refresh: vi.fn() }),
+  };
+});
 
 const environment = {
   id: "00000000-0000-4000-8000-000000000001",
@@ -149,8 +155,8 @@ describe("account card local configuration", () => {
     renderPage();
 
     const existing = await screen.findByTestId(`account-pool-card-${environment.id}`);
-    expect(await within(existing).findByText("API 参考估算：CNY 0.00236 · 1 笔未估价")).toBeVisible();
-    expect(within(existing).getByText("日志费用：$0.00")).toBeVisible();
+    expect(await within(existing).findByText("API 参考估算：¥0.0024 · 1 笔未估价")).toBeVisible();
+    expect(within(existing).queryByText("日志费用：$0.00")).not.toBeInTheDocument();
   });
 
   it("displays OpenCode published USD prices and reference spend on the card", async () => {
@@ -190,7 +196,7 @@ describe("account card local configuration", () => {
     renderPage();
 
     const card = await screen.findByTestId(`account-pool-card-${environment.id}`);
-    expect(await within(card).findByText("API 参考估算：USD 2.32")).toBeVisible();
+    expect(await within(card).findByText("API 参考估算：$2.32")).toBeVisible();
     expect(within(card).getByText("已启用模型价格")).toBeVisible();
     expect(within(card).getByText(/USD \/ 1M · 输入 0\.56 · 缓存命中 0\.104 · 输出 1\.76/)).toBeInTheDocument();
   });

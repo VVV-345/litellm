@@ -154,7 +154,10 @@ describe("enabledModelPrices", () => {
       {
         model: "glm/glm-5.4",
         cardCount: 2,
-        prices: [{ source: "basellm", input: 1.4, output: 4.4, region: "International" }],
+        prices: [
+          { source: "official", currency: "CNY", region: "CN", input: 8, output: 28 },
+          { source: "official", currency: "USD", region: "International", input: 1.4, output: 4.4 },
+        ],
       },
     ]);
   });

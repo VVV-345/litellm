@@ -31,13 +31,11 @@ from account_pool.credential_import import is_two_factor_text
 from account_pool.credential_ownership import CredentialOwnership
 from account_pool.credential_refresh import CredentialRefreshService, create_credential_refresh_router
 from account_pool.domain import (
-    AuthorizationFlow,
     ChannelKind,
     CreateDirectCredentialEnvironmentRequest,
     CreateEnvironmentRequest,
     CreateVertexEnvironmentRequest,
     EnvironmentRecord,
-    EnvironmentStatus,
     OAuthCallback,
     OpenAICompatibleCredentialDeleteRequest,
     OpenAICompatibleCredentialRequest,
@@ -69,7 +67,12 @@ from account_pool.onboarding.service import OnboardingService
 from account_pool.plugins import PluginManifest, PluginRecord, PluginService
 from account_pool.policies import AccountPolicy, PolicyRepository
 from account_pool.ports import EnvironmentRepository, ProxyProfileRepository
-from account_pool.provider_families import CODING_PLAN_FAMILIES, GLM_PROVIDER_FAMILY, OPENCODE_PROVIDER_FAMILY, PROVIDER_FAMILIES
+from account_pool.provider_families import (
+    CODING_PLAN_FAMILIES,
+    GLM_PROVIDER_FAMILY,
+    OPENCODE_PROVIDER_FAMILY,
+    PROVIDER_FAMILIES,
+)
 from account_pool.proxy_catalog import ISPProxyProfileView, ISPSubscriptionView, ProxyConfigurationProfileView
 from account_pool.proxy_catalog_service import ProxyCatalogService
 from account_pool.proxy_gateways import GatewayConfigurationView, GatewayDelayView, GatewayView
@@ -81,6 +84,7 @@ from account_pool.quota_scheduler import (
     QuotaRefreshStatus,
     RefreshScheduler,
 )
+from account_pool.reference_prices import BaseLLMReferencePriceStore, create_reference_prices_router
 from account_pool.service import EnvironmentService, Failure, FailureCode, Result
 from account_pool.settings import AccountPoolSettings, AccountPoolSettingsRepository, AccountPoolSettingsUpdate
 from account_pool.upstream_sync import GitHubUpstreamSyncService
@@ -365,6 +369,7 @@ def create_router(
     credential_refresh: CredentialRefreshService | None = None,
     ownership: CredentialOwnership | None = None,
     manager_logs: ManagerLogs | None = None,
+    reference_prices: BaseLLMReferencePriceStore | None = None,
 ) -> APIRouter:
     router: Final = APIRouter()
     browser_operations: Final = ownership or CredentialOwnership()
@@ -386,6 +391,8 @@ def create_router(
         router.include_router(create_rebinding_router(email_rebinding, require_manager))
     if manager_logs is not None:
         router.include_router(create_manager_logs_router(manager_logs, require_manager))
+    if reference_prices is not None:
+        router.include_router(create_reference_prices_router(reference_prices, require_manager))
 
     if quota_reset is not None:
         router.include_router(create_quota_reset_router(quota_reset, require_manager))

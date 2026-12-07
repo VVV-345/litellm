@@ -34,7 +34,7 @@ const costMap = {
   "glm-5.3": { ...runtime(9, 30, 3), litellm_provider: "bigmodel.cn" },
   "glm-4.5-air": { ...runtime(1, 8, 0.2), litellm_provider: "bigmodel.cn" },
   "deepseek-v4-pro": { ...runtime(1, 2), litellm_provider: "deepseek" },
-  "glm-5.4": { ...runtime(1, 2), litellm_provider: "bigmodel.cn" },
+  "glm-unlisted": { ...runtime(1, 2), litellm_provider: "bigmodel.cn" },
   "openai-published": { ...runtime(5, 5), litellm_provider: "openai", base_model: "glm-5.3" },
 };
 
@@ -46,6 +46,8 @@ describe("modelPriceCatalog", () => {
   it("lets the verified price cover the BaseLLM and runtime rows of the same model", () => {
     expect(rates(modelPriceCatalog(costMap), "bigmodel.cn/glm-5.3")).toEqual([["official", "1M", 8, 2, 28]]);
     expect(rates(modelPriceCatalog(costMap), "zai/glm-5.3")).toEqual([["official", "", 1.4, 0.26, 4.4]]);
+    expect(rates(modelPriceCatalog(costMap), "bigmodel.cn/glm-5.4")).toEqual([["official", "1M", 8, 2, 28]]);
+    expect(rates(modelPriceCatalog(costMap), "zai/glm-5.4")).toEqual([["official", "", 1.4, 0.26, 4.4]]);
   });
 
   it("lets the domestic BaseLLM price cover the runtime table", () => {
@@ -57,7 +59,7 @@ describe("modelPriceCatalog", () => {
 
   it("lets the runtime table cover the international BaseLLM price", () => {
     expect(rates(modelPriceCatalog(costMap), "deepseek/deepseek-v4-pro")).toEqual([["catalog", "", 1, null, 2]]);
-    expect(rates(modelPriceCatalog(costMap), "bigmodel.cn/glm-5.4")).toEqual([["catalog", "", 1, null, 2]]);
+    expect(rates(modelPriceCatalog(costMap), "bigmodel.cn/glm-unlisted")).toEqual([["catalog", "", 1, null, 2]]);
   });
 
   it("keeps deployment rows beside the reference rows of the same model", () => {
@@ -70,7 +72,7 @@ describe("modelPriceCatalog", () => {
       ["deployment", "", 1, null, 2],
       ["official", "1M", 8, 2, 28],
     ]);
-    expect(rates(modelPriceCatalog({ ...costMap, ...deployment }), "bigmodel.cn/glm-5.4")).toEqual([
+    expect(rates(modelPriceCatalog({ ...costMap, ...deployment }), "bigmodel.cn/glm-unlisted")).toEqual([
       ["catalog", "", 1, null, 2],
     ]);
   });
@@ -148,5 +150,52 @@ describe("modelPriceCatalog", () => {
       cardReferenceSpend([usage("zen", "opencode/glm-5.3")], catalogPriceIndex(modelPriceCatalog({}, cards))).get("zen")
         ?.totals,
     ).toEqual(new Map([["USD", 3]]));
+  });
+
+  it("includes official glm-5.4 CN and International prices and allows runtime BaseLLM rows override", () => {
+    const catalog = modelPriceCatalog({});
+    const cn = catalog.find((row) => row.model === "bigmodel.cn/glm-5.4");
+    const intl = catalog.find((row) => row.model === "zai/glm-5.4");
+    expect(cn).toMatchObject({ source: "official", currency: "CNY", input: 8, cache: 2, output: 28 });
+    expect(intl).toMatchObject({ source: "official", currency: "USD", input: 1.4, cache: 0.26, output: 4.4 });
+
+    const liveRows = [
+      {
+        model: "bigmodel.cn/glm-5.9",
+        names: [],
+        currency: "CNY",
+        region: "",
+        tier: "",
+        input: 9,
+        cache: 2.5,
+        output: 30,
+        source: "basellm" as const,
+        details: "",
+      },
+      {
+        model: "zai/glm-5.9",
+        names: [],
+        currency: "USD",
+        region: "International",
+        tier: "",
+        input: 1.8,
+        cache: 0.4,
+        output: 5.5,
+        source: "basellm" as const,
+        details: "",
+      },
+    ];
+    const refreshed = modelPriceCatalog({}, [], liveRows);
+    expect(refreshed.find((row) => row.model === "bigmodel.cn/glm-5.9")).toMatchObject({
+      source: "basellm",
+      currency: "CNY",
+      input: 9,
+    });
+    expect(refreshed.find((row) => row.model === "zai/glm-5.9")).toMatchObject({
+      source: "basellm",
+      currency: "USD",
+      input: 1.8,
+    });
+    expect(refreshed.some((row) => row.model === "bigmodel.cn/glm-5-turbo" && row.source === "basellm")).toBe(false);
   });
 });

@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAccountPoolQuery } from "@/features/account-pool/hooks/useAccountPoolQuery";
+import { useAccountPoolReferencePrices } from "@/features/account-pool/hooks/useAccountPoolReferencePrices";
 import useAuthorized from "../../hooks/useAuthorized";
 import { useModelCostMap } from "../../hooks/models/useModelCostMap";
 import { enabledModelPrices } from "../utils/enabledModelPrices";
@@ -13,8 +14,12 @@ export default function EnabledModelPricesPanel() {
   const { t } = useTranslation();
   const { accessToken } = useAuthorized();
   const cards = useAccountPoolQuery(accessToken, true, false);
+  const { basellmRows } = useAccountPoolReferencePrices(accessToken, true);
   const priceMap = useModelCostMap();
-  const catalog = useMemo(() => modelPriceCatalog(priceMap.data, cards.data ?? []), [priceMap.data, cards.data]);
+  const catalog = useMemo(
+    () => modelPriceCatalog(priceMap.data, cards.data ?? [], basellmRows),
+    [priceMap.data, cards.data, basellmRows],
+  );
   const models = useMemo(() => enabledModelPrices(cards.data ?? [], catalog), [cards.data, catalog]);
   const pending = cards.isPending || priceMap.isPending;
   const empty = !cards.isError && models.length === 0;

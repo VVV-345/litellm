@@ -20,7 +20,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, TypeAdapter
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, JsonValue, TypeAdapter
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
@@ -733,10 +733,19 @@ class AccountPoolGatewayISPBinding(BaseModel):
     profile_id: UUID
 
 
+class AccountPoolReferencePricesView(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    snapshot: Mapping[str, JsonValue] | None = None
+    fetched_at: datetime | None = None
+    last_error: str | None = None
+
+
 _ENVIRONMENTS: Final = TypeAdapter(tuple[AccountPoolEnvironment, ...])
 _PROVIDER_FAMILIES: Final = TypeAdapter(tuple[AccountPoolProviderFamily, ...])
 _QUOTA_REFRESH: Final = TypeAdapter(AccountPoolQuotaRefreshResult)
 _AUTH_FILE_REFRESH_STATUS: Final = TypeAdapter(AccountPoolAuthFileRefreshStatus)
+_REFERENCE_PRICES: Final = TypeAdapter(AccountPoolReferencePricesView)
 _ENVIRONMENT: Final = TypeAdapter(AccountPoolEnvironment)
 _AUTHORIZATION: Final = TypeAdapter(AccountPoolAuthorization)
 _OAUTH_BROWSER_SESSION: Final = TypeAdapter(AccountPoolOAuthBrowserSession)
@@ -958,6 +967,22 @@ def create_account_pool_router(
         _require_proxy_admin(user_api_key_dict)
         response: Final = await _manager_request(client_factory, "GET", "/api/provider-families")
         return _validate_response(response, _PROVIDER_FAMILIES)
+
+    @router.get("/reference-prices", response_model=AccountPoolReferencePricesView)
+    async def get_reference_prices(
+        user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+    ) -> AccountPoolReferencePricesView:
+        _require_proxy_admin(user_api_key_dict)
+        response: Final = await _manager_request(client_factory, "GET", "/api/reference-prices")
+        return _validate_response(response, _REFERENCE_PRICES)
+
+    @router.post("/reference-prices/refresh", response_model=AccountPoolReferencePricesView)
+    async def refresh_reference_prices(
+        user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+    ) -> AccountPoolReferencePricesView:
+        _require_proxy_admin(user_api_key_dict)
+        response: Final = await _manager_request(client_factory, "POST", "/api/reference-prices/refresh")
+        return _validate_response(response, _REFERENCE_PRICES)
 
     @router.get("/dashboard", response_model=AccountPoolDashboardStats)
     async def dashboard_stats(

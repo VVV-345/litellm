@@ -22,6 +22,7 @@ export const accountPoolQueryKeys = {
   modelCatalog: (accessToken: string | null, cardId: string, version: number) =>
     [...ACCOUNT_POOL_ROOT, "model-catalog", accessToken, cardId, version] as const,
   providerFamilies: (accessToken: string | null) => [...ACCOUNT_POOL_ROOT, "provider-families", accessToken] as const,
+  referencePrices: (accessToken: string | null) => [...ACCOUNT_POOL_ROOT, "reference-prices", accessToken] as const,
   credentials: (accessToken: string | null) => [...ACCOUNT_POOL_ROOT, "credentials", accessToken] as const,
   authFileRefresh: (accessToken: string | null) => [...ACCOUNT_POOL_ROOT, "auth-file-refresh", accessToken] as const,
   onboardingSuppliers: (accessToken: string) => [...ACCOUNT_POOL_ROOT, "onboarding-suppliers", accessToken] as const,

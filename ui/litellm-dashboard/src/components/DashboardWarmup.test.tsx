@@ -418,7 +418,7 @@ describe("dashboard warmup wiring", () => {
     unmount();
   });
 
-  it("aborts hung optional preload requests at 15s, updates the settled title, and can be dismissed", async () => {
+  it("aborts hung optional preload requests at 25s, updates the settled title, and can be dismissed", async () => {
     vi.useFakeTimers();
     const baseFetch = fetch.getMockImplementation()!;
     let envSignal: AbortSignal | undefined;
@@ -443,7 +443,7 @@ describe("dashboard warmup wiring", () => {
         </DashboardWarmup>
       </QueryClientProvider>,
     );
-    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(envSignal?.aborted).toBe(true);
     expect(screen.getByText("部分预加载未完成")).toBeVisible();
     expect(screen.queryByText("后台加载中")).not.toBeInTheDocument();
@@ -506,13 +506,58 @@ describe("dashboard warmup wiring", () => {
         </DashboardWarmup>
       </QueryClientProvider>,
     );
-    await act(() => vi.advanceTimersByTimeAsync(16_000));
+    await act(() => vi.advanceTimersByTimeAsync(26_000));
     expect(envSignal?.aborted).toBe(false);
     expect(screen.getByText("envs:loading")).toBeInTheDocument();
     deferred.resolve(Response.json([{ id: "env-1" }]));
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(screen.getByText("envs:1")).toBeInTheDocument();
     await act(() => vi.runAllTimersAsync());
+    unmount();
+  });
+
+  it("retries transient optional task failures once automatically and only re-runs failed modules on manual retry", async () => {
+    vi.useFakeTimers();
+    const baseFetch = fetch.getMockImplementation()!;
+    let envAttempts = 0;
+    fetch.mockImplementation((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), "http://localhost");
+      if (url.pathname === "/account_pool/environments") {
+        envAttempts += 1;
+        if (envAttempts === 1) return Promise.reject(new Error("transient glitch"));
+      }
+      return baseFetch(input, init);
+    });
+    const warmup = runDashboardWarmup(
+      { queryClient: client, router, accessToken: "test", userId: "user", userRole: "Admin", token: "session" },
+      () => {},
+      controller.signal,
+    );
+    await vi.runAllTimersAsync();
+    const result = await warmup;
+    expect(result.primary.failed).toBe(0);
+    expect(envAttempts).toBe(2);
+
+    router.prefetch.mockImplementation((href: string) =>
+      href === "/ui/account-pool/" ? Promise.reject(new Error("network blip")) : Promise.resolve(undefined),
+    );
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <DashboardWarmup>
+          <p>Dashboard content</p>
+        </DashboardWarmup>
+      </QueryClientProvider>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("1 个模块加载失败（号池）");
+
+    router.prefetch.mockReset();
+    router.prefetch.mockResolvedValue(undefined);
+    fetch.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "重试加载" }));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(router.prefetch.mock.calls.map(([href]) => href)).toEqual(["/ui/account-pool/"]);
+    expect(fetch).not.toHaveBeenCalled();
     unmount();
   });
 });

@@ -397,3 +397,20 @@ export const testAccountPoolModel = (
     accessToken,
     body: request,
   });
+
+export interface AccountPoolReferencePricesView {
+  snapshot: unknown | null;
+  fetched_at: string | null;
+  last_error: string | null;
+}
+
+export const getAccountPoolReferencePrices = (
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<AccountPoolReferencePricesView> =>
+  apiClient.get<AccountPoolReferencePricesView>("/account_pool/reference-prices", { accessToken, signal });
+
+export const refreshAccountPoolReferencePrices = (
+  accessToken: string,
+): Promise<AccountPoolReferencePricesView> =>
+  apiClient.post<AccountPoolReferencePricesView>("/account_pool/reference-prices/refresh", { accessToken });

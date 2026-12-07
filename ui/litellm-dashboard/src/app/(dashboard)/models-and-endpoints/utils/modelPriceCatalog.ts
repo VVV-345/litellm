@@ -39,6 +39,7 @@ const glm = (
   details: "",
 });
 const glmReferences = [
+  glm("glm-5.4", "CN", "1M", [8, 2, 28]),
   glm("glm-5.3", "CN", "1M", [8, 2, 28]),
   glm("glm-5.3-flash", "CN", "1M", [0.8, 0.23, 2.8]),
   glm("glm-5.3-flashx", "CN", "1M", [2, 0.57, 7]),
@@ -51,6 +52,7 @@ const glmReferences = [
   glm("glm-4.7", "CN", "input <32K, output <0.2K", [2, 0.4, 8]),
   glm("glm-4.7", "CN", "input <32K, output ≥0.2K", [3, 0.6, 14]),
   glm("glm-4.7", "CN", "32K ≤ input <200K", [4, 0.8, 16]),
+  glm("glm-5.4", "International", "", [1.4, 0.26, 4.4]),
   glm("glm-5.3", "International", "", [1.4, 0.26, 4.4]),
   glm("glm-5.3-flash", "International", "", [0.15, 0.03, 0.5]),
   glm("glm-5.3-flashx", "International", "", [0.37, 0.075, 1.25]),
@@ -83,6 +85,7 @@ function priceIdentity(name: string, value: Record<string, unknown>) {
 export function modelPriceCatalog(
   map: Record<string, unknown> = {},
   cards: readonly PublishedPriceCard[] = [],
+  liveBasellmPrices: readonly PriceRow[] = basellmPrices,
 ): PriceRow[] {
   const rows = new Map<string, PriceRow>();
   for (const [name, value] of Object.entries(map)) {
@@ -137,9 +140,9 @@ export function modelPriceCatalog(
     ...firstSourceWins([
       publishedPriceRows(cards),
       glmReferences,
-      basellmPrices.filter((row) => row.currency === "CNY"),
+      liveBasellmPrices.filter((row) => row.currency === "CNY"),
       listed.filter((row) => row.source !== "deployment"),
-      basellmPrices.filter((row) => row.currency === "USD"),
+      liveBasellmPrices.filter((row) => row.currency === "USD"),
     ]),
   ].sort((a, b) => a.model.localeCompare(b.model) || a.tier.localeCompare(b.tier));
 }

@@ -231,10 +231,23 @@ const AccountPoolCardComponent = ({
     () => (priceIndex ? enabledModelPricesFromIndex([environment], priceIndex) : []),
     [environment, priceIndex],
   );
-  const unpriced = Math.max(0, (requestStats?.total_requests ?? 0) - (referenceSpend?.requests ?? 0));
+  const formatReferenceCurrency = (currency: string, amount: number) => {
+    const symbols: Record<string, string> = { CNY: "¥", USD: "$" };
+    const symbol = symbols[currency] ?? `${currency} `;
+    const formatted =
+      amount > 0 && amount < 0.01
+        ? amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+        : amount.toFixed(2);
+    return `${symbol}${formatted}`;
+  };
+  const unpriced = Math.max(
+    0,
+    (requestStats?.succeeded_requests ?? requestStats?.total_requests ?? 0) - (referenceSpend?.requests ?? 0),
+  );
   const estimateAmounts = Array.from(referenceSpend?.totals ?? [], ([currency, amount]) =>
-    `${currency} ${amount.toLocaleString(i18n.language, { maximumSignificantDigits: 6 })}`
+    formatReferenceCurrency(currency, amount),
   ).join(" · ");
+  const showSpendLine = !estimateAmounts || (spendUsd != null && spendUsd > 0);
   const spendAmount =
     spendUsd == null
       ? t("accountPool.stats.costUnavailable")
@@ -262,7 +275,7 @@ const AccountPoolCardComponent = ({
                 {t(`accountPool.channel.${environment.channel}`)} · {t(`accountPool.supplier.${family}`)}
               </p>
               <div className="mt-1.5 grid gap-0.5 rounded-md bg-muted/25 px-2.5 py-1.5 text-xs tabular-nums text-muted-foreground">
-                <p>{t("accountPool.spendUsed", { amount: spendAmount })}</p>
+                {showSpendLine && <p>{t("accountPool.spendUsed", { amount: spendAmount })}</p>}
                 <p title={t("accountPool.referenceSpendHint")}>
                   {t("accountPool.referenceSpend", { amount: estimateAmounts || t("accountPool.stats.costUnavailable") })}
                   {unpriced > 0 && ` · ${t("accountPool.unpricedRequests", { count: unpriced })}`}

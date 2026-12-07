@@ -2,7 +2,7 @@
 
 import { useQueryClient, type FetchQueryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 
 import { useAuth } from "@/contexts/AuthContext";
@@ -63,11 +63,41 @@ const PRIMARY_TASK_COUNT = PRIMARY_PAGES.length * 2;
 const MAX_MODULE_DATA_CONCURRENCY = 2;
 const LOG_PAGE_SIZE = 50;
 
-const task = (id: string, run: PreloadTask["run"]): PreloadTask => ({ id, run });
+const PRIMARY_TIMEOUT_MS = 30_000;
+const OPTIONAL_TIMEOUT_MS = 25_000;
+
+const WARMUP_TASK_LABELS: Record<string, string> = {
+  "virtual-keys": "虚拟密钥",
+  "virtual-keys-data": "虚拟密钥数据",
+  "models-and-endpoints": "模型与端点",
+  "models-and-endpoints-data": "模型数据",
+  "account-pool": "号池",
+  "account-pool-data": "号池数据",
+  logs: "日志",
+  "logs-data": "日志数据",
+  usage: "用量",
+  "usage-data": "用量数据",
+  "full-logs-module": "完整日志",
+  "log-settings-module": "日志设置",
+  "log-settings": "日志设置数据",
+  "full-log-storage": "日志存储",
+  "full-log-sessions": "完整日志会话",
+  "other-log-modules": "其余日志模块",
+  "background-discovery": "后台发现",
+};
+
+const task = (id: string, run: PreloadTask["run"]): PreloadTask => ({
+  id,
+  run,
+  timeoutMs: PRIMARY_TIMEOUT_MS,
+  retries: 1,
+});
 const optionalTask = (id: string, run: PreloadTask["run"]): PreloadTask => ({
   id,
   run,
   critical: false,
+  timeoutMs: OPTIONAL_TIMEOUT_MS,
+  retries: 1,
 });
 
 const prefetchPage = async (router: ReturnType<typeof useRouter>, page: string) => {
@@ -159,6 +189,7 @@ interface DashboardWarmupContext {
   userRole: string;
   token: string;
   isViewOnly?: boolean;
+  skipIds?: ReadonlySet<string>;
 }
 
 const isWarmupViewOnly = (userRole: string, token: string, explicit?: boolean): boolean => {
@@ -375,6 +406,7 @@ export const runDashboardWarmup = async (
   return runPreloadStages(createPrimaryTasks(context), [], {
     onProgress,
     signal,
+    skipIds: context.skipIds,
     loadBackground: () => createBackgroundBatches(context, signal, disabledPages),
   });
 };
@@ -406,6 +438,9 @@ function WarmupProgress({
   const succeeded = progress.completed - progress.failed;
   const value = progressPercent(succeeded, progress.total);
   const title = progressTitle(primaryOnly, settled, progress.failed);
+  const failedLabels = Array.from(
+    new Set((progress.failedIds ?? []).map((id) => WARMUP_TASK_LABELS[id] ?? id)),
+  ).join("、");
   return (
     <div
       className="fixed bottom-4 right-4 z-floating w-72 max-w-[calc(100%-2rem)] rounded-md border bg-background p-3 shadow-sm"
@@ -431,7 +466,7 @@ function WarmupProgress({
         </div>
         {progress.failed > 0 && (
           <p className="text-xs text-destructive" role="alert">
-            {progress.failed} 个模块加载失败，尚未准备完成
+            {progress.failed} 个模块加载失败{failedLabels ? `（${failedLabels}）` : ""}，尚未准备完成
           </p>
         )}
         {progress.failed > 0 && (
@@ -475,12 +510,19 @@ export default function DashboardWarmup({
   const primarySettled = state.primary.total > 0 && state.primary.completed === state.primary.total;
   const ready = !shouldWarmup || state.stage !== "primary" || primarySettled;
   const disabledPagesKey = JSON.stringify(disabledPages);
-  const runKey = `${accessToken ?? ""}:${userID ?? ""}:${userRole}:${token ?? ""}:${attempt}:${disabledPagesKey}`;
+  const sessionKey = `${accessToken ?? ""}:${userID ?? ""}:${userRole}:${token ?? ""}:${disabledPagesKey}`;
+  const runKey = `${sessionKey}:${attempt}`;
   const dismissed = dismissedRunKey === runKey;
+  const succeededIdsRef = useRef<Set<string>>(new Set());
+  const lastSessionKeyRef = useRef<string>(sessionKey);
 
   useEffect(() => {
     if (!accessToken || mode !== "ai-gateway") {
       return;
+    }
+    if (lastSessionKeyRef.current !== sessionKey) {
+      lastSessionKeyRef.current = sessionKey;
+      succeededIdsRef.current.clear();
     }
     const controller = new AbortController();
     const stop = () => controller.abort();
@@ -492,11 +534,15 @@ export default function DashboardWarmup({
       userId: userID,
       userRole,
       token: token ?? "",
+      skipIds: attempt > 0 ? new Set(succeededIdsRef.current) : undefined,
     };
     void runDashboardWarmup(
       context,
       (next) => {
         if (controller.signal.aborted) return;
+        for (const id of [...(next.primary.succeededIds ?? []), ...(next.background.succeededIds ?? [])]) {
+          succeededIdsRef.current.add(id);
+        }
         setState(next);
       },
       controller.signal,
@@ -506,7 +552,7 @@ export default function DashboardWarmup({
       controller.abort();
       window.removeEventListener(SESSION_RESET_EVENT, stop);
     };
-  }, [accessToken, mode, queryClient, router, userID, userRole, token, attempt, disabledPagesKey]);
+  }, [accessToken, mode, queryClient, router, userID, userRole, token, attempt, disabledPagesKey, sessionKey]);
 
   const retry = () => setAttempt((value) => value + 1);
   const relogin = () => clearTokenCookies();
@@ -520,6 +566,8 @@ export default function DashboardWarmup({
       completed: state.primary.completed + state.background.completed,
       total: state.primary.total + state.background.total,
       failed: prefetchFailed,
+      succeededIds: [...(state.primary.succeededIds ?? []), ...(state.background.succeededIds ?? [])],
+      failedIds: [...(state.primary.failedIds ?? []), ...(state.background.failedIds ?? [])],
     },
   };
   return (

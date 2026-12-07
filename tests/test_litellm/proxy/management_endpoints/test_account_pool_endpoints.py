@@ -1863,3 +1863,53 @@ def test_card_response_keeps_published_prices_and_omits_them_when_empty() -> Non
 
     assert _ENVIRONMENT.validate_python(card).model_dump(mode="json")["published_prices"] == [published]
     assert "published_prices" not in _ENVIRONMENT.validate_python(without).model_dump(mode="json")
+
+
+def test_proxy_admin_can_read_and_refresh_reference_prices() -> None:
+    snapshot: Final = {
+        "source": "https://basellm.github.io/llm-metadata/api/all.json",
+        "license": "Apache-2.0",
+        "source_generated_at": "2026-12-06T05:53:20.085Z",
+        "source_sha256": "abc123",
+        "catalogs": {"bigmodel.cn": {"provider": "zhipuai", "cny": True}},
+        "providers": {
+            "zhipuai": {
+                "models": {
+                    "glm-5.3": {"input": 8, "output": 28, "cache_read": 2, "cache_write": 0, "currency": "CNY", "tiers": []}
+                }
+            }
+        },
+    }
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path in ("/api/reference-prices", "/api/reference-prices/refresh"):
+            return httpx.Response(
+                200,
+                json={"snapshot": snapshot, "fetched_at": "2026-12-07T02:00:00Z", "last_error": None},
+                request=request,
+            )
+        return httpx.Response(404, request=request)
+
+    def factory() -> AccountPoolManagerClient:
+        return AccountPoolManagerClient(
+            "http://manager.test",
+            _MANAGER_TOKEN,
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+
+    with TestClient(_app(UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN), factory)) as client:
+        fetched = client.get("/account_pool/reference-prices")
+        assert fetched.status_code == 200
+        assert fetched.json()["snapshot"]["providers"]["zhipuai"]["models"]["glm-5.3"]["input"] == 8
+
+        refreshed = client.post("/account_pool/reference-prices/refresh")
+        assert refreshed.status_code == 200
+        assert refreshed.json()["last_error"] is None
+
+    assert calls == [("GET", "/api/reference-prices"), ("POST", "/api/reference-prices/refresh")]
+
+    with TestClient(_app(UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY), factory)) as viewer:
+        denied = viewer.get("/account_pool/reference-prices")
+        assert denied.status_code == 403
