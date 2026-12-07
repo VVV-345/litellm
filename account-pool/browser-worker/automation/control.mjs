@@ -3,10 +3,21 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 
 export class BrowserControl {
-  constructor({ login, enableInput, verifyAccount, close, totalDeadline, humanMs, now = Date.now, observe = () => null }) {
+  constructor({
+    login,
+    enableInput,
+    verifyAccount,
+    onManualResume = () => {},
+    close,
+    totalDeadline,
+    humanMs,
+    now = Date.now,
+    observe = () => null,
+  }) {
     this.login = login;
     this.enableInput = enableInput;
     this.verifyAccount = verifyAccount;
+    this.onManualResume = onManualResume;
     this.close = close;
     this.totalDeadline = totalDeadline;
     this.humanMs = humanMs;
@@ -63,9 +74,11 @@ export class BrowserControl {
       this.wait("manual", "manual_takeover");
       await this.enableInput(true);
     } else if (action === "resume" && ["manual", "waiting"].includes(this.status)) {
+      const wasManual = this.status === "manual";
       await this.enableInput(false);
       if (await this.verifyAccount()) {
         this.humanDeadline = null;
+        if (wasManual) await this.onManualResume();
         await this.run();
       } else this.wait("waiting", "account_verification_required");
     }

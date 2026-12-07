@@ -68,6 +68,9 @@ test("classifies localized manual checks without forwarding page text or input v
     ["ru-RU", "ru-RU", "", "", trusted, "/ru-RU/log-in/password", 200, "password", "form_or_transition_not_confirmed"],
     ["tr-TR", "tr-TR", "", "", trusted, "/tr-TR/mfa-challenge/totp", 200, "authenticator", "form_or_transition_not_confirmed"],
     ["uk-UA", "uk-UA", "", "", trusted, "/uk-UA/log-in", 200, "email", "form_or_transition_not_confirmed"],
+    ["en-US", "", "", "", trusted, "/log-in-or-create-account", 200, "email", "form_or_transition_not_confirmed"],
+    ["en-US", "", "", "", trusted, "/u/login/identifier", 200, "email", "form_or_transition_not_confirmed"],
+    ["en-US", "", "", "", trusted, "/u/login/password", 200, "password", "form_or_transition_not_confirmed"],
     ["ru-RU", "", "", "", trusted, "/api/log-in", 200, "login", "unrecognized_route"],
     ["ja-JP", "", "メールアドレスを確認してください", "Just a moment", "https://other.test", "/verify-email", 200, "login", "unexpected_origin"],
   ];

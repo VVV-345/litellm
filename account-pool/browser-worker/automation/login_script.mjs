@@ -44,7 +44,8 @@ export async function loadLoginScript(payload, bindingDefault = null) {
 
 const trustedAuth = "https://auth.openai.com";
 const routes = new Map([
-  ["/log-in", "email"], ["/log-in/password", "password"],
+  ["/log-in", "email"], ["/log-in-or-create-account", "email"], ["/u/login/identifier", "email"],
+  ["/log-in/password", "password"], ["/u/login/password", "password"],
   ["/oauth/authorize", "authorize"], ["/authorize", "authorize"],
   ["/sign-in-with-chatgpt/codex/consent", "consent"],
 ]);

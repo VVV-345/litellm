@@ -1676,3 +1676,65 @@ async def test_submit_matches_profile_outside_transaction_and_reports_readiness_
     assert isinstance(submitted, Success)
     # 关键防回归断言：location_probe.locate 与 worker.generate 均不得在 DB 事务锁内执行。
     assert observed_tx_during_match == [False, False]
+
+
+@pytest.mark.asyncio
+async def test_transient_status_poll_failures_do_not_kill_active_job_until_threshold(memory_execution) -> None:
+    from account_pool.oauth_automation.models import AutomationSettings
+
+    service, _, _, runner, _, commands, starts, _, _ = memory_execution
+    checked: Final = await service.self_check()
+    await service.save_settings(AutomationSettings(enabled=True), checked.value.version)
+    await runner.run_once()
+
+    poll_step = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal poll_step
+        poll_step += 1
+        if poll_step <= 6:
+            raise httpx.ReadTimeout("transient worker delay", request=request)
+        if poll_step == 7:
+            return httpx.Response(200, json={"status": "manual", "reason": "manual_takeover", "expires_at": "2099-01-01T00:00:00Z"})
+        return httpx.Response(503)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        resilient_runner: Final = replace(runner, worker=replace(runner.worker, http=http))
+        await resilient_runner.run_once()
+        assert (await service.view()).jobs[0].stage == "running"
+        await resilient_runner.run_once()
+        assert (await service.view()).jobs[0].stage == "running"
+        await resilient_runner.run_once()
+        assert (await service.view()).jobs[0].stage == "manual"
+        await resilient_runner.run_once()
+        assert (await service.view()).jobs[0].stage == "manual"
+        await resilient_runner.run_once()
+        assert (await service.view()).jobs[0].stage == "manual"
+        await resilient_runner.run_once()
+        failed: Final = (await service.view()).jobs[0]
+        assert failed.stage == "failed"
+        assert "不可达" in failed.message
+    assert commands.count("start") == len(starts) == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_accepts_callback_received_from_worker(memory_execution) -> None:
+    from account_pool.oauth_automation.models import AutomationSettings
+
+    service, _, _, runner, _, _, _, _, submitted = memory_execution
+    checked: Final = await service.self_check()
+    await service.save_settings(AutomationSettings(enabled=True), checked.value.version)
+    await runner.run_once()
+    assert isinstance(await runner.action(submitted.value.id, "takeover"), Success)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = request.content.decode()
+        if '"action":"status"' in body or '"action": "status"' in body:
+            return httpx.Response(200, json={"status": "manual", "reason": "manual_takeover", "expires_at": "2099-01-01T00:00:00Z"})
+        return httpx.Response(200, json={"status": "callback_received", "reason": None, "expires_at": "2099-01-01T00:00:00Z"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        resilient_runner: Final = replace(runner, worker=replace(runner.worker, http=http))
+        result: Final = await resilient_runner.action(submitted.value.id, "resume")
+        assert isinstance(result, Success)
+        assert result.value.stage == "callback_pending"

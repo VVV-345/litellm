@@ -140,7 +140,7 @@ test('resume verifies the visible account again and never guesses an unknown cha
   assert.equal(await verifyResumableAccount(matching.page, credential), true);
   for (const stage of [
     { path: '/sign-in-with-chatgpt/codex/consent', email: 'other@example.test' },
-    { path: '/log-in', field: 'Email address' },
+    { path: '/log-in', field: 'Email address', email: 'other@example.test' },
     { path: '/captcha' },
     { origin: 'https://evil.example', path: '/log-in/password', field: 'Password' },
   ]) {
@@ -432,4 +432,116 @@ test('inline alert errors stop automation promptly and /log-in allows resume onl
     getByLabel: () => ({ first: () => ({ isVisible: async () => false }) }),
   };
   assert.equal(await verifyResumableAccount(loginOther, credential), false);
+});
+
+test('supports unified /log-in-or-create-account and /u/login/* routes with canonical dedupe', async () => {
+  const callback = 'http://127.0.0.1:1456/auth/callback?state=expected';
+  const { page, filled, clicked } = pageFixture([
+    { path: '/log-in-or-create-account', field: 'email-type', emailInputType: 'email' },
+    { path: '/u/login/password', field: 'Password' },
+    { origin: 'http://127.0.0.1:1456', path: '/auth/callback?state=expected&code=ok' },
+  ]);
+  const submitted = new Set();
+  assert.equal((await automateLogin(page, credential, { callback, submitted })).status, 'callback_received');
+  assert.deepEqual(filled.map((item) => item.value), [credential.email, credential.password]);
+  assert.equal(clicked.length, 2);
+  assert.equal(submitted.has('/log-in'), true);
+  assert.equal(submitted.has('/log-in/password'), true);
+});
+
+test('skips hidden duplicate inputs and falls back to unique submit button only on form steps', async () => {
+  const filled = [];
+  const clicked = [];
+  let stage = 'email';
+  const makeHiddenVisible = (valSetter) => ({
+    count: async () => 2,
+    nth: (idx) => ({
+      isVisible: async () => idx === 1,
+      fill: async (val) => valSetter(val, idx),
+    }),
+  });
+  const empty = () => ({ count: async () => 0, isVisible: async () => false });
+  const absentPage = {
+    url: () => stage === 'email'
+      ? 'https://auth.openai.com/u/login/identifier'
+      : 'http://127.0.0.1:1456/auth/callback?state=expected&code=yes',
+    isClosed: () => false,
+    evaluate: async () => false,
+    getByLabel: () => empty(),
+    getByRole: () => empty(),
+    getByText: () => ({ waitFor: async () => { throw new Error('absent'); } }),
+    locator: (sel) => {
+      if (stage === 'email' && sel === 'input[autocomplete="username"]') {
+        return makeHiddenVisible((value, idx) => filled.push({ value, idx }));
+      }
+      if (stage === 'email' && sel === 'button[type="submit"], input[type="submit"]') {
+        return {
+          count: async () => 1,
+          isVisible: async () => true,
+          click: async () => { clicked.push('submit'); stage = 'done'; },
+        };
+      }
+      return empty();
+    },
+  };
+  const result = await automateLogin(absentPage, credential, { callback: 'http://127.0.0.1:1456/auth/callback?state=expected' });
+  assert.equal(result.status, 'callback_received');
+  assert.deepEqual(filled, [{ value: credential.email, idx: 1 }]);
+  assert.deepEqual(clicked, ['submit']);
+});
+
+test('matches lowercase page text when credential email uses mixed case', async () => {
+  const mixed = { ...credential, email: 'Account@Example.test' };
+  const lowerOnlyPage = {
+    url: () => 'https://auth.openai.com/log-in/password',
+    isClosed: () => false,
+    evaluate: async () => false,
+    getByLabel: (name) => ({
+      count: async () => name === 'Password' ? 1 : 0,
+      isVisible: async () => name === 'Password',
+      fill: async () => {},
+    }),
+    getByRole: () => ({ count: async () => 0, isVisible: async () => false }),
+    locator: (sel) => ({
+      count: async () => sel.includes('password') ? 1 : 0,
+      isVisible: async () => sel.includes('password'),
+      fill: async () => {},
+      press: async () => {},
+    }),
+    getByText: (txt) => ({
+      waitFor: async () => {
+        if (txt !== 'account@example.test') throw new Error('case mismatch');
+      },
+    }),
+  };
+  assert.equal(await verifyResumableAccount(lowerOnlyPage, mixed), true);
+});
+
+test('verifyResumableAccount allows same-account /log-in input, rejects challenges, and accepts valid callbacks', async () => {
+  const callback = 'http://127.0.0.1:1456/auth/callback?state=expected';
+  const chinesePrefilled = {
+    url: () => 'https://auth.openai.com/zh-CN/log-in',
+    evaluate: async () => false,
+    locator: () => ({ count: async () => 0, isVisible: async () => false }),
+    getByLabel: (label) => ({
+      count: async () => label === '邮箱地址' ? 1 : 0,
+      isVisible: async () => label === '邮箱地址',
+      inputValue: async () => 'ACCOUNT@example.test',
+    }),
+  };
+  assert.equal(await verifyResumableAccount(chinesePrefilled, credential, { locale: 'zh-CN', callback }), true);
+
+  const challenged = {
+    url: () => 'https://auth.openai.com/log-in-or-create-account',
+    evaluate: async () => true,
+    locator: () => ({ count: async () => 0, isVisible: async () => false }),
+    getByLabel: () => ({ count: async () => 0, isVisible: async () => false }),
+  };
+  assert.equal(await verifyResumableAccount(challenged, credential, { callback }), false);
+
+  const completedCallback = { url: () => 'http://127.0.0.1:1456/auth/callback?state=expected&code=abc' };
+  assert.equal(await verifyResumableAccount(completedCallback, credential, { callback }), true);
+
+  const wrongCallback = { url: () => 'http://127.0.0.1:1456/auth/callback?state=wrong&code=abc' };
+  assert.equal(await verifyResumableAccount(wrongCallback, credential, { callback }), false);
 });

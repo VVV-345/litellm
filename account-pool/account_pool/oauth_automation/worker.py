@@ -116,7 +116,7 @@ class AutomationWorker:
                     f"http://{oauth_browser_control_host(session_id)}:8092/control",
                     headers={"Authorization": f"Bearer {token}", "X-OAuth-Diagnostics": "1"},
                     json=payload,
-                    timeout=5 if action == "status" else 20,
+                    timeout=10 if action == "status" else 20,
                     follow_redirects=False,
                 )
                 response.raise_for_status()

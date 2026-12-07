@@ -81,7 +81,20 @@ async function main() {
                 return { status: result.status };
               },
               observe: loginDiagnostics.current,
-              verifyAccount: () => loginScript.verifyResumableAccount(page, credential, { locale }),
+              verifyAccount: () => loginScript.verifyResumableAccount(page, credential, { locale, callback: callback.href }),
+              onManualResume: () => {
+                try {
+                  const current = new URL(page.url());
+                  if (current.origin !== "https://auth.openai.com") return;
+                  const normalized = current.pathname.replace(/^\/[a-z]{2}(?:-[a-z]{2,4}){0,2}\//i, "/");
+                  const stepKey = ["/log-in", "/log-in-or-create-account", "/u/login/identifier"].includes(normalized)
+                    ? "/log-in"
+                    : ["/log-in/password", "/u/login/password"].includes(normalized)
+                      ? "/log-in/password"
+                      : normalized;
+                  submitted.delete(stepKey);
+                } catch {}
+              },
               enableInput: input, close: () => context.close(),
               totalDeadline: deadline, humanMs: Number(process.env.OAUTH_HUMAN_TIMEOUT_SECONDS ?? "300") * 1000,
             });

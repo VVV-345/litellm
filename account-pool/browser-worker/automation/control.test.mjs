@@ -113,3 +113,37 @@ test("the job channel authenticates every command, accepts credentials once and 
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("onManualResume runs only when resuming from manual takeover after verification", async () => {
+  let manualResumes = 0;
+  let allowVerify = true;
+  const { controller } = fixture(
+    async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return { status: "verification_required" };
+    },
+    {
+      verifyAccount: async () => allowVerify,
+      onManualResume: async () => { manualResumes += 1; },
+    },
+  );
+  await controller.command("start");
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal((await controller.command("status")).status, "waiting");
+
+  assert.equal((await controller.command("resume")).status, "running");
+  assert.equal(manualResumes, 0);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal((await controller.command("status")).status, "waiting");
+
+  await controller.command("takeover");
+  allowVerify = false;
+  assert.equal((await controller.command("resume")).status, "waiting");
+  assert.equal(manualResumes, 0);
+
+  await controller.command("takeover");
+  allowVerify = true;
+  assert.equal((await controller.command("resume")).status, "running");
+  assert.equal(manualResumes, 1);
+  await controller.command("cancel");
+});

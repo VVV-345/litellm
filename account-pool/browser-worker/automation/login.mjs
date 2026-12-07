@@ -4,6 +4,16 @@ import { setTimeout } from "node:timers/promises";
 
 export const AUTOMATION_LOGIN_TIMEOUT_MS = 600_000;
 
+const EMAIL_PATHS = new Set(["/log-in", "/log-in-or-create-account", "/u/login/identifier"]);
+const PASSWORD_PATHS = new Set(["/log-in/password", "/u/login/password"]);
+const AUTHORIZE_PATHS = new Set(["/oauth/authorize", "/authorize"]);
+
+export function stepKeyForPath(pathname) {
+  if (EMAIL_PATHS.has(pathname)) return "/log-in";
+  if (PASSWORD_PATHS.has(pathname)) return "/log-in/password";
+  return pathname;
+}
+
 export function authPathname(pathname) {
   return pathname.replace(/^\/[a-z]{2}(?:-[a-z]{2,4}){0,2}\//i, "/");
 }
@@ -55,15 +65,103 @@ function labelsFor(locale) {
   return loginLabels[key] ?? loginLabels.en;
 }
 
+async function pickVisibleLocator(locator) {
+  if (!locator) return null;
+  if (typeof locator.count === "function") {
+    const total = await locator.count();
+    if (total > 1) {
+      if (typeof locator.nth !== "function") {
+        return null;
+      }
+      let match = null;
+      const limit = Math.min(total, 10);
+      for (let idx = 0; idx < limit; idx += 1) {
+        const candidate = locator.nth(idx);
+        if (await candidate.isVisible()) {
+          if (match !== null) return null;
+          match = candidate;
+        }
+      }
+      return match;
+    }
+  }
+  return (await locator.isVisible()) ? locator : null;
+}
+
+function emailLabelCandidates(labels) {
+  const localized = labels[0];
+  if (localized === "电子邮件地址") return ["电子邮件地址", "邮箱地址", "邮箱"];
+  return [localized];
+}
+
 async function loginInput(page, field, labels) {
-  const english = page.getByLabel(field, { exact: true });
-  if (await english.isVisible()) return english;
-  const translated = field === "Email address" ? labels[0] : field === "One-time code" ? labels[1] : field;
-  const labelled = page.getByLabel(translated, { exact: true });
-  if (await labelled.isVisible()) return labelled;
-  const selector = field === "Email address" ? 'input[type="email"]'
-    : field === "Password" ? 'input[type="password"]' : 'input[autocomplete="one-time-code"]';
-  return page.locator(selector);
+  const english = await pickVisibleLocator(page.getByLabel(field, { exact: true }));
+  if (english) return english;
+  const translatedCandidates = field === "Email address" ? emailLabelCandidates(labels)
+    : field === "One-time code" ? [labels[1]] : [];
+  for (const label of translatedCandidates) {
+    if (!label || label === field) continue;
+    const matched = await pickVisibleLocator(page.getByLabel(label, { exact: true }));
+    if (matched) return matched;
+  }
+  if (typeof page.locator !== "function") {
+    return page.getByLabel(field, { exact: true });
+  }
+  const selectors = field === "Email address"
+    ? ['input[type="email"]', 'input[name="email"]', 'input[autocomplete="email"]', 'input[autocomplete="username"]']
+    : field === "Password"
+      ? ['input[type="password"]', 'input[autocomplete="current-password"]']
+      : ['input[autocomplete="one-time-code"]', 'input[name="code"]'];
+  for (const selector of selectors) {
+    const candidate = await pickVisibleLocator(page.locator(selector));
+    if (candidate) return candidate;
+  }
+  return page.locator(selectors[0]);
+}
+
+async function submitButton(page, labels, { allowGenericSubmit = true } = {}) {
+  const english = await pickVisibleLocator(page.getByRole("button", { name: "Continue", exact: true }));
+  if (english) return english;
+  if (labels[3] && labels[3] !== "Continue") {
+    const localized = await pickVisibleLocator(page.getByRole("button", { name: labels[3], exact: true }));
+    if (localized) return localized;
+  }
+  if (allowGenericSubmit && typeof page.locator === "function") {
+    const generic = await pickVisibleLocator(page.locator('button[type="submit"], input[type="submit"]'));
+    if (generic) return generic;
+  }
+  return null;
+}
+
+async function emailTextVisible(page, email, timeout = 3000) {
+  try {
+    await page.getByText(email, { exact: true }).waitFor({ state: "visible", timeout });
+    return true;
+  } catch {
+    const lower = email.toLowerCase();
+    if (lower !== email) {
+      try {
+        await page.getByText(lower, { exact: true }).waitFor({ state: "visible", timeout: Math.min(timeout, 1000) });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+}
+
+function matchExpectedCallback(current, callback) {
+  if (!callback) return { matched: false, valid: false };
+  const expected = new URL(callback);
+  if (current.origin !== expected.origin || current.pathname !== expected.pathname) {
+    return { matched: false, valid: false };
+  }
+  return {
+    matched: true,
+    valid: current.searchParams.get("state") === expected.searchParams.get("state") &&
+      !!current.searchParams.get("code") && !current.searchParams.has("error"),
+  };
 }
 
 async function passwordAccountMatches(page, credential, labels) {
@@ -76,8 +174,7 @@ async function passwordAccountMatches(page, credential, labels) {
       return email ? email.toLowerCase() === credential.email.toLowerCase() : null;
     }
     // 不存在邮箱输入框时，只接受官网上唯一、可见的完整账号；错误的已有字段不能被此分支覆盖。
-    await page.getByText(credential.email, { exact: true }).waitFor({ state: "visible", timeout: 3000 });
-    return true;
+    return (await emailTextVisible(page, credential.email)) ? true : null;
   } catch {
     return null;
   }
@@ -105,14 +202,7 @@ export async function automateLogin(page, credential, {
   };
   let challengeAt = 0;
   const heading = (name) => page.getByRole("heading", { name, exact: true });
-  const accountMatches = async () => {
-    try {
-      await page.getByText(credential.email, { exact: true }).waitFor({ state: "visible", timeout: 3000 });
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const accountMatches = () => emailTextVisible(page, credential.email);
   const result = (status) => ({ status });
   const formAction = async (step, action, run) => {
     try {
@@ -127,12 +217,9 @@ export async function automateLogin(page, credential, {
     while (Date.now() < deadline) {
       if (stopped()) return result("stopped");
       const current = new URL(page.url());
-      if (callback) {
-        const expected = new URL(callback);
-        if (current.origin === expected.origin && current.pathname === expected.pathname) {
-          return result(current.searchParams.get("state") === expected.searchParams.get("state") &&
-            !!current.searchParams.get("code") && !current.searchParams.has("error") ? "callback_received" : "verification_required");
-        }
+      const cb = matchExpectedCallback(current, callback);
+      if (cb.matched) {
+        return result(cb.valid ? "callback_received" : "verification_required");
       }
       if (current.origin !== "https://auth.openai.com") return result("verification_required");
       if (await challengePending()) {
@@ -143,11 +230,12 @@ export async function automateLogin(page, credential, {
       }
       challengeAt = 0;
       const path = authPathname(current.pathname);
+      const stepKey = stepKeyForPath(path);
       if (await hasInlineAuthError(page)) {
         return { status: "verification_required" };
       }
       const unchanged = () => !stopped() && page.url() === current.href;
-      if (path === "/sign-in-with-chatgpt/codex/consent" && !submitted.has(path)) {
+      if (path === "/sign-in-with-chatgpt/codex/consent" && !submitted.has(stepKey)) {
         if (!await accountMatches()) return result("account_mismatch");
         if (!allowConsent) return result("confirmation_required");
         // 标题会随语言变化；仍要求可信路径、同一账号、应用品牌和绑定的一次性回调。
@@ -155,24 +243,25 @@ export async function automateLogin(page, credential, {
         if (!callback || !/^(?=.*\bCodex\b)(?=.*\bChatGPT\b).* - OpenAI$/.test(title)) return result("verification_required");
         if (!unchanged()) return result("stopped");
         const failure = await formAction("consent", "submit", async () => {
-          const english = page.getByRole("button", { name: "Continue", exact: true });
-          const button = await visible(english) ? english : page.getByRole("button", { name: labels[3], exact: true });
+          const button = (await submitButton(page, labels, { allowGenericSubmit: false })) ??
+            page.getByRole("button", { name: labels[3], exact: true });
           if (!unchanged()) return result("stopped");
-          submitted.add(path);
+          submitted.add(stepKey);
           await button.click({ timeout: 3000, noWaitAfter: true });
         });
         if (failure) return failure;
         continue;
       }
-      const field = path === "/log-in" ? "Email address" : path === "/log-in/password" ? "Password" : path.startsWith("/mfa-challenge/") ? "One-time code" : null;
-      if (!field && !submitted.has(path) && !["/oauth/authorize", "/authorize"].includes(path)) return result("verification_required");
+      const field = EMAIL_PATHS.has(path) ? "Email address" : PASSWORD_PATHS.has(path) ? "Password" : path.startsWith("/mfa-challenge/") ? "One-time code" : null;
+      if (!field && !submitted.has(stepKey) && !AUTHORIZE_PATHS.has(path)) return result("verification_required");
       const step = field === "Email address" ? "email" : field === "Password" ? "password" : "authenticator";
       const form = field ? await formAction(step, "fill", async () => {
         const input = await loginInput(page, field, labels);
-        return { input, visible: await visible(input) };
+        const visibleInput = await pickVisibleLocator(input);
+        return { input: visibleInput ?? input, visible: visibleInput !== null };
       }) : null;
       if (form?.status) return form;
-      if (field && form?.visible && !submitted.has(path)) {
+      if (field && form?.visible && !submitted.has(stepKey)) {
         const input = form.input;
         if (field === "Password") {
           const matches = await passwordAccountMatches(page, credential, labels);
@@ -193,13 +282,11 @@ export async function automateLogin(page, credential, {
         const fillFailure = await formAction(step, "fill", async () => { await input.fill(value, { timeout: 3000 }); });
         if (fillFailure) return fillFailure;
         const submitFailure = await formAction(step, "submit", async () => {
-          const english = page.getByRole("button", { name: "Continue", exact: true });
-          const button = await visible(english) ? english : page.getByRole("button", { name: labels[3], exact: true });
-          const canClick = await visible(button);
+          const button = await submitButton(page, labels, { allowGenericSubmit: true });
           if (!unchanged()) return result("stopped");
           // 有些登录页只响应按钮点击；一旦尝试提交，不再用另一种方式重发。
-          submitted.add(path);
-          if (canClick) await button.click({ timeout: 3000, noWaitAfter: true });
+          submitted.add(stepKey);
+          if (button) await button.click({ timeout: 3000, noWaitAfter: true });
           else await input.press("Enter", { timeout: 3000, noWaitAfter: true });
         });
         if (submitFailure) return submitFailure;
@@ -213,21 +300,22 @@ export async function automateLogin(page, credential, {
   }
 }
 
-export async function verifyResumableAccount(page, credential, { locale = "en-US" } = {}) {
+export async function verifyResumableAccount(page, credential, { locale = "en-US", callback } = {}) {
   const labels = labelsFor(locale);
   try {
     const current = new URL(page.url());
+    const cb = matchExpectedCallback(current, callback);
+    if (cb.matched) return cb.valid;
     if (current.origin !== "https://auth.openai.com") return false;
     const path = authPathname(current.pathname);
-    if (path === "/log-in") {
+    if (EMAIL_PATHS.has(path)) {
       if (await hasSecurityChallenge(page)) return false;
-      const emailValue = await readLoginEmailInput(page);
-      return emailValue === "";
+      const emailValue = await readLoginEmailInput(page, labels);
+      return emailValue === "" || emailValue === credential.email.toLowerCase();
     }
-    if (path === "/log-in/password") return await passwordAccountMatches(page, credential, labels) === true;
+    if (PASSWORD_PATHS.has(path)) return await passwordAccountMatches(page, credential, labels) === true;
     if (path !== "/sign-in-with-chatgpt/codex/consent" && !path.startsWith("/mfa-challenge/")) return false;
-    await page.getByText(credential.email, { exact: true }).waitFor({ state: "visible", timeout: 3000 });
-    return true;
+    return await emailTextVisible(page, credential.email);
   } catch {
     return false;
   }
@@ -259,20 +347,32 @@ async function hasSecurityChallenge(page) {
   }
 }
 
-async function readLoginEmailInput(page) {
+async function readLoginEmailInput(page, labels = loginLabels.en) {
   const candidates = [];
   if (typeof page?.locator === "function") {
-    candidates.push(page.locator('input[type="email"], input[name="email"]')?.first?.());
+    for (const selector of [
+      'input[type="email"], input[name="email"]',
+      'input[autocomplete="email"], input[autocomplete="username"]',
+    ]) {
+      const locator = page.locator(selector);
+      candidates.push(locator);
+    }
   }
   if (typeof page?.getByLabel === "function") {
-    candidates.push(page.getByLabel("Email address")?.first?.());
+    for (const label of new Set(["Email address", ...emailLabelCandidates(labels)])) {
+      candidates.push(page.getByLabel(label));
+    }
   }
-  for (const field of candidates) {
-    if (!field || typeof field.inputValue !== "function") continue;
+  for (const raw of candidates) {
+    if (!raw) continue;
     try {
-      const visible = typeof field.isVisible === "function" ? await field.isVisible().catch(() => false) : true;
-      if (!visible) continue;
-      const value = await field.inputValue();
+      const picked = typeof raw.count === "function"
+        ? await pickVisibleLocator(raw)
+        : raw.first?.() ?? raw;
+      if (!picked || typeof picked.inputValue !== "function") continue;
+      const isVisible = typeof picked.isVisible === "function" ? await picked.isVisible().catch(() => false) : true;
+      if (!isVisible) continue;
+      const value = await picked.inputValue();
       if (typeof value === "string") return value.trim().toLowerCase();
     } catch {
       continue;

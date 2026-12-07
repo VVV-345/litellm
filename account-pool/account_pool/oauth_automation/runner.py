@@ -7,19 +7,32 @@ import json
 import logging
 import secrets
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Final, Literal
 from uuid import UUID
 
+import httpx
+
 from account_pool.application.authorization import saved_login_can_replace
 from account_pool.controlled_oauth_browser import ControlledOAuthBrowser
 from account_pool.credential_ownership import OAUTH_AUTOMATION_LOCK
 from account_pool.domain import CreateEnvironmentRequest, EnvironmentRecord, EnvironmentStatus, utc_now
-from account_pool.manager_logs import BrowserPageDiagnostic, ManagerDiagnostic, ManagerLogReason, RecordManagerDiagnostic
+from account_pool.manager_logs import (
+    BrowserPageDiagnostic,
+    ManagerDiagnostic,
+    ManagerLogReason,
+    RecordManagerDiagnostic,
+)
 from account_pool.oauth_automation.models import (
-    ACTIVE, AutomationScreen, JobView, SessionSecrets, Stage, StoredJob, WorkerView,
+    ACTIVE,
+    AutomationScreen,
+    JobView,
+    SessionSecrets,
+    Stage,
+    StoredJob,
+    WorkerView,
 )
 from account_pool.oauth_automation.service import AutomationRegistry
 from account_pool.oauth_automation.worker import AutomationWorker
@@ -30,6 +43,7 @@ from account_pool.shared.secrets import StateCipher
 
 _LOGGER: Final = logging.getLogger(__name__)
 _CLEANUP_MESSAGE: Final = "\n清理状态："
+_MAX_CONSECUTIVE_STATUS_FAILURES: Final = 3
 _JOB_DIAGNOSTICS: Final[Mapping[Stage, ManagerDiagnostic]] = MappingProxyType({
     "queued": ManagerDiagnostic(step="authorize", state="started"),
     "starting": ManagerDiagnostic(step="authorize", state="started"),
@@ -109,6 +123,9 @@ class AutomationRunner:
     worker: AutomationWorker
     clock: Callable[[], datetime] = utc_now
     record_diagnostic: RecordManagerDiagnostic | None = None
+    _status_failures: dict[UUID, int] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )  # mutable-ok: 仅统计轮询通道连续瞬时失败次数
 
     async def _human_deadline(self, row: StoredJob, reported: datetime) -> datetime:
         state: Final = await self.registry.repository.read()
@@ -391,6 +408,7 @@ class AutomationRunner:
                 StateCipher(self.registry.secrets).open(row.item.environment_id, row.session_ciphertext)
             )
             status: Final = await self.worker.command(row.item.browser_session_id, secret.worker_token, "status")
+            self._status_failures.pop(row.item.id, None)
             if status.status in {"prepared", "failed", "cancelled", "expired"}:
                 await self._finish(
                     row, "cancelled" if status.status == "cancelled" else "expired" if status.status == "expired" else "failed",
@@ -425,7 +443,22 @@ class AutomationRunner:
                 ),
                 diagnostic=_worker_event(stage, status),
             )
-        except Exception:
+        except Exception as error:
+            transient: Final = isinstance(error, httpx.TransportError) or (
+                isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (502, 503, 504)
+            )
+            if transient:
+                failures: Final = self._status_failures.get(row.item.id, 0) + 1
+                if failures < _MAX_CONSECUTIVE_STATUS_FAILURES:
+                    self._status_failures[row.item.id] = failures
+                    _LOGGER.warning(
+                        "Transient OAuth browser status poll failure (%s/%s) for job %s",
+                        failures,
+                        _MAX_CONSECUTIVE_STATUS_FAILURES,
+                        row.item.id,
+                    )
+                    return
+            self._status_failures.pop(row.item.id, None)
             await self._finish(row, "failed", "浏览器通道不可达；已停止，不会自动重发登录", reason="worker_unreachable")
 
     async def _validate(self, row: StoredJob) -> None:
@@ -583,6 +616,7 @@ class AutomationRunner:
         self, row: StoredJob, stage: Stage, message: str, *,
         reason: ManagerLogReason | None = None, page: BrowserPageDiagnostic | None = None,
     ) -> None:
+        self._status_failures.pop(row.item.id, None)
         last_page: Final = page if row.item.stage in {"running", "waiting", "manual"} else None
         step: Final = (
             "model_check" if stage == "completed" or reason == "model_unavailable"
@@ -744,23 +778,26 @@ class AutomationRunner:
                 acknowledged: Final = await self.worker.command(
                     row.item.browser_session_id, secret.worker_token, action
                 )
-                if acknowledged.status not in ("running", "manual", "waiting"):
+                if acknowledged.status not in ("running", "manual", "waiting", "callback_received"):
                     return Failure(FailureCode.CONFLICT, "浏览器已结束，请刷新任务")
+                target_stage: Final[Stage] = (
+                    "callback_pending" if acknowledged.status == "callback_received" else acknowledged.status
+                )
                 updated: Final = await self._save(
                     latest.model_copy(
                         update={
                             "item": latest.item.model_copy(
                                 update={
-                                    "stage": acknowledged.status,
-                                    "message": _worker_message(acknowledged.status, acknowledged),
+                                    "stage": target_stage,
+                                    "message": _worker_message(target_stage, acknowledged),
                                     "human_expires_at": await self._human_deadline(latest, acknowledged.expires_at)
-                                    if acknowledged.status != "running"
+                                    if target_stage in ("manual", "waiting")
                                     else None,
                                 }
                             ),
                         }
                     ),
-                    diagnostic=_worker_event(acknowledged.status, acknowledged),
+                    diagnostic=_worker_event(target_stage, acknowledged),
                 )
                 return Success(updated.item)
             except Exception:
