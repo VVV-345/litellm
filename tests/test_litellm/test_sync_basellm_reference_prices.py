@@ -285,3 +285,70 @@ def test_every_catalog_points_at_a_known_vendor() -> None:
         "zai",
     ]
     assert sync.CATALOGS["bigmodel.cn"] == ("zhipuai", True) and sync.CATALOGS["zai"] == ("zai", False)
+
+
+def test_free_model_keeps_zero_prices(tmp_path: Path) -> None:
+    free: Final = _with_model(
+        DOCUMENT,
+        "zhipuai",
+        "free-model",
+        {
+            "input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "currency": "CNY",
+            "tiers": [{"input": 0, "output": 0, "cache_read": 0, "tier": {"size": 8000, "type": "context"}}],
+        },
+    )
+
+    assert _run(tmp_path, free) == 0
+
+    snapshot: Final = json.loads(_snapshot_path(tmp_path).read_text(encoding="utf-8"))
+    assert snapshot["providers"]["zhipuai"]["models"]["free-model"] == {
+        "input": 0.0,
+        "output": 0.0,
+        "cache_read": 0.0,
+        "cache_write": 0.0,
+        "currency": "CNY",
+        "tiers": [
+            {
+                "input": 0.0,
+                "output": 0.0,
+                "cache_read": 0.0,
+                "cache_write": None,
+                "tier": {"size": 8000, "type": "context"},
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "cost",
+    [
+        {"input": "1", "output": "2"},
+        {"input": 1, "output": 2, "tiers": [{"input": "1", "output": 2, "tier": {"size": "8000", "type": "context"}}]},
+    ],
+    ids=["base_price", "tier_price"],
+)
+def test_prices_given_as_text_fail_instead_of_being_coerced(tmp_path: Path, capsys, cost: object) -> None:
+    document: Final = _with_model(DOCUMENT, "zhipuai", "text-priced", cost)
+
+    assert _run(tmp_path, document) == 1
+    assert "zhipuai/text-priced" in capsys.readouterr().err
+
+
+def test_download_reads_both_source_urls(tmp_path: Path) -> None:
+    requested: Final[list[str]] = []
+
+    def fetch(url: str) -> bytes:
+        requested.append(url)
+        return MANIFEST.read_bytes() if url.endswith("manifest.json") else ALL_BYTES
+
+    assert sync.main(["--repo-root", str(tmp_path)], fetch=fetch) == 0
+
+    assert requested == [sync.ALL_URL, "https://basellm.github.io/llm-metadata/api/manifest.json"]
+    downloaded: Final = tmp_path / (
+        "ui/litellm-dashboard/src/app/(dashboard)/models-and-endpoints/utils/basellmReferencePrices.json"
+    )
+    assert json.loads(downloaded.read_text(encoding="utf-8"))["source_sha256"] == hashlib.sha256(ALL_BYTES).hexdigest()
