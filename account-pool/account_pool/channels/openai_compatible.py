@@ -460,7 +460,7 @@ class OpenAICompatibleChannel:
             custom_llm_provider="openai",
         )
 
-    async def _discover_models(self, record: EnvironmentRecord) -> tuple[str, ...]:
+    async def _discover_models(self, record: EnvironmentRecord) -> _ModelCatalog:
         configuration: Final = self._configuration(record)
         configured_headers: Final = (
             dict(_HEADERS.validate_json(self._cipher.open(record.id, configuration.headers_ciphertext)))
@@ -532,7 +532,7 @@ class OpenAICompatibleChannel:
         headers: Mapping[str, str],
         destination: str,
         host_header: str | None,
-    ) -> tuple[str, ...]:
+    ) -> _ModelCatalog | None:
         return await self._request_models(
             self._cipher.open(record.id, credential.api_key_ciphertext),
             credential.proxy_url or configured_proxy_url(record) or None,
