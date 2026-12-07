@@ -1413,25 +1413,30 @@ async def execute(
             and asyncio.get_running_loop().time() < deadline
         )
         retry_connection: Final = next_id is not None and safe_connection
-        error_detail: Final = (
+        safe_detail: Final = (
+            None
+            if disconnected
+            else _safe_transport_summary(error, proxy_url=credential.proxy_url)
+        )
+        log_detail: Final = (
             None
             if disconnected
             else _transport_error_detail(error, proxy_url=credential.proxy_url, secrets=(credential.api_key,))
         )
-        if error_detail is not None:
+        if log_detail is not None:
             verbose_proxy_logger.warning(
                 "Account pool upstream transport failure: account=%s status=%s code=%s detail=%s",
                 route.account.id,
                 status,
                 failure_code,
-                error_detail,
+                log_detail,
             )
         attempt.outcome(
             status,
             "Downstream disconnected" if disconnected else "Upstream connection or response failed",
             stage="response" if attempt.started else "connection",
             upstream_code=failure_code,
-            detail=error_detail,
+            detail=safe_detail,
             failure_reason="upstream_unavailable" if safe_connection else None,
             retryable=retry_connection,
             switched_account=retry_connection and next_id != route.account.id,
@@ -1625,6 +1630,53 @@ def _transport_error_detail(error: BaseException, *, proxy_url: str | None, secr
     proxy_label: Final = _proxy_endpoint_label(proxy_url)
     detail: Final = f"{summary} (proxy={proxy_label})" if proxy_label else summary
     return detail[:400]
+
+
+def _exception_type_chain(
+    error: BaseException | None,
+    *,
+    seen: frozenset[int] = frozenset(),
+    depth: int = 0,
+) -> tuple[str, ...]:
+    if error is None or id(error) in seen or depth >= 4:
+        return ()
+    name: Final = error.__class__.__name__
+    rest: Final = _exception_type_chain(error.__cause__, seen=seen | frozenset((id(error),)), depth=depth + 1)
+    return rest if rest and rest[0] == name else (name, *rest)
+
+
+_NETWORK_HINT_PATTERNS: Final[tuple[tuple[str, str], ...]] = (
+    (r"name or service not known|temporary failure in name resolution|nodename nor servname|getaddrinfo|gaierror|errno -2\b|errno -3\b", "dns_resolution_failed"),
+    (r"connection refused|errno 111\b|winerror 10061\b", "connection_refused"),
+    (r"connection reset|errno 104\b|winerror 10054\b", "connection_reset"),
+    (r"network is unreachable|no route to host|errno 101\b|errno 113\b", "network_unreachable"),
+    (r"certificate|ssl|tls|handshake", "tls_handshake_failed"),
+)
+
+
+def _match_network_hint(
+    error: BaseException | None,
+    *,
+    seen: frozenset[int] = frozenset(),
+    depth: int = 0,
+) -> str | None:
+    if error is None or id(error) in seen or depth >= 4:
+        return None
+    if isinstance(error, httpx.ProxyError):
+        return "proxy_connection_failed"
+    text: Final = f"{error.__class__.__name__} {error}".lower()
+    matched: Final = next((label for pattern, label in _NETWORK_HINT_PATTERNS if re.search(pattern, text)), None)
+    if matched is not None:
+        return matched
+    return _match_network_hint(error.__cause__, seen=seen | frozenset((id(error),)), depth=depth + 1)
+
+
+def _safe_transport_summary(error: BaseException, *, proxy_url: str | None) -> str:
+    types: Final = " <- ".join(_exception_type_chain(error))
+    hint: Final = _match_network_hint(error)
+    proxy_label: Final = _proxy_endpoint_label(proxy_url)
+    headline: Final = f"{hint}: {types}" if hint else types
+    return f"{headline} (proxy={proxy_label})" if proxy_label else headline
 
 
 def public_response_headers(headers: httpx.Headers) -> dict[str, str]:

@@ -817,8 +817,8 @@ def test_connect_failure_records_redacted_transport_error_detail_and_proxy(monke
     assert result.status_code == 502
     assert result.json() == {"error": {"message": "Upstream connection or response failed"}}
     detail: Final = control.finished[0].detail or ""
-    assert "ConnectError: All connection attempts failed" in detail
-    assert "OSError: [Errno -2] Name or service not known" in detail
+    assert "dns_resolution_failed" in detail
+    assert "ConnectError <- OSError" in detail
     assert "proxy=host.docker.internal:7891" in detail
     assert "secretuser" not in detail
     assert "secretpass" not in detail
