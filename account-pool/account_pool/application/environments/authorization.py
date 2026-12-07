@@ -531,7 +531,7 @@ class EnvironmentAuthorization:
                 if candidate is None and not await self._fence_unchanged_oauth(record, channel):
                     return Failure(FailureCode.CONFLICT, "运行时存在未确认凭据，未再次登录或覆盖")
             if candidate is not None:
-                selected: Final = record.model_copy(update={"oauth_requested_model": model or record.oauth_requested_model})
+                selected: Final = record.model_copy(update={"oauth_requested_model": model})
                 return await self.complete_authorization(selected, recovery_content=candidate)
             updated: Final = record.model_copy(update={
                 "version": record.version + 1, "oauth_provider_state": None, "oauth_staged": False,

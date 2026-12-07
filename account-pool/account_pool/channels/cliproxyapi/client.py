@@ -20,16 +20,16 @@ from account_pool.channels.cliproxyapi.protocol import (
     AuthorizationStart as AuthorizationStart,
 )
 from account_pool.channels.cliproxyapi.protocol import (
-    _AuthFile as _AuthFile,
-)
-from account_pool.channels.cliproxyapi.protocol import (
+    StagedOAuthProbeFailure,
     _AuthFilesResponse,
     _AuthorizationResponse,
     _ModelsResponse,
     _ProviderAPICallResult,
     _StatusResponse,
-    StagedOAuthProbeFailure,
     model_cooldowns_from_auth,
+)
+from account_pool.channels.cliproxyapi.protocol import (
+    _AuthFile as _AuthFile,
 )
 from account_pool.channels.cliproxyapi.provider_requests import (
     _codex_auth_file_plan_type,
@@ -83,12 +83,72 @@ _STAGED_PROBE_FAILURES: Final = {
     "inference_failed": "候选凭据的模型请求失败，可更换验收模型",
     "model_unavailable": "未找到可验收的模型",
     "incomplete": "候选模型响应不完整",
+    "unexpected_output": "候选模型返回了非预期内容",
+    "unexpected_reply": "候选模型未按预期响应",
     "timeout": "候选模型验收超时",
     "binding_or_persistence_failed": "原凭据已改变或新凭据未确认落盘",
     "other_credential": "CPA 还有其他运行中的认证文件",
     "other_credential_on_disk": "认证卷还存在其他凭据，不会覆盖",
     "stage_changed": "暂存内容已变更，请核对原卡",
 }
+_LIGHT_STAGE_MODEL_TOKENS: Final = frozenset({"mini", "nano", "flash", "haiku", "spark", "lite", "small", "air", "tiny"})
+_HEAVY_STAGE_MODEL_TOKENS: Final = frozenset({"pro", "max", "opus", "ultra", "heavy", "thinking", "reasoning", "research"})
+
+
+def _staged_model_priority(model: str) -> int:
+    lowered: Final = model.strip().casefold()
+    tokens: Final = frozenset(
+        part
+        for part in lowered.replace("_", "-").replace(".", "-").replace("/", "-").replace(":", "-").split("-")
+        if part
+    )
+    if tokens & _LIGHT_STAGE_MODEL_TOKENS:
+        return 0
+    if "deep-research" in lowered or (tokens & _HEAVY_STAGE_MODEL_TOKENS):
+        return 2
+    return 1
+
+
+def _select_staged_probe_model(enabled_models: tuple[str, ...]) -> str:
+    if not enabled_models:
+        return ""
+    _, selected = min(enumerate(enabled_models), key=lambda pair: (_staged_model_priority(pair[1]), pair[0]))
+    return selected
+
+
+def _sanitize_probe_model(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped: Final = value.strip()
+    if not stripped or len(stripped) > 64:
+        return None
+    if not stripped[0].isalnum() or not all(ch.isalnum() or ch in "._:/-" for ch in stripped):
+        return None
+    return stripped
+
+
+def _format_staged_probe_failure(reason: str, payload: dict[str, object]) -> str:
+    base: Final = _STAGED_PROBE_FAILURES[reason]
+    if reason != "inference_failed":
+        return base
+    status: Final = payload.get("upstream_status")
+    model: Final = _sanitize_probe_model(payload.get("model"))
+    status_hint: str | None = None
+    if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
+        if status == 403:
+            status_hint = "上游拒绝(HTTP 403，可能无模型权限或节点风控)"
+        elif status == 429:
+            status_hint = "上游限流或额度不足(HTTP 429)"
+        elif status in (400, 404):
+            status_hint = f"模型不可用或请求被拒(HTTP {status})"
+        elif status >= 500:
+            status_hint = f"上游服务异常(HTTP {status})"
+        else:
+            status_hint = f"HTTP {status}"
+    details: Final = tuple(item for item in (f"模型 {model}" if model else None, status_hint) if item is not None)
+    if not details:
+        return base
+    return f"候选凭据的模型请求失败（{'，'.join(details)}），可更换验收模型"
 
 
 def _oauth_pair_digest(content: bytes) -> str:
@@ -222,18 +282,19 @@ class HttpCLIProxyClient:
                 record, "POST", _CODEX_OAUTH_STAGE, timeout=50.0, json={
                     "name": filename, "state": record.oauth_provider_state, "digest": hashlib.sha256(content).hexdigest(),
                     "previous": "" if old is None else _oauth_pair_digest(old[0]),
-                    "model": record.oauth_requested_model or next(iter(record.enabled_models), ""),
+                    "model": record.oauth_requested_model or _select_staged_probe_model(record.enabled_models),
                 },
             )
         except httpx.HTTPStatusError as error:
             if error.response.status_code != 409:
                 raise
             try:
-                reason: Final = _JSON_OBJECT_ADAPTER.validate_json(error.response.content).get("reason")
+                payload: Final = _JSON_OBJECT_ADAPTER.validate_json(error.response.content)
             except ValueError:
                 raise RuntimeError("CPA 未确认暂存凭据切换") from None
+            reason: Final = payload.get("reason")
             if isinstance(reason, str) and reason in _STAGED_PROBE_FAILURES:
-                raise StagedOAuthProbeFailure(reason, _STAGED_PROBE_FAILURES[reason]) from None
+                raise StagedOAuthProbeFailure(reason, _format_staged_probe_failure(reason, payload)) from None
             raise RuntimeError("CPA 未确认暂存凭据切换") from None
         if activated.json().get("activated") is not True:
             raise RuntimeError("CPA 未确认新凭据切换")

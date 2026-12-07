@@ -179,10 +179,45 @@ def _blocking_wait_message(
     return None
 
 
+_SAFE_PROBE_HTTP_TAGS: Final = (
+    "HTTP 400",
+    "HTTP 401",
+    "HTTP 403",
+    "HTTP 404",
+    "HTTP 429",
+    "HTTP 500",
+    "HTTP 502",
+    "HTTP 503",
+    "HTTP 504",
+)
+
+
 def _safe_credential_error_summary(record: EnvironmentRecord) -> str:
     if record.status is EnvironmentStatus.DELETING:
         return "卡片正在删除中"
-    lowered: Final = (record.last_error or "").casefold()
+    raw_error: Final = record.last_error or ""
+    lowered: Final = raw_error.casefold()
+    if "候选凭据的模型请求失败" in raw_error or "可更换验收模型" in raw_error:
+        status_tag: Final = next((tag for tag in _SAFE_PROBE_HTTP_TAGS if tag in raw_error), None)
+        if status_tag is not None:
+            return f"候选凭据的模型请求失败（{status_tag}），可更换验收模型"
+        return "候选凭据的模型请求失败，可更换验收模型"
+    if "未找到可验收的模型" in raw_error:
+        return "未找到可验收的模型"
+    if "候选模型响应不完整" in raw_error:
+        return "候选模型响应不完整"
+    if "候选模型验收超时" in raw_error:
+        return "候选模型验收超时"
+    if "候选模型返回了非预期内容" in raw_error or "候选模型未按预期响应" in raw_error:
+        return "候选模型响应异常，可更换验收模型"
+    if "暂存内容已变更" in raw_error:
+        return "暂存凭据已变更，请核对原卡"
+    if "认证卷还存在其他凭据" in raw_error or "还有其他运行中的认证文件" in raw_error:
+        return "容器存在其他认证文件冲突"
+    if "归属冲突" in raw_error or "绑定不一致" in raw_error:
+        return "回调账号归属或绑定冲突"
+    if "没有完整的一对访问/刷新令牌" in raw_error:
+        return "回调凭据缺少完整令牌"
     if "timed out" in lowered or "timeout" in lowered:
         return "通道启动超时"
     if "proxy" in lowered or "connect" in lowered:

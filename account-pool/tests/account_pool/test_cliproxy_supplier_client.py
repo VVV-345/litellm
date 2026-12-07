@@ -2299,3 +2299,57 @@ async def test_disabled_auth_catalog_preserves_configured_models_without_enablin
     assert snapshot.enabled_models == enabled_models
     assert snapshot.auth_file_disabled
     assert snapshot.status is EnvironmentStatus.COOLING_DOWN
+
+
+@pytest.mark.asyncio
+async def test_activate_staged_oauth_prefers_lightweight_model_and_formats_upstream_status() -> None:
+    import json
+
+    from account_pool.channels.cliproxyapi.protocol import StagedOAuthProbeFailure
+
+    secrets: Final = EnvironmentSecretDeriver("s" * 32)
+    owners: Final = CredentialOwnership()
+    record: Final = _record().model_copy(
+        update={
+            "auth_file_name": None,
+            "oauth_provider_state": "stage-state-1",
+            "oauth_requested_model": None,
+            "enabled_models": ("gpt-5.4-pro", "gpt-5.4", "gpt-5.4-mini"),
+        }
+    )
+    candidate: Final = b'{"type":"codex","email":"probe@example.test","access_token":"acc-1","refresh_token":"ref-1"}'
+    seen_models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/codex/oauth-stage") and request.method == "POST":
+            body = json.loads(request.content)
+            seen_models.append(body["model"])
+            return httpx.Response(
+                409,
+                json={"reason": "inference_failed", "model": body["model"], "upstream_status": 403},
+            )
+        pytest.fail(f"unexpected request {request.method} {request.url.path}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client: Final = HttpCLIProxyClient(secrets, http, owners)
+        with pytest.raises(StagedOAuthProbeFailure) as exc_info:
+            await client.activate_staged_oauth(record, candidate)
+    assert seen_models == ["gpt-5.4-mini"]
+    assert exc_info.value.reason == "inference_failed"
+    assert "gpt-5.4-mini" in str(exc_info.value)
+    assert "HTTP 403" in str(exc_info.value)
+
+
+def test_format_staged_probe_failure_sanitizes_model_and_maps_http_codes() -> None:
+    from account_pool.channels.cliproxyapi.client import _format_staged_probe_failure
+
+    assert _format_staged_probe_failure("inference_failed", {}) == "候选凭据的模型请求失败，可更换验收模型"
+    msg_429: Final = _format_staged_probe_failure(
+        "inference_failed", {"model": "gpt-5.4-mini", "upstream_status": 429}
+    )
+    assert "gpt-5.4-mini" in msg_429 and "HTTP 429" in msg_429
+    msg_unsafe: Final = _format_staged_probe_failure(
+        "inference_failed", {"model": "bad model\nsecret", "upstream_status": 400}
+    )
+    assert "secret" not in msg_unsafe and "HTTP 400" in msg_unsafe
+    assert _format_staged_probe_failure("unexpected_reply", {}) == "候选模型未按预期响应"

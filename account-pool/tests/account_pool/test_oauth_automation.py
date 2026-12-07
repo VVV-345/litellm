@@ -2310,3 +2310,81 @@ async def test_worker_infer_uses_60s_timeout_and_retries_once_on_transient_reloa
         ok, detail = await worker._infer(endpoint, "gpt-5.4-mini", "chat")
         assert ok is False and detail == "HTTP 401"
         assert unauthorized_calls == 1
+
+
+def test_safe_credential_error_summary_preserves_staged_probe_categories() -> None:
+    from account_pool.oauth_automation.runner import _safe_credential_error_summary
+
+    base: Final = _test_card(status=EnvironmentStatus.ERROR)
+    assert (
+        _safe_credential_error_summary(
+            base.model_copy(
+                update={
+                    "last_error": "候选凭据的模型请求失败（模型 gpt-5.4-mini，上游拒绝(HTTP 403) secret-leak），可更换验收模型"
+                }
+            )
+        )
+        == "候选凭据的模型请求失败（HTTP 403），可更换验收模型"
+    )
+    assert (
+        _safe_credential_error_summary(base.model_copy(update={"last_error": "候选凭据的模型请求失败，可更换验收模型"}))
+        == "候选凭据的模型请求失败，可更换验收模型"
+    )
+    assert (
+        _safe_credential_error_summary(base.model_copy(update={"last_error": "候选模型验收超时"}))
+        == "候选模型验收超时"
+    )
+    assert (
+        _safe_credential_error_summary(base.model_copy(update={"last_error": "未找到可验收的模型"}))
+        == "未找到可验收的模型"
+    )
+
+
+@pytest.mark.asyncio
+async def test_recover_oauth_for_retry_clears_sticky_requested_model_when_omitted(tmp_path: Path) -> None:
+    from account_pool.channels.cliproxyapi.channel import CLIProxyAPIChannel
+    from account_pool.service import EnvironmentService
+    from test_account_pool import FakeRuntime, _fake_channels, _settings
+
+    seen_requested_models: list[str | None] = []
+
+    class ProbeChannel(FakeChannel, CLIProxyAPIChannel):
+        async def staged_oauth_content(self, record):
+            return b'{"type":"codex","email":"retry@example.test","access_token":"a","refresh_token":"r"}'
+
+        async def activate_staged_oauth(self, record, content):
+            seen_requested_models.append(record.oauth_requested_model)
+            from account_pool.channels.cliproxyapi.protocol import StagedOAuthProbeFailure
+
+            raise StagedOAuthProbeFailure("inference_failed", "候选凭据的模型请求失败，可更换验收模型")
+
+    card: Final = _test_card(
+        status=EnvironmentStatus.ERROR,
+        oauth_staged=True,
+        oauth_provider_state="state-sticky",
+        oauth_requested_model="gpt-6.1-sol",
+    )
+    envs: Final = MemoryRepository(card)
+    runtime: Final = FakeRuntime()
+    cli: Final = FakeCLIProxy()
+    channels: Final = replace(_fake_channels(runtime, cli), implementations={ChannelKind.CLIPROXYAPI: ProbeChannel(runtime, cli)})
+    service: Final = EnvironmentService(
+        settings=_settings(tmp_path),
+        repository=envs,
+        runtime=runtime,
+        cli_proxy=cli,
+        proxy_profiles=StaticProfiles("http://ordinary-proxy.test:8080"),
+        secrets=EnvironmentSecretDeriver("s" * 32),
+        channels=channels,
+        ownership=CredentialOwnership(),
+    )
+
+    first_retry: Final = await service.recover_oauth_for_retry(card, model=None)
+    assert isinstance(first_retry, Failure)
+    assert seen_requested_models == [None]
+    stored_after_blank: Final = await envs.get(card.id)
+    assert stored_after_blank is not None and stored_after_blank.oauth_requested_model is None
+
+    second_retry: Final = await service.recover_oauth_for_retry(stored_after_blank, model="gpt-5.4-mini")
+    assert isinstance(second_retry, Failure)
+    assert seen_requested_models == [None, "gpt-5.4-mini"]

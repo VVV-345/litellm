@@ -5350,7 +5350,7 @@ new file mode 100644
 index 0000000..b225de3
 --- /dev/null
 +++ b/sdk/cliproxy/auth/quota_recovery.go
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,218 @@
 +// 单卡额度恢复使用现有 Codex 执行器验证，不调用刷新、重试或备用账号。
 +package auth
 +
@@ -5371,10 +5371,11 @@ index 0000000..b225de3
 +)
 +
 +type QuotaVerification struct {
-+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-+	Passed    bool       `json:"passed"`
-+	Restored  bool       `json:"restored"`
-+	Reason    string     `json:"reason"`
++	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
++	Passed         bool       `json:"passed"`
++	Restored       bool       `json:"restored"`
++	Reason         string     `json:"reason"`
++	UpstreamStatus int        `json:"upstream_status,omitempty"`
 +}
 +
 +func (m *Manager) VerifyCodexQuota(ctx context.Context, authID, model string, recover bool, expected ...string) QuotaVerification {
@@ -5407,10 +5408,11 @@ index 0000000..b225de3
 +	// 直接复用正常 HTTP 模型执行器，不经过会在 401 自动 Refresh 的重试编排。
 +	stream, err := executor.ExecuteStream(ctx, snapshot.Clone(), exec.Request{Model: model, Payload: payload}, exec.Options{Stream: true, SourceFormat: translator.FormatOpenAIResponse, OriginalRequest: payload})
 +	if err != nil {
-+		if statusCodeFromError(err) == 401 {
-+			return QuotaVerification{Reason: "authentication_failed"}
++		status := statusCodeFromError(err)
++		if status == 401 {
++			return QuotaVerification{Reason: "authentication_failed", UpstreamStatus: 401}
 +		}
-+		return QuotaVerification{Reason: "inference_failed"}
++		return QuotaVerification{Reason: "inference_failed", UpstreamStatus: status}
 +	}
 +	if stream == nil || stream.Chunks == nil {
 +		return QuotaVerification{Reason: "incomplete"}
@@ -5426,10 +5428,11 @@ index 0000000..b225de3
 +				return QuotaVerification{Reason: "incomplete"}
 +			}
 +			if chunk.Err != nil {
-+				if statusCodeFromError(chunk.Err) == 401 {
-+					return QuotaVerification{Reason: "authentication_failed"}
++				status := statusCodeFromError(chunk.Err)
++				if status == 401 {
++					return QuotaVerification{Reason: "authentication_failed", UpstreamStatus: 401}
 +				}
-+				return QuotaVerification{Reason: "inference_failed"}
++				return QuotaVerification{Reason: "inference_failed", UpstreamStatus: status}
 +			}
 +			responseBytes += len(chunk.Payload)
 +			if responseBytes > 512*1024 {
@@ -6108,7 +6111,7 @@ new file mode 100644
 index 0000000..5ca4cc6
 --- /dev/null
 +++ b/internal/api/handlers/management/codex_oauth_stage.go
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,264 @@
 +// Codex 回调先写入不会被扫描或刷新加载的暂存文件，由 Manager 独占认领后验收并切换。
 +package management
 +
@@ -6228,6 +6231,52 @@ index 0000000..5ca4cc6
 +	c.Status(http.StatusNoContent)
 +}
 +
++func codexProbeModelPriority(modelID string) int {
++	lowered := strings.ToLower(strings.TrimSpace(modelID))
++	parts := strings.FieldsFunc(lowered, func(r rune) bool {
++		return r == '-' || r == '_' || r == '.' || r == '/' || r == ':'
++	})
++	for _, part := range parts {
++		switch part {
++		case "mini", "nano", "flash", "haiku", "spark", "lite", "small", "air", "tiny":
++			return 0
++		}
++	}
++	if strings.Contains(lowered, "deep-research") {
++		return 2
++	}
++	for _, part := range parts {
++		switch part {
++		case "pro", "max", "opus", "ultra", "heavy", "thinking", "reasoning", "research":
++			return 2
++		}
++	}
++	return 1
++}
++
++func selectCodexProbeModel(models []*registry.ModelInfo) string {
++	if len(models) == 0 {
++		return ""
++	}
++	selected := ""
++	bestPriority := 3
++	for _, candidate := range models {
++		if candidate == nil {
++			continue
++		}
++		id := strings.TrimSpace(candidate.ID)
++		if id == "" {
++			continue
++		}
++		priority := codexProbeModelPriority(id)
++		if selected == "" || priority < bestPriority {
++			selected = id
++			bestPriority = priority
++		}
++	}
++	return selected
++}
++
 +func (h *Handler) ActivateStagedCodexOAuth(c *gin.Context) {
 +	var request struct {
 +		State    string `json:"state"`
@@ -6276,11 +6325,11 @@ index 0000000..5ca4cc6
 +			}
 +		}
 +		models := registry.GetCodexModelsForPlan(plan)
-+		if len(models) == 0 {
++		model = selectCodexProbeModel(models)
++		if model == "" {
 +			c.JSON(http.StatusConflict, gin.H{"reason": "model_unavailable"})
 +			return
 +		}
-+		model = models[0].ID
 +	}
 +	prober, ok := h.authManager.Executor("codex")
 +	if !ok {
@@ -6288,7 +6337,18 @@ index 0000000..5ca4cc6
 +	}
 +	ctx := c.Request.Context()
 +	if outcome := coreauth.ProbeCodexOAuth(ctx, prober, candidate, model); !outcome.Passed {
-+		c.JSON(http.StatusConflict, gin.H{"reason": outcome.Reason})
++		payload := gin.H{"reason": outcome.Reason, "model": model}
++		if outcome.UpstreamStatus > 0 {
++			payload["upstream_status"] = outcome.UpstreamStatus
++		}
++		_, _ = fmt.Fprintf(
++			gin.DefaultWriter,
++			"[codex-oauth-stage] probe failed model=%s reason=%s upstream_status=%d\n",
++			model,
++			outcome.Reason,
++			outcome.UpstreamStatus,
++		)
++		c.JSON(http.StatusConflict, payload)
 +		return
 +	}
 +	h.stagedOAuthMu.Lock()
