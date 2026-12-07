@@ -22,6 +22,7 @@ from starlette.websockets import WebSocketDisconnect
 from litellm.proxy._types import LitellmUserRoles, ProxyException, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.management_endpoints.account_pool_endpoints import (
+    _ENVIRONMENT,
     AccountPoolManagerClient,
     _ENVIRONMENT,
     _browser_relay_url,

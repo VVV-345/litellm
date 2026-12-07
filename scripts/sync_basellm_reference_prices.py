@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final, Literal, cast
 
 import httpx
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationError
@@ -60,7 +60,13 @@ class Tier(BaseModel):
     tier: ContextTier
 
 
-_Tiers = Annotated[tuple[Tier, ...], BeforeValidator(lambda value: tuple(value) if isinstance(value, list) else value)]
+def _tuple_if_list(value: object) -> object:
+    if not isinstance(value, list):
+        return value
+    return tuple(cast("list[object]", value))
+
+
+_Tiers = Annotated[tuple[Tier, ...], BeforeValidator(_tuple_if_list)]
 
 
 class SourceCost(BaseModel):
@@ -114,6 +120,7 @@ _SOURCE_COST: Final = TypeAdapter(SourceCost)
 _FIELDS_BY_VENDOR: Final = TypeAdapter(Mapping[str, Mapping[str, object]])
 _Previous = Mapping[str, Mapping[str, Mapping[str, Mapping[str, object]]]]
 _PREVIOUS_PROVIDERS: Final = TypeAdapter(_Previous)
+_JSON_OBJECT: Final = TypeAdapter(Mapping[str, object])
 
 
 def _fetch(url: str) -> bytes:
@@ -121,6 +128,13 @@ def _fetch(url: str) -> bytes:
     if response.status_code != 200:
         raise SyncError(f"GET {url} returned {response.status_code}")
     return response.content
+
+
+def _json_object(data: bytes, location: str) -> Mapping[str, object]:
+    try:
+        return _JSON_OBJECT.validate_json(data)
+    except ValidationError as error:
+        raise SyncError(f"{location} no longer has the expected structure: {error}") from error
 
 
 def _fields(value: object, location: str) -> Mapping[str, object]:
@@ -143,6 +157,17 @@ def _token_cost(cost: object, entry: str) -> SourceCost | None:
         raise SyncError(f"{ALL_URL} entry {entry} has an unrecognized cost: {error}") from error
 
 
+def _snapshot_price(cost: SourceCost) -> SnapshotPrice:
+    return SnapshotPrice(
+        input=cost.input,
+        output=cost.output,
+        cache_read=cost.cache_read,
+        cache_write=cost.cache_write,
+        currency="CNY" if cost.currency == "CNY" else "USD",
+        tiers=cost.tiers,
+    )
+
+
 def _vendor_prices(root: Mapping[str, object], vendor: str, cny: bool) -> tuple[Vendor, int]:
     try:
         models: Final = _FIELDS_BY_VENDOR.validate_python(_fields(root[vendor], ALL_URL)["models"])
@@ -152,12 +177,7 @@ def _vendor_prices(root: Mapping[str, object], vendor: str, cny: bool) -> tuple[
         (name, _token_cost(model.get("cost"), f"{vendor}/{name}")) for name, model in sorted(models.items())
     )
     prices: Final = {
-        name: SnapshotPrice(
-            **cost.model_dump(exclude={"currency"}),
-            currency="CNY" if cost.currency == "CNY" else "USD",
-        )
-        for name, cost in costs
-        if cost is not None and (cost.currency == "CNY") == cny
+        name: _snapshot_price(cost) for name, cost in costs if cost is not None and (cost.currency == "CNY") == cny
     }
     if not prices:
         raise SyncError(f"vendor {vendor} kept no token-priced {'CNY' if cny else 'USD'} models from {ALL_URL}")
@@ -195,6 +215,14 @@ def render(snapshot: Snapshot) -> str:
     return json.dumps(snapshot.model_dump(mode="json"), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
 
 
+class Arguments(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    repo_root: Path
+    all_json: Path | None = None
+    manifest_json: Path | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class VendorChange:
     kept: int
@@ -204,7 +232,8 @@ class VendorChange:
     changed: int
 
 
-_NO_VENDOR: Final[Mapping[str, Mapping[str, object]]] = MappingProxyType({"models": {}})
+_Models = Mapping[str, Mapping[str, object]]
+_NO_VENDOR: Final[Mapping[str, _Models]] = MappingProxyType({"models": MappingProxyType({})})
 
 
 def describe_change(
@@ -246,7 +275,7 @@ def render_summary(change: Mapping[str, VendorChange]) -> str:
 
 def _previous(output: Path) -> _Previous:
     try:
-        return _PREVIOUS_PROVIDERS.validate_python(json.loads(output.read_text(encoding="utf-8"))["providers"])
+        return _PREVIOUS_PROVIDERS.validate_python(_JSON_OBJECT.validate_json(output.read_bytes())["providers"])
     except (OSError, ValueError, TypeError, KeyError, ValidationError):
         return {}
 
@@ -256,16 +285,16 @@ def main(argv: Sequence[str] | None = None, fetch: Fetcher = _fetch) -> int:
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--all-json", type=Path, help="recorded all.json to use instead of the download")
     parser.add_argument("--manifest-json", type=Path, help="recorded manifest.json to use instead of the download")
-    args: Final = parser.parse_args(argv)
+    args: Final = Arguments.model_validate(vars(parser.parse_args(argv)))
     output: Final = args.repo_root / SNAPSHOT_RELPATH
 
     try:
         document: Final = args.all_json.read_bytes() if args.all_json is not None else fetch(ALL_URL)
         manifest: Final = args.manifest_json.read_bytes() if args.manifest_json is not None else fetch(MANIFEST_URL)
-        snapshot: Final
-        dropped: Mapping[str, int]
         snapshot, dropped = build_snapshot(
-            json.loads(document), json.loads(manifest), hashlib.sha256(document).hexdigest()
+            _json_object(document, ALL_URL),
+            _json_object(manifest, MANIFEST_URL),
+            hashlib.sha256(document).hexdigest(),
         )
         change: Final = describe_change(_previous(output), snapshot, dropped)
         rendered: Final = render(snapshot).encode("utf-8")
