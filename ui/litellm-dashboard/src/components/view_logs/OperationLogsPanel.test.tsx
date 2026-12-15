@@ -10,6 +10,10 @@ import i18n from "@/i18n";
 import { OperationLogsPanel } from "./OperationLogsPanel";
 import type { AccountPoolEnvironment } from "@/features/account-pool/utils/AccountPoolTypes";
 
+vi.mock("@/features/account-pool/api/AccountPoolApi", () => ({
+  getAccountPoolReferencePrices: async () => ({ snapshot: null }),
+}));
+
 const listLogs = vi.fn();
 const getLog = vi.fn();
 const getStats = vi.fn();
@@ -129,6 +133,48 @@ describe("OperationLogsPanel", () => {
     const unknown = screen.getByRole("row", { name: /No usage reported/ });
     expect(within(unknown).getAllByRole("cell")[columnIndex]).toHaveTextContent("暂无数据");
     expect(within(unknown).getAllByText("暂无数据")).toHaveLength(5);
+  });
+
+  it("shows per-request reference prices for the serving card in the list and detail without changing USD totals", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const glm = {
+      ...log, model: "openai/glm-5.3", input_tokens: 1000, output_tokens: 200,
+      cache_read_input_tokens: 250, cost_usd: null, message: "国内请求",
+    };
+    const zen = { ...glm, account_id: log.card_id, event_id: "zen", message: "OpenCode 请求" };
+    const cards = [
+      { id: glm.account_id, name: "智谱", catalog_providers: ["bigmodel.cn"] },
+      {
+        id: zen.account_id, name: "OpenCode", catalog_providers: ["opencode"],
+        published_prices: [{ model: "glm-5.3", input: 1, cache_read: 0.1, output: 2, cache_write: null }],
+      },
+    ] as AccountPoolEnvironment[];
+    listLogs.mockResolvedValue({
+      items: [glm, zen, { ...glm, event_id: "free", cost_usd: 0, message: "已记录零费用" },
+        { ...glm, event_id: "missing", input_tokens: null, message: "缺失测试" }],
+      has_more: false, total: 4,
+    });
+    getLog.mockResolvedValue({ event: glm, attempts: [glm], has_more: false });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <OperationLogsPanel accessToken="token" environments={cards} />
+      </QueryClientProvider>,
+    );
+
+    const row = await screen.findByRole("row", { name: /国内请求/ });
+    expect(row).toHaveTextContent("¥0.0121");
+    expect(row).toHaveTextContent("参考估算");
+    expect(screen.getByRole("row", { name: /OpenCode 请求/ })).toHaveTextContent("$0.001175");
+    expect(screen.getByRole("row", { name: /已记录零费用/ })).toHaveTextContent("$0.00");
+    expect(screen.getByRole("row", { name: /缺失测试/ })).toHaveTextContent("用量不完整");
+    expect(screen.getByText("$0.00042")).toBeVisible();
+    await user.click(within(row).getByRole("button", { name: /¥0.0121/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText("¥0.0121")).toBeVisible();
+    expect(dialog.getByText(/bigmodel.cn\/glm-5.3/)).toBeVisible();
+    expect(dialog.getByText(/不计入/)).toBeVisible();
+    expect(dialog.getByText("750")).toBeVisible();
   });
 
   it("shows reported cost coverage and the selected route reason", async () => {

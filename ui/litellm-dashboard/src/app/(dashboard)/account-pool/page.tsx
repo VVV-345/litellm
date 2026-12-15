@@ -280,7 +280,7 @@ export default function AccountPoolPage() {
   );
   const handleViewLogs = useCallback(
     (environment: AccountPoolEnvironment) =>
-      router.push(`${pageHref("logs")}?account_id=${encodeURIComponent(environment.id)}`),
+      router.push(`${pageHref("logs")}?log_view=operations&account_id=${encodeURIComponent(environment.id)}`),
     [router],
   );
   const handleTest = useCallback(

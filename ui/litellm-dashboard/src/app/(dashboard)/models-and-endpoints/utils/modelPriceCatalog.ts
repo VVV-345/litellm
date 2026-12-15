@@ -7,6 +7,7 @@ export type PriceRow = {
   currency: string;
   region: string;
   tier: string;
+  range?: { inputFrom?: number; inputBelow?: number; outputFrom?: number; outputBelow?: number };
   input: number | null;
   cache: number | null;
   output: number | null;
@@ -45,13 +46,13 @@ const glmReferences = [
   glm("glm-5.3-flashx", "CN", "1M", [2, 0.57, 7]),
   glm("glm-5.3-flashx-legal", "CN", "1M", [2, 0.57, 7]),
   glm("glm-5.2", "CN", "1M", [8, 2, 28]),
-  glm("glm-5.1", "CN", "input <32K", [6, 1.3, 24]),
-  glm("glm-5.1", "CN", "input ≥32K", [8, 2, 28]),
-  glm("glm-5", "CN", "input <32K", [4, 1, 18]),
-  glm("glm-5", "CN", "input ≥32K", [6, 1.5, 22]),
-  glm("glm-4.7", "CN", "input <32K, output <0.2K", [2, 0.4, 8]),
-  glm("glm-4.7", "CN", "input <32K, output ≥0.2K", [3, 0.6, 14]),
-  glm("glm-4.7", "CN", "32K ≤ input <200K", [4, 0.8, 16]),
+  { ...glm("glm-5.1", "CN", "input <32K", [6, 1.3, 24]), range: { inputBelow: 32_000 } },
+  { ...glm("glm-5.1", "CN", "input ≥32K", [8, 2, 28]), range: { inputFrom: 32_000 } },
+  { ...glm("glm-5", "CN", "input <32K", [4, 1, 18]), range: { inputBelow: 32_000 } },
+  { ...glm("glm-5", "CN", "input ≥32K", [6, 1.5, 22]), range: { inputFrom: 32_000 } },
+  { ...glm("glm-4.7", "CN", "input <32K, output <0.2K", [2, 0.4, 8]), range: { inputBelow: 32_000, outputBelow: 200 } },
+  { ...glm("glm-4.7", "CN", "input <32K, output ≥0.2K", [3, 0.6, 14]), range: { inputBelow: 32_000, outputFrom: 200 } },
+  { ...glm("glm-4.7", "CN", "32K ≤ input <200K", [4, 0.8, 16]), range: { inputFrom: 32_000, inputBelow: 200_000 } },
   glm("glm-5.4", "International", "", [1.4, 0.26, 4.4]),
   glm("glm-5.3", "International", "", [1.4, 0.26, 4.4]),
   glm("glm-5.3-flash", "International", "", [0.15, 0.03, 0.5]),

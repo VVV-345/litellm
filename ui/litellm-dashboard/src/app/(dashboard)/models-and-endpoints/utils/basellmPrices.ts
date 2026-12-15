@@ -38,13 +38,15 @@ export function basellmPriceRows(value: unknown): PriceRow[] {
     return Object.entries(models).flatMap(([model, entry]) => {
       const currency = cny ? "CNY" : "USD";
       if (entry.currency !== currency) return [];
-      const labels = tierLabels(entry.tiers.map((item) => item.tier.size));
+      const sizes = entry.tiers.map((item) => item.tier.size);
+      const labels = tierLabels(sizes);
       return [entry, ...entry.tiers].map((cost, index) => ({
         model: `${catalog}/${model}`,
         names: [],
         currency,
         region: catalog === "zai" ? "International" : "",
         tier: labels[index],
+        range: sizes.length ? { inputFrom: sizes[index - 1], inputBelow: sizes[index] } : undefined,
         input: cost.input,
         cache: cost.cache_read ?? entry.cache_read,
         output: cost.output,

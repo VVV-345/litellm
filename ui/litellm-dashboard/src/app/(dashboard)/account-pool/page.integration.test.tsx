@@ -138,6 +138,15 @@ describe("account card local configuration", () => {
     expect(await screen.findByTestId(`account-pool-card-${environment.id}`)).toBeInTheDocument();
   });
 
+  it("opens the card's operation logs with its filter applied", async () => {
+    renderPage();
+    const card = await screen.findByTestId(`account-pool-card-${environment.id}`);
+    fireEvent.click(within(card).getByRole("button", { name: "查看卡片日志" }));
+    const url = new URL(push.mock.calls[0][0], "http://localhost");
+    expect(url.searchParams.get("log_view")).toBe("operations");
+    expect(url.searchParams.get("account_id")).toBe(environment.id);
+  });
+
   it("prices usage on an existing GLM card without requiring a new call or a nonzero logged spend", async () => {
     listAccounts.mockResolvedValue([{
       ...environment, supplier: "openai_compatible", provider_family: "glm", catalog_providers: ["bigmodel.cn"], enabled_models: ["openai/glm-5.3"],

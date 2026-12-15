@@ -28,21 +28,12 @@ import type { AccountPoolEnvironment } from "@/features/account-pool/utils/Accou
 import { getLiveTailRefetchInterval } from "./log_filter_logic";
 import { LogAutoRefresh } from "./LogAutoRefresh";
 import { LogModelName } from "./LogModelName";
-
-const COST_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 10,
-};
+import { formatCost, OperationLogCost, useOperationPrices } from "./OperationLogCost";
 
 const SUMMARY_COLUMN_LABELS: Readonly<Record<string, string | undefined>> = {
   input_tokens: "用量",
-  cost_usd: "费用（USD）",
 };
 
-const formatCost = (value: number | null | undefined) =>
-  value == null ? null : new Intl.NumberFormat("en-US", COST_FORMAT_OPTIONS).format(value);
 const formatBytes = (value: number) => {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KiB`;
@@ -70,8 +61,7 @@ type DetailField =
   | "output_tokens"
   | "cache_read_input_tokens"
   | "cache_creation_input_tokens"
-  | "routing_reason"
-  | "cost_usd";
+  | "routing_reason";
 
 const detailFieldValue = (
   event: LogEvent,
@@ -84,7 +74,6 @@ const detailFieldValue = (
 ) => {
   if (field === "reasoning_effort") return labels.reasoning(event);
   if (field === "routing_reason") return event.routing_reason ? labels.routeReason(event.routing_reason) : labels.unavailable;
-  if (field === "cost_usd") return formatCost(event.cost_usd) ?? labels.unavailable;
   return event[field] ?? labels.unavailable;
 };
 
@@ -98,6 +87,7 @@ export function OperationLogsPanel({
   initialCardId?: string;
 }) {
   const { t, i18n } = useTranslation();
+  const pricing = useOperationPrices(accessToken, environments);
   const eventMessage = (event: LogEvent) =>
     event.upstream_code === "upstream_tls_handshake_failed"
       ? t("accountPool.logs.upstreamTlsHandshakeFailed")
@@ -531,10 +521,10 @@ export function OperationLogsPanel({
             </caption>
             <thead className="bg-muted/60 text-muted-foreground">
               <tr>
-                {["time", "model", "card_id", "input_tokens", "cost_usd", "duration_ms", "result", "message"].map((field) => (
+                {["time", "model", "card_id", "input_tokens", "requestCost", "duration_ms", "result", "message"].map((field) => (
                   <th
                     key={field}
-                    className={`whitespace-nowrap px-3 py-3 font-medium ${field.endsWith("tokens") || field === "duration_ms" ? "text-right" : ""}`}
+                    className={`whitespace-nowrap px-3 py-3 font-medium ${field === "duration_ms" || field === "requestCost" ? "text-right" : ""}`}
                     scope="col"
                   >
                     {field === "model" ? t("ui.Model used") : (SUMMARY_COLUMN_LABELS[field] ?? t(`accountPool.logs.${field}`))}
@@ -556,7 +546,7 @@ export function OperationLogsPanel({
                   </td>
                   <td className="min-w-40 max-w-60 px-3 py-3">
                     <p className="break-words font-medium">
-                      {environments.find((item) => item.id === event.card_id)?.name ?? event.card_id}
+                      {pricing.cards.get(event.card_id)?.name ?? event.card_id}
                     </p>
                     <p className="mt-1 text-[11px] text-muted-foreground">
                       {t(`accountPool.supplier.${event.supplier}`)}
@@ -586,8 +576,8 @@ export function OperationLogsPanel({
                       )}
                     </p>
                   </td>
-                  <td className="whitespace-nowrap px-3 py-3 text-right font-mono tabular-nums">
-                    {formatCost(event.cost_usd) ?? "计价未知"}
+                  <td className="whitespace-nowrap px-3 py-3 text-right">
+                    <OperationLogCost event={event} pricing={pricing} onOpen={() => setEventId(String(event.event_id))} />
                   </td>
                   <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
                     {event.duration_ms == null ? t("accountPool.dashboard.unknown") : `${event.duration_ms} ms`}
@@ -697,6 +687,7 @@ export function OperationLogsPanel({
                   {detail.data.event.endpoint}
                 </p>
               </div>
+              <OperationLogCost event={detail.data.event} pricing={pricing} />
               <details className="rounded-xl border">
                 <summary className="cursor-pointer px-4 py-3 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
                   请求与关联信息
@@ -723,7 +714,6 @@ export function OperationLogsPanel({
                       "cache_read_input_tokens",
                       "cache_creation_input_tokens",
                       "routing_reason",
-                      "cost_usd",
                     ] as const
                   ).map((field) => (
                     <div className="min-w-0 space-y-1 rounded-lg border bg-muted/10 p-3" key={field}>
