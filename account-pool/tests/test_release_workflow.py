@@ -1,6 +1,7 @@
 """本文件验证发布流水线将正式镜像和 Git tag 限定在构建成功之后。"""
 
 import shlex
+import subprocess
 from pathlib import Path
 from typing import Final, cast
 
@@ -313,3 +314,34 @@ def test_verify_quota_workflow_selectors_and_local_gate_script_stay_in_sync() ->
     assert any("nonexistent_gate_file.py" in err for err in errors)
     assert any("missing-security.test.mjs" in err for err in errors)
     assert any("nonexistent_ui_gate.test.ts" in err for err in errors)
+
+
+def test_local_gate_detects_staged_changes(tmp_path: Path) -> None:
+    from scripts import verify_release_gate as gate
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q", "--template=")
+    git(
+        "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture",
+    )
+    path: Final = tmp_path / "litellm" / "fixture.py"
+    path.parent.mkdir()
+    path.write_bytes(b"value = 1  \n")
+    assert gate._changed_files(tmp_path, "HEAD") == ("litellm/fixture.py",)
+    git("add", "--", "litellm/fixture.py")
+    assert gate._changed_files(tmp_path, "HEAD") == ("litellm/fixture.py",)
+    working, staged = gate._git_diff_checks(tmp_path)
+    assert working.ok and not staged.ok
+    assert "fixture.py" in staged.detail
+
+    path.write_bytes(b"value = 2\n")
+    git("add", "--", "litellm/fixture.py")
+    assert all(check.ok for check in gate._git_diff_checks(tmp_path))
+    ui: Final = tmp_path / "ui" / "litellm-dashboard" / "示例.ts"
+    ui.parent.mkdir(parents=True)
+    ui.touch()
+    git("add", "--", "ui")
+    assert gate._changed_files(tmp_path, "HEAD") == ("litellm/fixture.py", "ui/litellm-dashboard/示例.ts")

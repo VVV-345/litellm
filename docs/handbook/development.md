@@ -2,7 +2,7 @@
 
 ## 范围与起点
 
-遵守[根目录规范](../../CLAUDE.md)、[Manager 规范](../../account-pool/AGENTS.md)及[前端规范](../../ui/litellm-dashboard/CLAUDE.md)。主分支为 `CLIProxyAPI分支`，除非明确要求，不新建分支或 worktree。保留用户已有改动，验证后先 commit，只有明确 push 指令才推送
+先读[项目工作约定](harness-guide.md)，再按任务选择[编码规范](../../CLAUDE.md)、[Manager 规范](../../account-pool/AGENTS.md)及[前端规范](../../ui/litellm-dashboard/CLAUDE.md)。
 
 以下在仓库根目录执行，只读检查不改变运行服务：
 
@@ -12,7 +12,7 @@ git branch --show-current
 git rev-parse HEAD
 ```
 
-开始实现前按约定 `git pull --ff-only`，此命令会更新本地 Git 状态，不是部署。先写出假设、受影响边界和通过标准，修复先复现，结构调整不夹带默认值或 API 行为变化
+检查暂存区及用户已有改动，不自动拉取。修复先复现，结构调整不夹带默认值或 API 行为变化。
 
 ## 相关代码放在哪里
 
@@ -82,4 +82,4 @@ node node_modules/typescript/bin/tsc --noEmit
 
 记录提交、命令、输入、stdout、stderr、退出码、失败与跳过范围，区分静态检查、mock、真实 PostgreSQL、真实 Docker 和上游调用。文档修改只核对内容、链接、代码入口、CLI 语法和差异，不为写文档去部署、兑换或刷新 Token
 
-验证通过后先运行 `scripts/verify_release_gate.py --mode quick`，再审查 `git diff --check` 和暂存范围，仅提交本任务文件；获准执行 `git push` 前应按[推送前 CI 门禁与构建规范](ci-prepush-gate.md)完成 `--mode full` 门禁。凭据、真实配置、数据库 dump、认证备份和 `.local` 证据不进提交。跨模块边界与既有验证经验查[维护历史](../../account-pool/MAINTENANCE.md)，故障恢复查[排查手册](troubleshooting.md)
+审阅并仅暂存本任务改动，再按[提交与推送门禁](ci-prepush-gate.md)验证。凭据、真实配置、数据库 dump、认证备份和 `.local` 证据不进提交。跨模块边界与既有验证经验查[维护历史](../../account-pool/MAINTENANCE.md)，故障恢复查[排查手册](troubleshooting.md)

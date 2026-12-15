@@ -8,12 +8,12 @@
 #
 # Protected branches (always allowed):
 #   - main
+#   - CLIProxyAPI分支
 #   - litellm_internal_staging
 #   - dependabot/*
 #   - gh-readonly-queue/*
 #
 # Tag pushes and branch deletions are skipped.
-# Bypass: git push --no-verify.
 
 set -eu
 
@@ -22,7 +22,7 @@ ZERO_OID_SHA256="000000000000000000000000000000000000000000000000000000000000000
 ALLOWED_TYPES="feature|bugfix|hotfix|release|chore"
 BRANCH_PATTERN="^(${ALLOWED_TYPES})/.+"
 
-PROTECTED_NAMES="main litellm_internal_staging"
+PROTECTED_NAMES="main litellm_internal_staging CLIProxyAPI分支"
 PROTECTED_PREFIXES="dependabot/ gh-readonly-queue/"
 
 is_protected() {
@@ -78,13 +78,12 @@ if [ -n "$invalid" ]; then
     chore/bump-deps
     hotfix/auth-bypass
 
-  Protected (always allowed): main, litellm_internal_staging,
+  Protected (always allowed): main, litellm_internal_staging, CLIProxyAPI分支,
   dependabot/*, gh-readonly-queue/*.
 
 See https://conventional-branch.github.io/
 
 Rename with: git branch -m <new-name>
-To bypass (use sparingly): git push --no-verify
 EOF
     exit 1
 fi

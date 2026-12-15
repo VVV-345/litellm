@@ -2,7 +2,7 @@ Never put LiteLLM tokens or API keys in `localStorage`. `localStorage` survives 
 
 When you fix lint violations that are grandfathered in `eslint-suppressions.json`, run `eslint . --prune-suppressions` and commit the updated baseline so the gate ratchets down instead of leaving a stale suppression
 
-`src/lib/http/schema.d.ts` is generated from the proxy's OpenAPI spec; never hand-edit it. After changing a backend route or response model that the dashboard consumes, run `npm run gen:api` and commit the result (CI `Check UI API Types Sync` enforces this)
+`src/lib/http/schema.d.ts` is generated, never hand-edited. For backend contract changes follow the [OpenAPI generation and review procedure](../../docs/handbook/ci-prepush-gate.md#openapi). Do not overwrite local edits or commit unrelated schema changes.
 
 Tests come in three tiers, named by the standard definitions. `Foo.test.tsx` is a unit test: one module, collaborators replaced by doubles, no multi-component tree, and it should run in milliseconds. `Foo.integration.test.tsx` renders a real component tree with real children and only stubs the network boundary; it costs seconds per case, so it earns its place by proving wiring that a unit test cannot reach. Browser-level tests live in `tests/e2e/ui/` as Playwright specs against a live proxy
 
@@ -38,7 +38,7 @@ Treat query caching, lazy module loading, and keeping a view mounted as separate
 
 After moving tests, inspect the actual collected filenames and counts. Prefer an unambiguous path fragment such as `account-pool/page.integration.test.tsx` when route-group parentheses interfere with matching. Knip reports for configured test setup files require manual confirmation before deletion
 
-Report `tsc`, the Vitest type project, and `next build` separately. Next.js 16.2.11 filters test-file diagnostics during its build, while the Vitest type project ignores source errors. Neither result alone establishes that all source and test types pass. Use an isolated checkout for builds that would overwrite existing `.next`, `out`, or TypeScript artifacts, and state which bundler was verified
+Report `tsc`, the Vitest type project, and `next build` separately. Next.js 16.2.11 filters test-file diagnostics during its build, while the Vitest type project ignores source errors. Neither result alone establishes that all source and test types pass. If a build would overwrite existing `.next`, `out`, or TypeScript artifacts, use a disposable copy or ask first. Do not create a worktree without permission. State which bundler was verified
 
 Native network implementations remain in `components/networking.tsx`; its previous extraction into `src/lib/http/api-modules/` was reverted at the user's request. Limit further structural cleanup to account-pool code and the imports needed to connect it to native pages. Do not split native modules again without an explicit scope change
 

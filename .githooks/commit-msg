@@ -9,7 +9,6 @@
 #   - !       is optional and marks a breaking change
 #   - <description> is mandatory and must be non-empty
 #
-# Bypass: commit with --no-verify.
 # Merge, revert, fixup!, squash!, and amend! messages are passed through.
 
 set -eu
@@ -23,6 +22,7 @@ fi
 # First non-comment, non-empty line is the subject.
 subject=""
 while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
     case "$line" in
         ''|'#'*) continue ;;
     esac
@@ -70,6 +70,6 @@ cat >&2 <<EOF
 
 See https://www.conventionalcommits.org/en/v1.0.0/
 
-To bypass (use sparingly): git commit --no-verify
+Fix the subject and retry. See docs/handbook/ci-prepush-gate.md.
 EOF
 exit 1

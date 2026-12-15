@@ -31,11 +31,10 @@ cat <<EOF
   core.hooksPath = .githooks
   active hooks:  $(ls "$hooks_dir" | tr '\n' ' ')
 
-These hooks enforce Conventional Commits and Conventional Branches.
-Bypass with --no-verify when you need to (e.g. for emergency hotfixes).
-
-The CI-equivalent lint is deliberately not installed as an auto-firing hook
-(it can take minutes); run it on demand with 'make check' before committing.
+These hooks check commit messages and branch names only.
+Run python scripts/verify_release_gate.py --mode quick before committing.
+Push only on explicit request, after --mode full passes.
+See docs/handbook/ci-prepush-gate.md for setup and scope.
 
 To uninstall:  git config --unset core.hooksPath
 EOF

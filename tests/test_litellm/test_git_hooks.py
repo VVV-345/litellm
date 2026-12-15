@@ -5,8 +5,7 @@ Conventional Branches on the pre-push path. Each hook is exercised here as a
 subprocess against representative valid / invalid inputs so that any future
 regex change or accidental edit gets caught by ``make test-unit``.
 
-The hooks are POSIX-ish bash scripts; the test is skipped on Windows where
-``bash`` may not be on PATH.
+On Windows, prefer Git Bash to the WSL launcher. Skip when no Bash is available.
 """
 
 import os
@@ -16,6 +15,17 @@ from pathlib import Path
 
 import pytest
 
+
+def _bash_executable() -> str:
+    git = shutil.which("git")
+    if os.name == "nt" and git:
+        git_bash = Path(git).parent.parent / "bin" / "bash.exe"
+        if git_bash.is_file():
+            return str(git_bash)
+    return shutil.which("bash") or ""
+
+
+_BASH = _bash_executable()
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _HOOKS_DIR = _REPO_ROOT / ".githooks"
 _COMMIT_MSG_HOOK = _HOOKS_DIR / "commit-msg"
@@ -25,7 +35,7 @@ _ZERO_OID = "0" * 40
 _NONZERO_OID = "abc123abc123abc123abc123abc123abc123abc1"
 
 pytestmark = pytest.mark.skipif(
-    shutil.which("bash") is None,
+    not _BASH,
     reason="bash not available; git hook scripts are bash-based",
 )
 
@@ -47,19 +57,19 @@ def _run_commit_msg(subject: str, tmp_path: Path) -> subprocess.CompletedProcess
     msg_file = tmp_path / "COMMIT_EDITMSG"
     msg_file.write_text(subject + "\n", encoding="utf-8")
     return subprocess.run(
-        ["bash", str(_COMMIT_MSG_HOOK), str(msg_file)],
+        [_BASH, str(_COMMIT_MSG_HOOK), str(msg_file)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
 
 
 def _run_pre_push(stdin: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", str(_PRE_PUSH_HOOK)],
+        [_BASH, str(_PRE_PUSH_HOOK)],
         input=stdin,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
 
@@ -170,9 +180,9 @@ def test_commit_msg_skips_comment_only_lines(tmp_path):
     msg_file = tmp_path / "COMMIT_EDITMSG"
     msg_file.write_text("# please enter a commit message\n# above this line\n", encoding="utf-8")
     result = subprocess.run(
-        ["bash", str(_COMMIT_MSG_HOOK), str(msg_file)],
+        [_BASH, str(_COMMIT_MSG_HOOK), str(msg_file)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
     assert result.returncode == 1
@@ -190,11 +200,12 @@ def test_commit_msg_uses_first_non_comment_line(tmp_path):
         "\n"
         "# Please enter the commit message...\n",
         encoding="utf-8",
+        newline="\r\n",
     )
     result = subprocess.run(
-        ["bash", str(_COMMIT_MSG_HOOK), str(msg_file)],
+        [_BASH, str(_COMMIT_MSG_HOOK), str(msg_file)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
     assert result.returncode == 0, result.stderr
@@ -226,6 +237,7 @@ def test_pre_push_accepts_conventional_branches(branch):
     "branch",
     [
         "random-branch-name",
+        "CLIProxyAPI分支-extra",
         "litellm_fix/optimize-streaming",  # legacy pattern is now rejected
         "ui/navbar-notifications",         # not in the allow list
         "feature/",                        # empty description
@@ -247,6 +259,7 @@ def test_pre_push_rejects_non_conventional_branches(branch):
     [
         "main",
         "litellm_internal_staging",
+        "CLIProxyAPI分支",
         "dependabot/github_actions/foo",
         "gh-readonly-queue/main/abc123",
     ],

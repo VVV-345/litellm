@@ -256,42 +256,33 @@ def _check_python_deps(repo_root: Path) -> str | None:
     if proc.returncode == 0:
         return None
     missing: Final = proc.stdout.strip() or proc.stderr.strip() or "unknown"
-    hint: Final = (
-        r".local\ci-repair-20261123-236d1ad6c8\test-venv\Scripts\python.exe"
-        if os.name == "nt"
-        else "uv run --no-sync python"
+    return (
+        f"Current Python ({sys.executable}) lacks ({missing}); "
+        "use the project environment described in docs/handbook/ci-prepush-gate.md"
     )
-    return f"Current Python ({sys.executable}) lacks ({missing}); run with {hint}"
 
 
 def _changed_files(repo_root: Path, base_ref: str) -> tuple[str, ...]:
-    files: set[str] = set()
-    ref_ok: Final = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", base_ref], cwd=repo_root, capture_output=True, text=True,
-    ).returncode == 0
-    if ref_ok:
-        diff_committed = subprocess.run(
-            ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base_ref}..HEAD"],
-            cwd=repo_root, capture_output=True, text=True, encoding="utf-8",
-        )
-        if diff_committed.returncode == 0:
-            files.update(line.strip() for line in diff_committed.stdout.splitlines() if line.strip())
-    diff_working: Final = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=ACMR"],
-        cwd=repo_root, capture_output=True, text=True, encoding="utf-8",
+    def git_paths(*args: str) -> set[str]:
+        output: Final = subprocess.check_output(["git", *args], cwd=repo_root, encoding="utf-8")
+        return set(output.split("\0")) - {""}
+
+    diff: Final = ("diff", "--name-only", "--no-renames", "-z")
+    committed: Final = git_paths(*diff, f"{base_ref}..HEAD") if base_ref != "HEAD" else set()
+    staged: Final = git_paths(*diff, "--cached")
+    working: Final = git_paths(*diff)
+    untracked: Final = {
+        path for path in git_paths("ls-files", "--others", "--exclude-standard", "-z")
+        if not path.startswith((".local/", ".tmp-manifest/", "%SystemDrive%/"))
+    }
+    return tuple(sorted(committed | staged | working | untracked))
+
+
+def _git_diff_checks(repo_root: Path) -> tuple[CheckResult, CheckResult]:
+    return (
+        _run_cmd("git-diff-check", ["git", "diff", "--check"], cwd=repo_root, capture=True),
+        _run_cmd("git-diff-cached-check", ["git", "diff", "--cached", "--check"], cwd=repo_root, capture=True),
     )
-    if diff_working.returncode == 0:
-        files.update(line.strip() for line in diff_working.stdout.splitlines() if line.strip())
-    untracked: Final = subprocess.run(
-        ["git", "ls-files", "--others", "--exclude-standard"],
-        cwd=repo_root, capture_output=True, text=True, encoding="utf-8",
-    )
-    if untracked.returncode == 0:
-        for line in untracked.stdout.splitlines():
-            path = line.strip()
-            if path and not path.startswith((".local/", ".tmp-manifest/", "%SystemDrive%/")):
-                files.add(path)
-    return tuple(sorted(files))
 
 
 def _resolve_gate_base(repo_root: Path, requested_base: str) -> str:
@@ -330,7 +321,7 @@ def _run_quick_checks(
         [sys.executable, "account-pool/cliproxy-adapter/image_ref.py"],
         cwd=repo_root, env=py_env, capture=True,
     ))
-    results.append(_run_cmd("git-diff-check", ["git", "diff", "--check"], cwd=repo_root, capture=True))
+    results.extend(_git_diff_checks(repo_root))
 
     workflow_basetemp: Final = str(Path(tempfile.gettempdir()) / "pytest-release-gate-workflow")
     results.append(_run_cmd(
