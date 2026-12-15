@@ -98,7 +98,7 @@ describe("supplier dashboard pagination and filters", () => {
     selectSupplier("Kimi");
     fireEvent.click(supplier("Kimi").getByRole("button", { name: "下一页" }));
     await user.click(screen.getByRole("combobox", { name: "每页卡片数" }));
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["4", "8", "12", "24", "50"]);
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual(["4", "8", "12", "24", "50"]);
     await user.click(screen.getByRole("option", { name: String(pageSize) }));
     selectSupplier("OpenAI Codex");
     expect(supplier("OpenAI Codex").getAllByRole("listitem")).toHaveLength(pageSize);
@@ -116,8 +116,30 @@ describe("supplier dashboard pagination and filters", () => {
     expect(supplier("OpenAI Codex").getByText("Codex 25")).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /^Kimi/ })).not.toBeInTheDocument();
     expect(screen.getByText("38 / 38")).toBeInTheDocument();
+    expect(screen.getByText("近 7 天")).toBeVisible();
     fireEvent.change(search, { target: { value: "" } });
     expect(supplier("OpenAI Codex").getByText("Codex 1")).toBeInTheDocument();
+  });
+
+  it("clears only the search with a button or Escape and keeps the selected runtime status", async () => {
+    const user = userEvent.setup();
+    renderDashboard([card("broken", "openai_codex", { status: "error" }), card("ready", "openai_codex")]);
+    await user.click(screen.getByRole("combobox", { name: "运行状态" }));
+    await user.click(await screen.findByRole("option", { name: "异常" }));
+    const search = screen.getByRole("textbox", { name: "搜索卡片名称或 ID" });
+    fireEvent.change(search, { target: { value: "missing" } });
+    expect(screen.getByText("没有匹配的环境")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("");
+    expect(screen.getByRole("status")).toHaveTextContent("显示 1 / 2 张卡片");
+    expect(supplier("OpenAI Codex").getByText("broken")).toBeVisible();
+    fireEvent.change(search, { target: { value: "missing" } });
+    fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+    expect(search).toHaveValue("missing");
+    await user.keyboard("{Escape}");
+    expect(search).toHaveValue("");
+    expect(screen.getByRole("combobox", { name: "运行状态" })).toHaveTextContent("异常");
   });
 
   it("combines enabled and runtime status filters and can clear an empty result", async () => {

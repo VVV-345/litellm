@@ -276,6 +276,22 @@ describe("AccountPoolCard", () => {
     expect(screen.getByText(/暂无匹配价格/)).toBeVisible();
   });
 
+  it("opens the estimate explanation from the amount while keeping logged cost distinct", async () => {
+    await i18n.changeLanguage("zh-CN");
+    renderCard({}, undefined, undefined, {
+      requestStats: createCostStats(1.25, 1),
+      referenceSpend: { requests: 1, totals: new Map([["CNY", 3.47]]) },
+    });
+    const estimate = screen.getByText("API 参考估算：¥3.47");
+    expect(estimate).toBeVisible();
+    expect(screen.getByText("日志费用：$1.25")).toBeVisible();
+    fireEvent.click(estimate);
+    const hint = screen.getByText(i18n.t("accountPool.referenceSpendHint"));
+    expect(hint).toBeVisible();
+    fireEvent.click(estimate);
+    expect(hint).not.toBeVisible();
+  });
+
   it("shows positive sub-cent spend instead of rounding it to zero", () => {
     renderCard({}, undefined, undefined, createCostStats(0.00042, 1));
 
@@ -348,7 +364,9 @@ it("keeps card logs in the action row for non-Codex cards without Codex recovery
   const { actions, environment } = renderCard({ supplier: "kimi" });
   const row = screen.getByRole("group", { name: "操作" });
   expect(within(row).getAllByRole("button")).toHaveLength(1);
-  fireEvent.click(within(row).getByRole("button", { name: "查看卡片日志" }));
+  const logs = within(row).getByRole("button", { name: "查看卡片日志" });
+  expect(logs).toHaveAccessibleDescription(environment.name);
+  fireEvent.click(logs);
   expect(actions.onViewLogs).toHaveBeenCalledExactlyOnceWith(environment);
 });
 

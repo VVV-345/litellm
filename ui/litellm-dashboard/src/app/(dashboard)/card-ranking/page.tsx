@@ -234,7 +234,8 @@ export default function CardRankingPage() {
     return <AdminOnlyNotice pageTitle={title} />;
   }
 
-  const cell = "px-3 py-2.5 whitespace-nowrap align-middle";
+  const cell = "min-w-0 px-3 py-2.5 align-middle";
+  const metric = `${cell} @max-5xl:col-span-2 @max-5xl:py-1.5 @max-5xl:before:block @max-5xl:before:text-xs @max-5xl:before:text-muted-foreground @max-5xl:before:content-[attr(data-label)]`;
   const direction = sort.desc ? "descending" : "ascending";
   const arrow = sort.desc ? "↓" : "↑";
   const totalCols = RANKING_COLUMNS.length + 1;
@@ -249,7 +250,7 @@ export default function CardRankingPage() {
   const refreshing = cards.isFetching || stats.isFetching;
 
   return (
-    <main className="space-y-4 p-6">
+    <main className="min-w-0 space-y-4 p-3 sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
@@ -324,6 +325,7 @@ export default function CardRankingPage() {
 
           <button
             type="button"
+            aria-pressed={onlyAttention}
             onClick={() => {
               if (onlyAttention) {
                 applyPreset("traffic");
@@ -331,7 +333,7 @@ export default function CardRankingPage() {
                 applyPreset("attention");
               }
             }}
-            className={`px-4 py-3 text-left transition-colors hover:bg-muted/40 ${
+            className={`col-span-full px-4 py-3 text-left transition-colors hover:bg-muted/40 sm:col-auto ${
               onlyAttention ? "bg-rose-500/10" : ""
             }`}
           >
@@ -340,7 +342,7 @@ export default function CardRankingPage() {
               <span>{t("cardRanking.summaryAttention")}</span>
             </div>
             <div className="mt-1 text-lg font-semibold tabular-nums">{summary.attentionCount}</div>
-            <div className="mt-0.5 truncate text-xs text-muted-foreground" title={t("cardRanking.summaryAttentionHint")}>
+            <div className="mt-0.5 text-xs text-muted-foreground" title={t("cardRanking.summaryAttentionHint")}>
               {t("cardRanking.summaryAttentionHint")}
             </div>
           </button>
@@ -356,6 +358,7 @@ export default function CardRankingPage() {
                 type="button"
                 size="sm"
                 variant={preset === item.id ? "default" : "outline"}
+                aria-pressed={preset === item.id}
                 onClick={() => applyPreset(item.id)}
               >
                 {item.label}
@@ -375,8 +378,8 @@ export default function CardRankingPage() {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <div className="relative min-w-52 flex-1 sm:max-w-xs">
+        <div className="grid grid-cols-2 items-center gap-3 text-sm max-sm:[&>label]:grid max-sm:[&>label]:grid-cols-1 max-sm:[&_select]:w-full sm:flex sm:flex-wrap">
+          <div className="relative col-span-full min-w-0 flex-1 sm:min-w-52 sm:max-w-xs">
             <Search
               className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground"
               aria-hidden
@@ -438,7 +441,7 @@ export default function CardRankingPage() {
             </select>
           </label>
 
-          <label className="flex items-center gap-1.5">
+          <label className="col-span-full row-start-4 flex items-center gap-1.5">
             <span className="text-muted-foreground">{t("cardRanking.quotaFilter")}</span>
             <select
               className="h-8 rounded border bg-background px-2 text-sm"
@@ -468,7 +471,7 @@ export default function CardRankingPage() {
             </select>
           </label>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="col-span-full flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-1.5">
               <input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} />
               <span>{t("cardRanking.group")}</span>
@@ -504,27 +507,27 @@ export default function CardRankingPage() {
       {cards.isPending && <p role="status" className="text-sm text-muted-foreground">{t("cardRanking.loading")}</p>}
 
       {cards.isSuccess && (
-        <div className="overflow-x-auto rounded-lg border bg-card">
-          <table aria-label={title} className="w-full text-left text-sm tabular-nums">
-            <thead className="bg-muted/50 text-xs text-muted-foreground">
-              <tr>
-                <th scope="col" className="w-16 px-3 py-2.5 whitespace-nowrap">
+        <div className="@container overflow-x-auto rounded-lg border bg-card">
+          <table aria-label={title} className="w-full text-left text-sm tabular-nums @max-5xl:block">
+            <thead className="bg-muted/50 text-xs text-muted-foreground @max-5xl:block">
+              <tr className="@max-5xl:grid @max-5xl:grid-cols-3 @max-5xl:gap-1 @max-5xl:p-2">
+                <th scope="col" className="w-16 px-3 py-2.5 whitespace-nowrap @max-5xl:sr-only">
                   {t("cardRanking.rank")}
                 </th>
                 {RANKING_COLUMNS.map((key) => (
                   <th
                     key={key}
                     scope="col"
-                    className={cell}
+                    className={`${cell} @max-5xl:p-0 @5xl:whitespace-nowrap`}
                     aria-sort={sort.key === key ? direction : undefined}
                   >
                     <button
                       type="button"
-                      className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary"
+                      className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary @max-5xl:size-full @max-5xl:min-h-9 @max-5xl:justify-center @max-5xl:rounded @max-5xl:hover:bg-muted"
                       onClick={() => toggleSort(key)}
                     >
-                      <span>{t(`cardRanking.${key}`)}</span>
-                      <span aria-hidden className="text-xs text-muted-foreground">
+                      <span className={sort.key === key ? "font-semibold text-primary" : undefined}>{t(`cardRanking.${key}`)}</span>
+                      <span aria-hidden className="text-xs">
                         {sort.key === key ? arrow : "↕"}
                       </span>
                     </button>
@@ -532,7 +535,7 @@ export default function CardRankingPage() {
                 ))}
               </tr>
             </thead>
-            <tbody>
+            <tbody className="@max-5xl:block">
               {visible.map((row, index) => {
                 const isExpanded = expandedIds.has(row.card.id);
                 const prev = index > 0 ? visible[index - 1] : null;
@@ -546,8 +549,8 @@ export default function CardRankingPage() {
                 return (
                   <Fragment key={row.card.id}>
                     {showGroupHeader && (
-                      <tr className="border-t bg-muted/40">
-                        <td colSpan={totalCols} className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                      <tr className="border-t bg-muted/40 @max-5xl:block">
+                        <td colSpan={totalCols} className="px-3 py-1.5 text-xs font-medium text-muted-foreground @max-5xl:block">
                           <div className="flex items-center justify-between">
                             <span>{row.provider}</span>
                             <span>
@@ -561,11 +564,11 @@ export default function CardRankingPage() {
                       </tr>
                     )}
                     <tr
-                      className={`border-t transition-colors hover:bg-muted/30 ${
+                      className={`border-t transition-colors hover:bg-muted/30 @max-5xl:grid @max-5xl:grid-cols-4 @max-5xl:pb-2 ${
                         row.needsAttention ? "bg-rose-500/[0.02]" : ""
                       }`}
                     >
-                      <td className="w-16 px-3 py-2.5 whitespace-nowrap align-middle">
+                      <td className="w-16 px-3 py-2.5 whitespace-nowrap align-middle @max-5xl:self-center @max-5xl:p-1">
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -574,7 +577,7 @@ export default function CardRankingPage() {
                               name: row.name,
                             })}
                             onClick={() => toggleExpanded(row.card.id)}
-                            className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-muted"
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-muted @max-5xl:size-9"
                           >
                             {isExpanded ? (
                               <ChevronDown className="h-3.5 w-3.5" aria-hidden />
@@ -590,15 +593,20 @@ export default function CardRankingPage() {
                         </div>
                       </td>
 
-                      <th scope="row" className={cell}>
+                      <th scope="row" className={`${cell} @max-5xl:col-span-3 @max-5xl:py-1`}>
                         <CellTooltip
                           trigger={
-                            <button type="button" className="font-medium underline decoration-dotted underline-offset-4">
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={() => toggleExpanded(row.card.id)}
+                              className="max-w-56 text-left font-medium wrap-anywhere underline decoration-dotted underline-offset-4 hover:text-primary @max-5xl:min-h-9 @max-5xl:w-full @max-5xl:max-w-none"
+                            >
                               {row.name}
                             </button>
                           }
                           content={
-                            <div className="max-w-sm space-y-1 break-words">
+                            <div className="max-w-sm space-y-1 wrap-anywhere">
                               <div>
                                 {t("cardRanking.models")}: {row.card.enabled_models.join(", ") || t("cardRanking.none")}
                               </div>
@@ -629,8 +637,8 @@ export default function CardRankingPage() {
                         />
                       </th>
 
-                      <td className={cell}>
-                        <div className="flex flex-col">
+                      <td className={metric} data-label={t("cardRanking.provider")}>
+                        <div className="flex flex-col wrap-anywhere">
                           <span>{row.provider}</span>
                           {row.proxyLabel && (
                             <span className="text-[11px] text-muted-foreground">{row.proxyLabel}</span>
@@ -642,7 +650,7 @@ export default function CardRankingPage() {
                         const value = row[k];
                         const isStale = value != null && quotaSnapshotIsStale(row.quota, now);
                         return (
-                          <td key={k} className={cell}>
+                          <td key={k} className={metric} data-label={t(`cardRanking.${k}`)}>
                             {value == null ? (
                               dash
                             ) : (
@@ -667,7 +675,7 @@ export default function CardRankingPage() {
                         );
                       })}
 
-                      <td className={cell}>
+                      <td className={metric} data-label={t("cardRanking.successRate")}>
                         {row.successRate == null ? (
                           dash
                         ) : (
@@ -684,11 +692,11 @@ export default function CardRankingPage() {
                         )}
                       </td>
 
-                      <td className={cell}>
+                      <td className={metric} data-label={t("cardRanking.duration")}>
                         {row.duration == null ? dash : `${Math.round(row.duration).toLocaleString(i18n.language)} ms`}
                       </td>
 
-                      <td className={cell}>
+                      <td className={metric} data-label={t("cardRanking.requests")}>
                         {row.requests == null ? (
                           dash
                         ) : (
@@ -703,9 +711,11 @@ export default function CardRankingPage() {
                         )}
                       </td>
 
-                      <td className={cell}>{row.tokens == null ? dash : formatCount(row.tokens)}</td>
+                      <td className={metric} data-label={t("cardRanking.tokens")}>
+                        {row.tokens == null ? dash : formatCount(row.tokens)}
+                      </td>
 
-                      <td className={cell}>
+                      <td className={`${metric} @max-5xl:col-start-3 @max-5xl:row-start-2`} data-label={t("cardRanking.status")}>
                         <Badge variant={statusVariant(row.card.status)}>{row.status}</Badge>
                       </td>
                     </tr>
@@ -724,8 +734,8 @@ export default function CardRankingPage() {
               })}
 
               {!visible.length && (
-                <tr>
-                  <td colSpan={totalCols} className="p-6 text-center text-muted-foreground">
+                <tr className="@max-5xl:block">
+                  <td colSpan={totalCols} className="p-6 text-center text-muted-foreground @max-5xl:block">
                     <div className="space-y-2">
                       <p>{t("cardRanking.empty")}</p>
                       {hasFilters && (

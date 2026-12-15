@@ -239,6 +239,54 @@ describe("OperationLogsPanel", () => {
     expect(await within(screen.getByRole("dialog")).findAllByText(message)).toHaveLength(2);
   });
 
+  it("applies the quick failure filter to the current results while preserving the card and unsaved draft", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <OperationLogsPanel accessToken="token" environments={[]} initialCardId={log.card_id} />
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("row", { name: /Request completed/ });
+    const advanced = screen.getByRole("button", { name: "高级筛选" });
+    await user.click(advanced);
+    fireEvent.change(screen.getByLabelText("HTTP 状态码"), { target: { value: "429" } });
+    await user.click(advanced);
+    expect(advanced).not.toHaveTextContent("1");
+    await user.click(screen.getByRole("button", { name: "查询" }));
+    expect(advanced).toHaveTextContent("1");
+    const model = screen.getByLabelText("模型");
+    fireEvent.change(model, { target: { value: "draft-model" } });
+    const failures = screen.getByRole("button", { name: "只看失败", pressed: false });
+    await user.click(failures);
+    const expected = { card_id: log.card_id, http_status: 429, final_status: "failed" };
+    expect(listLogs).toHaveBeenLastCalledWith("token", { ...expected, offset: 0, limit: 50 });
+    expect(getStats).toHaveBeenLastCalledWith("token", expected);
+    expect(model).toHaveValue("draft-model");
+    expect(failures).toHaveAttribute("aria-pressed", "true");
+    await user.click(failures);
+    const allResults = { card_id: log.card_id, http_status: 429, offset: 0, limit: 50 };
+    expect(listLogs).toHaveBeenLastCalledWith("token", allResults);
+    await user.click(screen.getByRole("button", { name: "重置筛选" }));
+    expect(advanced).not.toHaveTextContent("1");
+  });
+
+  it("refreshes both the list and its totals on manual refresh", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <OperationLogsPanel accessToken="token" environments={[]} />
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("row", { name: /Request completed/ });
+    getStats.mockResolvedValue({ ...stats, total_cost_usd: 1.23 });
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(listLogs).toHaveBeenCalledTimes(2);
+    expect(getStats).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText("$1.23")).toBeVisible();
+  });
+
   it("keeps the page account filter across query, export and filter reset", async () => {
     const user = userEvent.setup();
     exportLogs.mockRejectedValue(new Error("test export"));
@@ -284,7 +332,7 @@ describe("OperationLogsPanel", () => {
     expect(screen.getByLabelText("会话 ID")).not.toBeVisible();
     await user.click(screen.getByRole("button", { name: "查询" }));
     await waitFor(() => expect(listLogs).toHaveBeenLastCalledWith("token", expect.objectContaining({ session_id: "retained-session", offset: 0 })));
-    await user.click(screen.getByRole("button", { name: "高级筛选" }));
+    await user.click(screen.getByRole("button", { name: /高级筛选\s*1/ }));
     expect(screen.getByLabelText("会话 ID")).toHaveValue("retained-session");
   });
 

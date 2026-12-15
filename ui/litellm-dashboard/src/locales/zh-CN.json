@@ -8390,6 +8390,8 @@
       "unknownCacheNote": "未上报缓存读取量，输入按普通单价估算。",
       "refreshPriceHint": "若缺少 OpenCode 公布价，可在卡片设置中刷新模型列表。",
       "recordedCost": "已记录的日志金额（USD），不重复估算。",
+      "failuresOnly": "只看失败",
+      "advancedFilters": "高级筛选",
       "usageHint": "用量为 Token。点击费用或消息查看详情。参考估算按原币种显示，不计入美元合计。",
       "retryable": "可重试",
       "switched_account": "已切号",

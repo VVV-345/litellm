@@ -121,6 +121,16 @@ export function OperationLogsPanel({
     setOffset(0);
     setValidationError(false);
   };
+  const failuresOnly = filters.final_status === "failed";
+  const toggleFailures = () => {
+    const final_status = failuresOnly ? undefined : "failed";
+    setFilters((current) => ({ ...current, final_status }));
+    setDraft((current) => ({ ...current, final_status }));
+    setOffset(0);
+  };
+  const appliedAdvanced = Object.entries(filters).filter(
+    ([key, value]) => value != null && !["card_id", "final_status", "model"].includes(key),
+  ).length;
   const pageQuery = { ...filters, offset, limit: pageSize };
   const query = useQuery(operationLogsQueryOptions({ accessToken, filters, offset, pageSize, refreshInterval }));
   const detailQuery = {
@@ -216,7 +226,7 @@ export function OperationLogsPanel({
     </div>
   );
   return (
-    <div className="grid gap-4">
+    <div className="@container grid min-w-0 grid-cols-1 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
         <div className="flex min-w-0 items-start gap-3">
           <ScrollText className="mt-0.5 size-5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
@@ -271,7 +281,7 @@ export function OperationLogsPanel({
         </details>
       )}
       <form className="overflow-hidden rounded-xl border bg-card" onSubmit={submitFilters}>
-        <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 p-3 @3xl:grid-cols-4 [&>*]:min-w-0">
           {initialCardId ? <div className="grid gap-1"><Label htmlFor="log-fixed-card">入口卡片</Label><Input id="log-fixed-card" readOnly value={environments.find((card) => card.id === initialCardId)?.name ?? initialCardId} /></div> : choice(
             "card_id",
             environments.map((card) => ({ value: card.id, label: card.name })),
@@ -298,19 +308,20 @@ export function OperationLogsPanel({
             <Button
               type="button"
               variant="outline"
-              className="w-full"
+              className="min-h-9 h-auto w-full whitespace-normal"
               aria-expanded={advancedOpen}
               aria-controls="operation-log-advanced"
               onClick={() => setAdvancedOpen((open) => !open)}
             >
               <ListFilter aria-hidden="true" />
-              高级筛选
+              {t("accountPool.logs.advancedFilters")}
+              {appliedAdvanced > 0 && <Badge variant="secondary">{appliedAdvanced}</Badge>}
               <ChevronDown className={advancedOpen ? "rotate-180" : undefined} aria-hidden="true" />
             </Button>
           </div>
         </div>
         <div id="operation-log-advanced" hidden={!advancedOpen}>
-          <div className="grid gap-3 border-t bg-muted/10 p-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 border-t bg-muted/10 p-3 @lg:grid-cols-2 @4xl:grid-cols-4 [&>*]:min-w-0">
             {choice(
               "channel",
               ["cliproxyapi", "openai_compatible"].map((value) => ({ value, label: t(`accountPool.channel.${value}`) })),
@@ -453,53 +464,60 @@ export function OperationLogsPanel({
             </div>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 border-t bg-muted/20 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 border-t bg-muted/20 px-3 py-2 @max-xl:[&>button]:flex-auto">
           <Button type="submit">{t("accountPool.logs.apply")}</Button>
           <Button type="button" variant="ghost" onClick={resetFilters}>
             重置筛选
           </Button>
-          <Button type="button" variant="outline" onClick={() => void query.refetch()}>
-            {t("ui.Refresh")}
+          <Button type="button" variant={failuresOnly ? "default" : "outline"} aria-pressed={failuresOnly} onClick={toggleFailures}>
+            {t("accountPool.logs.failuresOnly")}
           </Button>
-          <Button type="button" variant="outline" onClick={() => void downloadLogs()}>
-            <Download />
-            {t("accountPool.logs.export")}
-          </Button>
+          <div className="ml-auto flex gap-2 @max-xl:w-full @max-xl:[&>button]:flex-1">
+            <Button type="button" variant="outline" onClick={() => void Promise.all([query.refetch(), stats.refetch()])}>
+              {t("ui.Refresh")}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => void downloadLogs()}>
+              <Download />
+              {t("accountPool.logs.export")}
+            </Button>
+          </div>
         </div>
       </form>
       {validationError && <p role="alert">{t("accountPool.logs.invalidTime")}</p>}
       {stats.data && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-          <div className="rounded border p-3">
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border tabular-nums [overflow-wrap:anywhere] @lg:grid-cols-3 @5xl:grid-cols-6 [&>div]:bg-card [&>div]:p-3">
+          <div>
             <p className="text-xs text-muted-foreground">{t("accountPool.stats.requests")}</p>
-            <p className="text-xl font-semibold">{stats.data.total_requests}</p>
+            <p className="text-base font-semibold @lg:text-lg">{stats.data.total_requests.toLocaleString(i18n.language)}</p>
           </div>
-          <div className="rounded border p-3">
+          <div>
             <p className="text-xs text-muted-foreground">{t("accountPool.stats.failures")}</p>
-            <p className="text-xl font-semibold">{stats.data.failed_requests}</p>
+            <p className={`text-base font-semibold @lg:text-lg ${stats.data.failed_requests > 0 ? "text-destructive" : ""}`}>
+              {stats.data.failed_requests.toLocaleString(i18n.language)}
+            </p>
           </div>
-          <div className="rounded border p-3">
+          <div>
             <p className="text-xs text-muted-foreground">{t("accountPool.stats.tokens")}</p>
-            <p className="text-xl font-semibold">{stats.data.input_tokens + stats.data.output_tokens}</p>
+            <p className="text-base font-semibold @lg:text-lg">{(stats.data.input_tokens + stats.data.output_tokens).toLocaleString(i18n.language)}</p>
           </div>
-          <div className="rounded border p-3">
+          <div>
             <p className="text-xs text-muted-foreground">{t("accountPool.stats.cacheRate")}</p>
-            <p className="text-xl font-semibold">
+            <p className="text-base font-semibold @lg:text-lg">
               {stats.data.cache_rate == null ? "-" : `${(stats.data.cache_rate * 100).toFixed(1)}%`}
             </p>
             <p className="text-xs text-muted-foreground">
               {t("accountPool.stats.cacheTokens", { count: stats.data.cache_read_input_tokens })}
             </p>
           </div>
-          <div className="rounded border p-3">
+          <div>
             <p className="text-xs text-muted-foreground">{t("accountPool.stats.averageDuration")}</p>
-            <p className="text-xl font-semibold">
-              {stats.data.average_duration_ms == null ? "-" : Math.round(stats.data.average_duration_ms)} ms
+            <p className="text-base font-semibold @lg:text-lg">
+              {stats.data.average_duration_ms == null ? "-" : `${Math.round(stats.data.average_duration_ms)} ms`}
             </p>
           </div>
-          <div className="rounded border p-3">
+          <div>
             <p className="text-xs text-muted-foreground">{t("accountPool.stats.cost")}</p>
-            <p className="text-xl font-semibold">
+            <p className="text-base font-semibold @lg:text-lg">
               {formatCost(stats.data.total_cost_usd) ?? t("accountPool.stats.costUnavailable")}
             </p>
             <p className="text-xs text-muted-foreground">
@@ -515,11 +533,11 @@ export function OperationLogsPanel({
       {query.isError && <p role="alert">{t("accountPool.logs.loadFailed")}</p>}
       {query.data && (
         <div className="overflow-x-auto rounded-xl border bg-card">
-          <table className="w-full text-left text-xs">
-            <caption className="px-3 py-2 text-left text-xs text-muted-foreground">
+          <table className="w-full text-left text-xs @max-6xl:block">
+            <caption className="px-3 py-2 text-left text-xs text-muted-foreground @max-6xl:block">
               {t("accountPool.logs.usageHint")}
             </caption>
-            <thead className="bg-muted/60 text-muted-foreground">
+            <thead className="bg-muted/60 text-muted-foreground @max-6xl:sr-only">
               <tr>
                 {["time", "model", "card_id", "input_tokens", "requestCost", "duration_ms", "result", "message"].map((field) => (
                   <th
@@ -532,19 +550,21 @@ export function OperationLogsPanel({
                 ))}
               </tr>
             </thead>
-            <tbody>
+            <tbody className="@max-6xl:grid @2xl:@max-6xl:grid-cols-2 @2xl:@max-6xl:[&>tr:nth-child(odd)]:border-r">
               {query.data.items.map((event) => (
                 <tr
                   key={event.event_id}
-                  className={`border-t align-top transition-colors hover:bg-muted/40 ${event.final_status === "failed" ? "bg-destructive/5" : ""}`}
+                  className={`border-t align-top transition-colors hover:bg-muted/40 @max-6xl:grid @max-6xl:grid-cols-[minmax(0,1fr)_auto]
+                    @max-6xl:items-center @max-6xl:gap-2 @max-6xl:p-3
+                    @max-6xl:[&>td]:min-w-0 @max-6xl:[&>td]:max-w-none @max-6xl:[&>td]:p-0 ${event.final_status === "failed" ? "bg-destructive/5" : ""}`}
                 >
-                  <td className="whitespace-nowrap px-3 py-3 tabular-nums">
+                  <td className="px-3 py-3 tabular-nums text-muted-foreground @6xl:whitespace-nowrap">
                     {formatDateTime(event.occurred_at, i18n.language)}
                   </td>
-                  <td className="min-w-48 max-w-56 px-3 py-3">
+                  <td className="min-w-48 max-w-56 px-3 py-3 @max-6xl:row-start-2">
                     <LogModelName model={event.model} missingLabel={t("accountPool.dashboard.unknown")} />
                   </td>
-                  <td className="min-w-40 max-w-60 px-3 py-3">
+                  <td className="min-w-40 max-w-60 px-3 py-3 [overflow-wrap:anywhere] @max-6xl:row-start-3">
                     <p className="break-words font-medium">
                       {pricing.cards.get(event.card_id)?.name ?? event.card_id}
                     </p>
@@ -552,8 +572,8 @@ export function OperationLogsPanel({
                       {t(`accountPool.supplier.${event.supplier}`)}
                     </p>
                   </td>
-                  <td className="min-w-44 px-3 py-3">
-                    <dl className="grid grid-cols-3 gap-3">
+                  <td className="min-w-44 px-3 py-3 @max-6xl:col-span-2 @max-6xl:row-start-4 @max-6xl:rounded-lg @max-6xl:bg-muted/40">
+                    <dl className="grid grid-cols-3 gap-3 @max-6xl:p-2 @max-6xl:pb-0 @max-6xl:[overflow-wrap:anywhere]">
                       {(["input_tokens", "output_tokens", "cache_read_input_tokens"] as const).map((field) => (
                         <div key={field}>
                           <dt className="whitespace-nowrap text-[11px] text-muted-foreground">
@@ -567,7 +587,7 @@ export function OperationLogsPanel({
                         </div>
                       ))}
                     </dl>
-                    <p className="mt-2 text-[11px] text-muted-foreground">
+                    <p className="mt-2 text-[11px] text-muted-foreground @max-6xl:px-2 @max-6xl:pb-2">
                       {t("accountPool.logs.cache_rate")}:{" "}
                       {event.cache_rate == null ? (
                         <span>{t("accountPool.dashboard.unknown")}</span>
@@ -576,13 +596,13 @@ export function OperationLogsPanel({
                       )}
                     </p>
                   </td>
-                  <td className="whitespace-nowrap px-3 py-3 text-right">
+                  <td className="whitespace-nowrap px-3 py-3 text-right @max-6xl:col-start-2 @max-6xl:row-start-2 @max-6xl:text-sm">
                     <OperationLogCost event={event} pricing={pricing} onOpen={() => setEventId(String(event.event_id))} />
                   </td>
-                  <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
+                  <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums @max-6xl:col-start-2 @max-6xl:row-start-3">
                     {event.duration_ms == null ? t("accountPool.dashboard.unknown") : `${event.duration_ms} ms`}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-3">
+                  <td className="whitespace-nowrap px-3 py-3 @max-6xl:col-start-2 @max-6xl:row-start-1 @max-6xl:flex @max-6xl:items-center @max-6xl:justify-end @max-6xl:gap-2">
                     <Badge
                       variant={event.final_status === "failed" ? "destructive" : "secondary"}
                       className={
@@ -593,18 +613,18 @@ export function OperationLogsPanel({
                     >
                       {t(`accountPool.logs.results.${event.final_status}`)}
                     </Badge>
-                    <p className="mt-1 text-muted-foreground">{event.http_status}</p>
+                    <p className="text-muted-foreground @6xl:mt-1">{event.http_status}</p>
                   </td>
-                  <td className="min-w-48 max-w-80 px-3 py-3">
+                  <td className="min-w-48 max-w-80 px-3 py-3 @max-6xl:col-span-2 @max-6xl:flex @max-6xl:items-center @max-6xl:justify-between @max-6xl:gap-3">
                     <Button
                       variant="link"
-                      className="h-auto max-w-full justify-start p-0 text-left text-xs"
+                      className="h-auto min-w-0 max-w-full shrink justify-start p-0 text-left text-xs @max-6xl:min-h-8"
                       title={eventMessage(event)}
                       onClick={() => setEventId(String(event.event_id))}
                     >
-                      <span className="line-clamp-2 whitespace-normal break-words">{eventMessage(event)}</span>
+                      <span className="line-clamp-2 whitespace-normal [overflow-wrap:anywhere]">{eventMessage(event)}</span>
                     </Button>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
+                    <p className="shrink-0 text-[11px] text-muted-foreground @6xl:mt-1">
                       {t(`accountPool.logs.stages.${event.stage}`)}
                     </p>
                   </td>

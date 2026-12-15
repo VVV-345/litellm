@@ -1,8 +1,8 @@
 /** 本文件渲染单个号池环境卡片，负责展示状态与触发页面级操作。 */
 
-import { PlugZap, KeyRound, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2, Settings2 } from "lucide-react";
+import { ChevronDown, PlugZap, KeyRound, RefreshCw, ScrollText, ShieldCheck, SlidersHorizontal, Trash2, Settings2 } from "lucide-react";
 import Link from "next/link";
-import { memo, useMemo } from "react";
+import { memo, useId, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
@@ -149,6 +149,7 @@ const AccountPoolCardComponent = ({
   disabled = false,
 }: AccountPoolCardProps) => {
   const { t, i18n } = useTranslation();
+  const titleId = useId();
   const latency = accountPoolLatency(proxyGateway, proxyDelay, ispProbe);
   const quotaWindow = mostConstrainedWindow(environment);
   const quota = displayedQuota(environment);
@@ -263,43 +264,19 @@ const AccountPoolCardComponent = ({
       className="@container/card min-w-0 gap-3 border-border/80 shadow-xs transition-[border-color,box-shadow] duration-150 hover:border-primary/30 hover:shadow-sm [--card-spacing:--spacing(4)]"
       data-testid={`account-pool-card-${environment.id}`}
     >
-      <CardHeader className="gap-2.5">
-        <div className="flex min-w-0 items-start justify-between gap-3 pr-8">
+      <CardHeader className="grid-cols-1 gap-2.5">
+        <div className="flex min-w-0 items-start justify-between gap-3 pr-8 @max-xs/card:flex-col">
           <div className="flex min-w-0 items-start gap-3">
             <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/30">
               <AccountPoolSupplierLogo supplier={family} className="size-5 shrink-0" />
             </div>
             <div className="min-w-0">
-              <CardTitle className="break-all text-base font-semibold leading-6 tracking-tight">{environment.name}</CardTitle>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <CardTitle id={titleId} className="text-base font-semibold leading-6 tracking-tight [overflow-wrap:anywhere]">
+                {environment.name}
+              </CardTitle>
+              <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                 {t(`accountPool.channel.${environment.channel}`)} · {t(`accountPool.supplier.${family}`)}
               </p>
-              <div className="mt-1.5 grid gap-0.5 rounded-md bg-muted/25 px-2.5 py-1.5 text-xs tabular-nums text-muted-foreground">
-                {showSpendLine && <p>{t("accountPool.spendUsed", { amount: spendAmount })}</p>}
-                <p title={t("accountPool.referenceSpendHint")}>
-                  {t("accountPool.referenceSpend", { amount: estimateAmounts || t("accountPool.stats.costUnavailable") })}
-                  {unpriced > 0 && ` · ${t("accountPool.unpricedRequests", { count: unpriced })}`}
-                </p>
-                {unitPrices.length > 0 && (
-                  <details className="pt-0.5 text-xs text-muted-foreground">
-                    <summary className="cursor-pointer font-medium text-foreground/80 hover:text-foreground">
-                      {t("models.enabledPrices.title")}
-                    </summary>
-                    <div className="mt-1 grid gap-1 border-t border-border/50 pt-1">
-                      {unitPrices.map(({ key, model, prices }) => (
-                        <div key={key}>
-                          <strong>{model}</strong>
-                          {prices.length === 0 ? ` · ${priceNotice ?? t("models.enabledPrices.unpriced")}` : prices.map((price, i) => (
-                            <div key={i}>
-                              {price.currency} / 1M · {t("models.catalog.input")} {price.input ?? "—"} · {t("models.catalog.cache")} {price.cache ?? "—"} · {t("models.catalog.output")} {price.output ?? "—"} {price.tier}
-                            </div>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  </details>
-                )}
-              </div>
               {environment.oauth_verification_pending && (
                 <p className="mt-1.5 text-xs text-amber-700 dark:text-amber-400" role="status">
                   {t("accountPool.oauthVerificationPending")}
@@ -317,7 +294,7 @@ const AccountPoolCardComponent = ({
               )}
             </div>
           </div>
-          <div className="flex shrink-0 flex-col items-end gap-1.5">
+          <div className="flex shrink-0 flex-col items-end gap-1.5 @max-xs/card:flex-row @max-xs/card:flex-wrap @max-xs/card:items-center">
             <Badge variant={statusVariant(environment.status)}>{statusLabel(t, environment.status)}</Badge>
             {failoverDisabled && (
               <Badge
@@ -335,7 +312,35 @@ const AccountPoolCardComponent = ({
             </Link>
           </div>
         </div>
-        <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-2.5">
+        <details className="group/prices rounded-lg bg-muted/40 text-xs tabular-nums [overflow-wrap:anywhere]">
+          <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-3 py-2 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">
+            <span className="grid min-w-0 gap-1">
+              {showSpendLine && <span>{t("accountPool.spendUsed", { amount: spendAmount })}</span>}
+              <span className={estimateAmounts ? "font-semibold" : "text-muted-foreground"}>
+                {t("accountPool.referenceSpend", { amount: estimateAmounts || t("accountPool.stats.costUnavailable") })}
+                {unpriced > 0 && ` · ${t("accountPool.unpricedRequests", { count: unpriced })}`}
+              </span>
+            </span>
+            <span className="ml-auto inline-flex items-center gap-1 text-muted-foreground">
+              {unitPrices.length > 0 && t("models.enabledPrices.title")}
+              <ChevronDown aria-hidden="true" className="size-4 shrink-0 group-open/prices:rotate-180" />
+            </span>
+          </summary>
+          <div className="grid gap-2 border-t border-border/60 px-3 py-2 leading-5">
+            <p className="text-muted-foreground">{t("accountPool.referenceSpendHint")}</p>
+            {unitPrices.map(({ key, model, prices }) => (
+              <div key={key}>
+                <strong>{model}</strong>
+                {prices.length === 0 ? ` · ${priceNotice ?? t("models.enabledPrices.unpriced")}` : prices.map((price, i) => (
+                  <div key={i}>
+                    {price.currency} / 1M · {t("models.catalog.input")} {price.input ?? "—"} · {t("models.catalog.cache")} {price.cache ?? "—"} · {t("models.catalog.output")} {price.output ?? "—"} {price.tier}
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </details>
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <span>{t("accountPool.enabled")}</span>
             <Switch
@@ -345,7 +350,7 @@ const AccountPoolCardComponent = ({
               aria-label={t("accountPool.enableEnvironment", { name: environment.name })}
             />
           </div>
-          <div className="flex flex-wrap justify-end gap-0.5 rounded-lg border border-border/60 bg-muted/25 p-0.5">
+          <div className="flex flex-wrap justify-between gap-0.5 rounded-lg border border-border/60 bg-muted/25 p-0.5 @max-sm/card:w-full">
             {onRefresh && (
               <Button
                 type="button"
@@ -437,7 +442,7 @@ const AccountPoolCardComponent = ({
           </div>
         </div>
       </CardHeader>
-      <CardContent className="grid gap-3 text-sm">
+      <CardContent className="grid grid-cols-1 gap-3 text-sm [overflow-wrap:anywhere]">
         {showQuota && (
           <AccountPoolCardQuota
             environment={environment}
@@ -503,6 +508,12 @@ const AccountPoolCardComponent = ({
           </p>
         )}
         <div role="group" aria-label={t("ui.Actions")} className="flex flex-wrap gap-2">
+          {onViewLogs && (
+            <Button variant="secondary" size="sm" aria-describedby={titleId} onClick={() => onViewLogs(environment)}>
+              <ScrollText aria-hidden="true" />
+              {t("accountPool.logs.cardLogs")}
+            </Button>
+          )}
           {environment.supplier === "openai_codex" && onRefreshCredentials && (
             <Button
               size="sm"
@@ -528,11 +539,6 @@ const AccountPoolCardComponent = ({
           {(environment.supplier === "openai_codex" || family === "glm") && onQuotaReset && (
             <Button size="sm" variant="outline" disabled={disabled} onClick={() => onQuotaReset(environment)}>
               {t("accountPool.quotaReset.action")}
-            </Button>
-          )}
-          {onViewLogs && (
-            <Button variant="outline" size="sm" onClick={() => onViewLogs(environment)}>
-              {t("accountPool.logs.cardLogs")}
             </Button>
           )}
         </div>

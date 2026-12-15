@@ -8390,6 +8390,8 @@
       "unknownCacheNote": "No cache reads reported. All input is priced as uncached. ",
       "refreshPriceHint": " If OpenCode rates are missing, refresh the model list in the card settings.",
       "recordedCost": "Recorded log amount (USD). No estimate applied.",
+      "failuresOnly": "Failures only",
+      "advancedFilters": "Advanced filters",
       "usageHint": "Usage in tokens. Select a cost or message for details. Estimates use the original currency and are excluded from USD totals.",
       "retryable": "Retryable",
       "switched_account": "Account switched",

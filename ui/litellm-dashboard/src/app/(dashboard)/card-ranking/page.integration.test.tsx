@@ -72,6 +72,20 @@ beforeEach(async () => {
 });
 
 describe("card ranking", () => {
+  it("opens a card by its name and keeps the keyboard and disclosure button in sync", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    renderPage();
+    const name = await screen.findByRole("button", { name: "First" });
+    await user.click(name);
+    expect(name).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "收起 First 详情" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "按模型 sample-model 筛选" })).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(name).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "按模型 sample-model 筛选" })).not.toBeInTheDocument();
+  });
+
   it("sorts numeric metrics with missing values last, filters by provider, and changes the statistics period", async () => {
     const user = userEvent.setup();
     renderPage();

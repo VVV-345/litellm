@@ -1,13 +1,13 @@
 /** 本文件渲染号池仪表盘的汇总指标和供应商分组，卡片操作由页面注入以保持权限边界。 */
 
-import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
-import { ArrowLeftRight, CheckCircle2, CircleAlert, Coins, Gauge, Layers3, RefreshCw } from "lucide-react";
+import { useDeferredValue, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeftRight, CheckCircle2, CircleAlert, Coins, Gauge, Layers3, RefreshCw, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Skeleton } from "@/components/ui/skeleton";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
@@ -97,6 +97,7 @@ export const AccountPoolDashboard = ({
   const { t, i18n } = useTranslation();
   const interval = useAccountPoolQuotaInterval(accessToken);
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [pageSize, setPageSize] = useState<number>(4);
   const [pages, setPages] = useState<Partial<Record<AccountPoolFamilyKind, number>>>({});
   const [quotaDetailsOpen, setQuotaDetailsOpen] = useState(false);
@@ -121,6 +122,10 @@ export const AccountPoolDashboard = ({
     setFilters(DEFAULT_FILTERS);
     setPages({});
   };
+  const clearSearch = () => {
+    updateFilter("search", "");
+    searchInput.current?.focus();
+  };
   const summary = useMemo(
     () => summarizeAccountPoolDashboard(environments, statsByCard, standardSummary),
     [environments, statsByCard, standardSummary],
@@ -135,7 +140,7 @@ export const AccountPoolDashboard = ({
     statsError || value == null ? t("accountPool.dashboard.unknown") : `${Math.round(value)} ms`;
 
   return (
-    <div className="grid gap-5" data-testid="account-pool-dashboard">
+    <div className="@container/dashboard grid min-w-0 grid-cols-1 gap-4" data-testid="account-pool-dashboard">
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-xs font-medium text-muted-foreground">{t("accountPool.dashboardUi.callStats")}</span>
         <Select
@@ -169,28 +174,34 @@ export const AccountPoolDashboard = ({
           {t("accountPool.dashboardUi.statsLoadFailed")}
         </p>
       )}
-      <div className="grid grid-cols-2 divide-x divide-y overflow-hidden rounded-xl border border-border/80 bg-card shadow-xs sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border/80 bg-border/80 shadow-xs @lg/dashboard:grid-cols-3 @4xl/dashboard:grid-cols-6">
         {[
           { label: t("accountPool.dashboard.successRate"), value: successRate, icon: CheckCircle2 },
           { label: t("accountPool.dashboard.requests"), value: metric(summary.totalRequests), icon: ArrowLeftRight },
           { label: t("accountPool.dashboard.failures"), value: metric(summary.failedRequests), icon: CircleAlert },
           { label: t("accountPool.dashboard.traffic"), value: metric(summary.totalTokens), icon: Coins },
-          { label: t("accountPool.dashboard.gatewayP95"), value: latencyMetric(gatewayLatency?.p95_ms), icon: Gauge },
+          {
+            label: t("accountPool.dashboard.gatewayP95"),
+            value: latencyMetric(gatewayLatency?.p95_ms),
+            icon: Gauge,
+            period: t("accountPool.dashboardUi.lastDays", { days: 7 }),
+          },
           {
             label: t("accountPool.dashboard.cards"),
             value: `${formatInteger(summary.enabledCards)} / ${formatInteger(summary.totalCards)}`,
             icon: Layers3,
           },
-        ].map(({ label, value, icon: Icon }) => (
-          <div key={label} className="min-w-0 px-4 py-3.5 transition-colors hover:bg-muted/20">
+        ].map(({ label, value, icon: Icon, period }) => (
+          <div key={label} className="min-w-0 bg-card p-3 @4xl/dashboard:px-4">
             <div className="flex items-center justify-between gap-2 text-muted-foreground">
               <p className="text-xs font-medium">{label}</p>
               <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400">
                 <Icon className="size-3.5" aria-hidden="true" />
               </span>
             </div>
-            <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums">
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-lg font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere] @lg/dashboard:text-xl">
               {statsLoading ? <Skeleton className="h-7 w-16" /> : value}
+              {period && <span className="text-xs font-normal text-muted-foreground">{period}</span>}
             </div>
           </div>
         ))}
@@ -254,16 +265,32 @@ export const AccountPoolDashboard = ({
       )}
 
       {environments.length > 0 && (
-        <div className="grid gap-3 rounded-xl border border-border/80 bg-muted/15 p-3.5">
-          <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_9.5rem_9.5rem_9.5rem_7rem_auto]">
-            <div className="grid gap-1.5">
+        <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-border/80 bg-muted/15 p-3">
+          <div className="grid grid-cols-1 items-end gap-3 @[18rem]/dashboard:grid-cols-2 @lg/dashboard:grid-cols-3 @4xl/dashboard:grid-cols-[minmax(0,1fr)_10rem_10rem_10rem_8rem] [&>div]:grid-cols-1">
+            <div className="grid gap-1.5 @[18rem]/dashboard:col-span-2 @4xl/dashboard:col-span-1">
               <Label htmlFor="dashboard-card-search">{t("accountPool.dashboard.cardSearch")}</Label>
-              <Input
-                id="dashboard-card-search"
-                value={filters.search}
-                placeholder={t("accountPool.dashboard.cardSearch")}
-                onChange={(event) => updateFilter("search", event.target.value)}
-              />
+              <InputGroup>
+                <InputGroupAddon>
+                  <Search aria-hidden="true" />
+                </InputGroupAddon>
+                <InputGroupInput
+                  ref={searchInput}
+                  id="dashboard-card-search"
+                  value={filters.search}
+                  placeholder={t("accountPool.dashboard.cardSearch")}
+                  onChange={(event) => updateFilter("search", event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && !event.nativeEvent.isComposing && filters.search) clearSearch();
+                  }}
+                />
+                {filters.search && (
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupButton size="icon-sm" aria-label={t("ui.Clear search")} onClick={clearSearch}>
+                      <X aria-hidden="true" />
+                    </InputGroupButton>
+                  </InputGroupAddon>
+                )}
+              </InputGroup>
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="dashboard-enabled-filter">{t("accountPool.dashboard.enabledFilter")}</Label>
@@ -368,18 +395,21 @@ export const AccountPoolDashboard = ({
                 </SelectContent>
               </Select>
             </div>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <p role="status" className="text-xs text-muted-foreground tabular-nums">
+              {t("accountPool.dashboard.filteredCards", { matched: filtered.length, total: environments.length })}
+            </p>
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
+              size="sm"
               onClick={clearFilters}
               disabled={!filters.search && filters.enabled === "all" && filters.status === "all" && (filters.proxy ?? "all") === "all"}
             >
               {t("accountPool.dashboard.clearFilters")}
             </Button>
           </div>
-          <p className="text-sm text-muted-foreground">
-            {t("accountPool.dashboard.filteredCards", { matched: filtered.length, total: environments.length })}
-          </p>
         </div>
       )}
 
