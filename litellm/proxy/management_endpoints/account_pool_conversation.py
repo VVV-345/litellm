@@ -353,7 +353,8 @@ class Conversation:
 
     @classmethod
     async def start(cls, router: Router, payload: Mapping[str, object]) -> Conversation | None:
-        if os.getenv("FORCE_STATELESS_MODE", "false").lower() == "true":
+        # Default to stateless mode (FORCE_STATELESS_MODE=true)
+        if os.getenv("FORCE_STATELESS_MODE", "true").lower() != "false":
             return None
         identity: Final = pool_identity.get()
         model: Final = payload.get("model")
