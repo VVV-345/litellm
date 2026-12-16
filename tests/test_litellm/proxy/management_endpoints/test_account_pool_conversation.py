@@ -4,8 +4,14 @@ from uuid import uuid4
 import pytest
 
 
+@pytest.fixture
+def legacy_conversation_mode(monkeypatch):
+    # This module exercises legacy migration behavior; stateless cases opt in explicitly.
+    monkeypatch.setenv("FORCE_STATELESS_MODE", "false")
+
+
 @pytest.mark.asyncio
-async def test_missing_history_has_actionable_error_only_when_migration_is_needed(pool):
+async def test_missing_history_has_actionable_error_only_when_migration_is_needed(pool, legacy_conversation_mode):
     import httpx
 
     from litellm.exceptions import BadRequestError, ServiceUnavailableError
@@ -87,6 +93,31 @@ def pool(monkeypatch):
     pool_identity.reset(token)
     snapshots.replace(before)
     router.discard()
+
+
+async def test_stateful_responses_recovery_is_default(pool, monkeypatch):
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    monkeypatch.delenv("FORCE_STATELESS_MODE", raising=False)
+    router, (first, _) = pool
+    result = await Conversation.start(
+        router,
+        {"model": "shared", "input": "Continue", "previous_response_id": response(first).id},
+    )
+    assert result is not None
+
+
+@pytest.mark.asyncio
+async def test_stateless_mode_skips_gateway_conversation_store(pool, monkeypatch):
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    monkeypatch.setenv("FORCE_STATELESS_MODE", "true")
+    router, (first, _) = pool
+    result = await Conversation.start(
+        router,
+        {"model": "shared", "input": "Continue", "previous_response_id": response(first).id},
+    )
+    assert result is None
 
 
 def response(card, text="What is the intended use?", output=None):
@@ -1626,7 +1657,9 @@ async def test_old_id_rebuilt_stream_never_replays_after_output(pool, monkeypatc
     from litellm.exceptions import BadRequestError, ServiceUnavailableError
     from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
     from litellm.types.llms.openai import (
-        FunctionCallArgumentsDeltaEvent, OutputTextDeltaEvent, ReasoningSummaryTextDeltaEvent,
+        FunctionCallArgumentsDeltaEvent,
+        OutputTextDeltaEvent,
+        ReasoningSummaryTextDeltaEvent,
     )
 
     monkeypatch.setenv("ACCOUNT_POOL_DEGRADED_CONTINUATION", "1" if relaxed else "0")
@@ -2079,3 +2112,281 @@ async def test_gateway_compaction_shadow_history_migrates_and_foreign_ciphertext
     )
     assert foreign_conv is not None
     assert foreign_conv.history is None
+
+
+@pytest.mark.asyncio
+async def test_card_routing_table_tracks_and_transfers_response_ids_across_cards():
+    import time
+
+    from litellm.caching.dual_cache import DualCache
+    from litellm.proxy.management_endpoints.account_pool_conversation import (
+        _MAX_BYTES,
+        ConversationRecord,
+        ConversationStore,
+    )
+
+    cache = DualCache()
+    store = ConversationStore(cache, "routing-table-unit-test-secret-" * 2)
+    identity = PoolIdentity(key_hash="key-a", request_id=uuid4())
+    other_key = identity.model_copy(update={"key_hash": "key-b"})
+    record_a = ConversationRecord(
+        input=({"role": "user", "content": "Budget 5000"},), deployment_id="card-a", expires_at=time.time() + 300
+    )
+    assert await store.save(identity, "model-a", "resp-a1", record_a) is True
+    raw_index = await cache.async_get_cache(store.card_key(identity, "model-a", "card-a"))
+    assert isinstance(raw_index, str) and "resp-a1" not in raw_index
+    assert await store.card_responses(identity, "model-a", "card-a") == ("resp-a1",)
+    assert await store.card_responses(other_key, "model-a", "card-a") == ()
+    assert await store.card_responses(identity, "model-b", "card-a") == ()
+
+    oversize = record_a.model_copy(
+        update={"deployment_id": "card-b", "input": ({"role": "user", "content": "x" * (_MAX_BYTES + 4096)},)}
+    )
+    assert (
+        await store.migrate(
+            identity,
+            "model-a",
+            previous_response_id="resp-a1",
+            previous_deployment_id="card-a",
+            response_id="resp-b-oversize",
+            record=oversize,
+        )
+        is False
+    )
+    assert await store.card_responses(identity, "model-a", "card-a") == ("resp-a1",)
+    assert await store.load(identity, "model-a", "resp-a1") == record_a
+
+    record_b = ConversationRecord(
+        input=({"role": "user", "content": "Budget 5000"}, {"role": "user", "content": "Video editing"}),
+        deployment_id="card-b",
+        expires_at=time.time() + 300,
+    )
+    assert (
+        await store.migrate(
+            identity,
+            "model-a",
+            previous_response_id="resp-a1",
+            previous_deployment_id="card-a",
+            response_id="resp-b2",
+            record=record_b,
+        )
+        is True
+    )
+    assert await store.card_responses(identity, "model-a", "card-a") == ()
+    assert await store.load(identity, "model-a", "resp-a1") is None
+    assert await store.card_responses(identity, "model-a", "card-b") == ("resp-b2",)
+    assert await store.load(identity, "model-a", "resp-b2") == record_b
+
+
+@pytest.mark.asyncio
+async def test_quota_migration_transfers_routing_table_ownership_and_supports_multihop_tool_history(monkeypatch):
+    from litellm.proxy.management_endpoints.account_pool_conversation import ConversationStore
+
+    secret = "test-multihop-routing-secret-" * 2
+    monkeypatch.setenv("FORCE_STATELESS_MODE", "false")
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", secret)
+    monkeypatch.setenv("ACCOUNT_POOL_DEGRADED_CONTINUATION", "1")
+    cards = (uuid4(), uuid4(), uuid4())
+    card_ids = tuple(str(card) for card in cards)
+    router = Router(
+        model_list=[
+            {
+                "model_name": "shared",
+                "model_info": {"id": card_id, "account_pool_environment_id": card_id},
+                "litellm_params": {"model": "openai/test-model", "api_key": "test", "order": index},
+            }
+            for index, card_id in enumerate(card_ids)
+        ],
+        num_retries=0,
+        max_fallbacks=3,
+        optional_pre_call_checks=["encrypted_content_affinity", "responses_api_deployment_check"],
+    )
+    before = snapshots.values
+    snapshots.replace({card_id: RoutingSnapshot(quota_switch_project=True) for card_id in card_ids})
+    identity = PoolIdentity(key_hash="caller", request_id=uuid4())
+    token = pool_identity.set(identity)
+    store = ConversationStore(router.cache, secret)
+    exhausted = set()
+    calls = []
+
+    async def provider(**kwargs):
+        card = chosen(kwargs)
+        calls.append(
+            (
+                card,
+                kwargs.get("previous_response_id"),
+                copy.deepcopy(kwargs.get("input")),
+                copy.deepcopy(kwargs.get("tools")),
+                kwargs.get("instructions"),
+            )
+        )
+        if card in exhausted:
+            raise RateLimitError(message="insufficient_quota", model="shared", llm_provider="openai")
+        if kwargs.get("input") == "Check disk usage":
+            return response(
+                card,
+                output=[
+                    {"type": "function_call", "call_id": "call_disk", "name": "check_disk", "arguments": "{}"},
+                ],
+            )
+        return response(card, f"handled-by-{card_ids.index(card)}")
+
+    try:
+        tools = [{"type": "function", "name": "check_disk", "parameters": {"type": "object"}}]
+        turn1 = await router._aresponses_with_streaming_fallbacks(
+            original_function=provider,
+            model="shared",
+            input="Check disk usage",
+            instructions="Be concise",
+            tools=tools,
+        )
+        assert await store.card_responses(identity, "shared", card_ids[0]) == (turn1.id,)
+        assert await store.card_responses(identity, "shared", card_ids[1]) == ()
+
+        exhausted.add(card_ids[0])
+        turn2 = await router._aresponses_with_streaming_fallbacks(
+            original_function=provider,
+            model="shared",
+            previous_response_id=turn1.id,
+            input=[{"type": "function_call_output", "call_id": "call_disk", "output": "82% full"}],
+        )
+        assert ResponsesAPIRequestUtils.get_model_id_from_response_id(turn2.id) == card_ids[1]
+        assert calls[-1][0] == card_ids[1]
+        assert calls[-1][1] is None
+        assert calls[-1][2] == [
+            {"role": "user", "content": "Check disk usage"},
+            {"type": "function_call", "call_id": "call_disk", "name": "check_disk", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_disk", "output": "82% full"},
+        ]
+        assert calls[-1][3] == tools
+        assert calls[-1][4] == "Be concise"
+        assert await store.card_responses(identity, "shared", card_ids[0]) == ()
+        assert await store.load(identity, "shared", turn1.id) is None
+        assert await store.card_responses(identity, "shared", card_ids[1]) == (turn2.id,)
+
+        turn3 = await router._aresponses_with_streaming_fallbacks(
+            original_function=provider,
+            model="shared",
+            previous_response_id=turn2.id,
+            input="Should I clean logs?",
+        )
+        assert calls[-1][:2] == (card_ids[1], turn2.id)
+        assert await store.card_responses(identity, "shared", card_ids[1]) == (turn2.id, turn3.id)
+
+        exhausted.add(card_ids[1])
+        turn4 = await router._aresponses_with_streaming_fallbacks(
+            original_function=provider,
+            model="shared",
+            previous_response_id=turn3.id,
+            input="Run cleanup plan",
+        )
+        assert ResponsesAPIRequestUtils.get_model_id_from_response_id(turn4.id) == card_ids[2]
+        assert calls[-1][0] == card_ids[2]
+        assert calls[-1][1] is None
+        assert calls[-1][2][0] == {"role": "user", "content": "Check disk usage"}
+        assert calls[-1][2][-1] == {"role": "user", "content": "Run cleanup plan"}
+        assert await store.card_responses(identity, "shared", card_ids[1]) == (turn2.id,)
+        assert await store.load(identity, "shared", turn3.id) is None
+        assert await store.card_responses(identity, "shared", card_ids[2]) == (turn4.id,)
+    finally:
+        pool_identity.reset(token)
+        snapshots.replace(before)
+        router.discard()
+
+
+@pytest.mark.asyncio
+async def test_raw_response_id_routes_via_card_table_and_migrates_without_encoded_marker(pool):
+    from litellm.proxy.management_endpoints.account_pool_conversation import ConversationStore
+
+    router, (first, second) = pool
+    identity = pool_identity.get()
+    store = ConversationStore(router.cache, "test-conversation-secret-" * 2)
+    exhausted = set()
+    calls = []
+    counter = 0
+
+    def raw_response(raw_id, text):
+        return ResponsesAPIResponse(
+            id=raw_id,
+            created_at=1,
+            model="shared",
+            status="completed",
+            output=[{"type": "message", "role": "assistant", "content": text}],
+        )
+
+    async def provider(**kwargs):
+        nonlocal counter
+        assert "_conversation_origin_deployment_id" not in kwargs
+        card = chosen(kwargs)
+        calls.append((card, kwargs.get("previous_response_id"), copy.deepcopy(kwargs.get("input"))))
+        if card in exhausted:
+            raise RateLimitError(message="insufficient_quota", model="shared", llm_provider="openai")
+        counter += 1
+        return raw_response(f"resp_raw_{counter}", f"reply-{counter}")
+
+    turn1 = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider, model="shared", input="Budget 5000"
+    )
+    assert turn1.id == "resp_raw_1"
+    assert await store.card_responses(identity, "shared", str(first)) == ("resp_raw_1",)
+
+    exhausted.add(str(first))
+    turn2 = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider, model="shared", input="For video editing", previous_response_id="resp_raw_1"
+    )
+    assert turn2.id == "resp_raw_2"
+    assert calls[-2][:2] == (str(first), "resp_raw_1")
+    assert calls[-1] == (
+        str(second),
+        None,
+        [
+            {"role": "user", "content": "Budget 5000"},
+            {"type": "message", "role": "assistant", "content": "reply-1"},
+            {"role": "user", "content": "For video editing"},
+        ],
+    )
+    assert await store.card_responses(identity, "shared", str(first)) == ()
+    assert await store.card_responses(identity, "shared", str(second)) == ("resp_raw_2",)
+
+    # Even after card A recovers quota with higher priority, resp_raw_2 still routes to card B via the table.
+    exhausted.clear()
+    snapshots.replace(
+        {
+            str(first): RoutingSnapshot(quota_switch_project=True),
+            str(second): RoutingSnapshot(quota_switch_project=True),
+        }
+    )
+    turn3 = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider, model="shared", input="Which GPU?", previous_response_id="resp_raw_2"
+    )
+    assert turn3.id == "resp_raw_3"
+    assert calls[-1] == (str(second), "resp_raw_2", "Which GPU?")
+
+
+@pytest.mark.asyncio
+async def test_failed_migration_keeps_original_card_routing_entry_intact(pool):
+    from litellm.proxy.management_endpoints.account_pool_conversation import ConversationStore
+
+    router, (first, second) = pool
+    identity = pool_identity.get()
+    store = ConversationStore(router.cache, "test-conversation-secret-" * 2)
+    fail_all = False
+
+    async def provider(**kwargs):
+        if fail_all:
+            raise RateLimitError(message="insufficient_quota", model="shared", llm_provider="openai")
+        return response(chosen(kwargs), "Remembered")
+
+    turn1 = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider, model="shared", input="Remember me"
+    )
+    assert await store.card_responses(identity, "shared", str(first)) == (turn1.id,)
+
+    fail_all = True
+    with pytest.raises(RateLimitError):
+        await router._aresponses_with_streaming_fallbacks(
+            original_function=provider, model="shared", input="Still there?", previous_response_id=turn1.id
+        )
+    assert await store.card_responses(identity, "shared", str(first)) == (turn1.id,)
+    assert await store.card_responses(identity, "shared", str(second)) == ()
+    assert await store.load(identity, "shared", turn1.id) is not None

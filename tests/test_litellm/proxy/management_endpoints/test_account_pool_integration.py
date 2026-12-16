@@ -41,6 +41,11 @@ from tests.test_litellm.proxy.management_endpoints.test_account_pool_gateway imp
 )
 
 
+@pytest.fixture
+def legacy_conversation_mode(monkeypatch):
+    monkeypatch.setenv("FORCE_STATELESS_MODE", "false")
+
+
 class InternalControl(Control):
     async def resolve(self, request: ResolveRequest):
         assert request.card_key == ""
@@ -574,6 +579,7 @@ def test_pool_correlation_survives_standard_spend_metadata_filtering():
             "responses_conversation_fault_stream_error",
             "responses_conversation_fault_signature",
             "responses_conversation_fault_signature_stream_error",
+            "responses_stateless_full_history",
             "compact",
             "stream",
             "stream_usage",
@@ -595,10 +601,12 @@ def test_pool_correlation_survives_standard_spend_metadata_filtering():
     + [("stream_usage", True), ("responses_stream", True)],
 )
 async def test_real_router_http_request_enters_pool_before_upstream(
-    signing_secret, monkeypatch, protocol, catalog_pricing, degraded_continuation
+    signing_secret, monkeypatch, protocol, catalog_pricing, degraded_continuation, legacy_conversation_mode
 ):
     import litellm
 
+    # Conversation history persistence and replay tests opt in to the legacy mode.
+    monkeypatch.setenv("FORCE_STATELESS_MODE", "false")
     if degraded_continuation:
         monkeypatch.delenv("ACCOUNT_POOL_DEGRADED_CONTINUATION", raising=False)
     else:
@@ -624,6 +632,9 @@ async def test_real_router_http_request_enters_pool_before_upstream(
             persist_across_reloads=False,
         )
     fault_recovery = protocol.startswith("responses_conversation_fault")
+    stateless = protocol == "responses_stateless_full_history"
+    if stateless:
+        monkeypatch.setenv("FORCE_STATELESS_MODE", "true")
     fault_blocked = protocol.endswith(("_read_timeout", "_disabled", "_backup_error", "_signature")) or "_signature_" in protocol
     _, original = setup_gateway(
         lambda _: httpx.Response(200), retry=fault_recovery and not protocol.endswith("_disabled"),
@@ -689,7 +700,7 @@ async def test_real_router_http_request_enters_pool_before_upstream(
     conversation_requests = []
 
     def upstream(request):
-        if protocol.startswith("responses_conversation"):
+        if protocol.startswith("responses_conversation") or stateless:
             import json
 
             body = json.loads(request.content)
@@ -985,8 +996,24 @@ async def test_real_router_http_request_enters_pool_before_upstream(
                         else {}
                     ),
                 )
-        elif protocol.startswith("responses_conversation"):
+        elif protocol.startswith("responses_conversation") or stateless:
             streaming = protocol.endswith(("_stream", "_stream_error"))
+            if stateless:
+                monkeypatch.setenv("FORCE_STATELESS_MODE", "true")
+                continuation = {
+                    "input": [
+                        {"role": "user", "content": "Budget 5000"},
+                        {"role": "assistant", "content": "What use?"},
+                        {"role": "user", "content": "Video editing"},
+                    ]
+                }
+                result = await router.aresponses(model="model-a", **continuation)
+                assert result.status == "completed"
+                assert conversation_requests[-1][1]["input"] == continuation["input"]
+                assert not conversation_requests[-1][1].get("previous_response_id")
+                assert len(conversation_requests) == 1
+                assert len(control.acquisitions) == 1
+                return
             initial = await router.aresponses(model="model-a", input="Budget 5000", stream=streaming)
             if streaming:
                 initial_events = [event async for event in initial]

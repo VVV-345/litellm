@@ -77,6 +77,7 @@ _FIELDS: Final = frozenset(("input", "tools", "functions", "background", "conver
 _MAX_BYTES: Final = 1024 * 1024
 _TTL: Final = 3600
 _MAX_FALLBACKS: Final = 5
+_MAX_CARD_RESPONSES: Final = 256
 _Result = TypeVar("_Result")
 
 
@@ -101,6 +102,17 @@ class ConversationRecord(BaseModel):
     deployment_id: str
     expires_at: float
     context: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class CardRoutingEntry(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    response_id: str
+    expires_at: float
+
+
+class CardRoutingRecord(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    entries: tuple[CardRoutingEntry, ...] = ()
 
 
 class _ConversationError(ProxyException):
@@ -136,6 +148,56 @@ class ConversationStore:
         )
         return "account-pool-conversation:v1:" + hmac.new(self.secret.encode(), material, hashlib.sha256).hexdigest()
 
+    def card_key(self, identity: PoolIdentity, model: str, deployment_id: str) -> str:
+        material: Final = _JSON.dump_json(
+            _JSON.validate_python(
+                MappingProxyType({"key": identity.key_hash, "model": model, "deployment": deployment_id})
+            )
+        )
+        return (
+            "account-pool-conversation-card:v1:"
+            + hmac.new(self.secret.encode(), material, hashlib.sha256).hexdigest()
+        )
+
+    async def _load_card_entries(
+        self, identity: PoolIdentity, model: str, deployment_id: str
+    ) -> tuple[CardRoutingEntry, ...]:
+        try:
+            cached: Final = cast(  # cast-ok: Narrow untyped cache values before validation.
+                object,
+                await self.cache.async_get_cache(self.card_key(identity, model, deployment_id)),  # pyright: ignore[reportUnknownMemberType]  # Validate untyped DualCache output below.
+            )
+            if not isinstance(cached, str) or len(cached) > _conversation_max_bytes() * 2:
+                return ()
+            record: Final = CardRoutingRecord.model_validate_json(
+                decrypt_value(base64.b64decode(cached, validate=True), self.secret)
+            )
+            now: Final = time.time()
+            return tuple(entry for entry in record.entries if entry.expires_at > now)
+        except Exception:  # noqa: BLE001  # Cache or decrypt failure must not block request routing.
+            return ()
+
+    async def _save_card_entries(
+        self,
+        identity: PoolIdentity,
+        model: str,
+        deployment_id: str,
+        entries: tuple[CardRoutingEntry, ...],
+    ) -> None:
+        cache_key: Final = self.card_key(identity, model, deployment_id)
+        try:
+            if not entries:
+                await self.cache.async_delete_cache(cache_key)  # pyright: ignore[reportUnknownMemberType]  # Existing cache accepts typed string keys.
+                return
+            trimmed: Final = CardRoutingRecord(entries=entries[-_MAX_CARD_RESPONSES:])
+            encrypted: Final = base64.b64encode(encrypt_value(trimmed.model_dump_json(), self.secret)).decode()
+            await self.cache.async_set_cache(cache_key, encrypted, ttl=_TTL)  # pyright: ignore[reportUnknownMemberType]  # Existing cache accepts typed string values and TTL.
+        except Exception:  # noqa: BLE001  # Card routing index write is best-effort after response persistence.
+            verbose_proxy_logger.warning("Account pool conversation card routing index write failed")
+
+    async def card_responses(self, identity: PoolIdentity, model: str, deployment_id: str) -> tuple[str, ...]:
+        return tuple(entry.response_id for entry in await self._load_card_entries(identity, model, deployment_id))
+
     async def load(self, identity: PoolIdentity, model: str, response_id: str) -> ConversationRecord | None:
         max_bytes: Final = _conversation_max_bytes()
         try:
@@ -157,16 +219,61 @@ class ConversationStore:
             verbose_proxy_logger.warning("Account pool conversation cache unavailable; recovery disabled")
             return None
 
-    async def save(self, identity: PoolIdentity, model: str, response_id: str, record: ConversationRecord) -> None:
+    async def save(self, identity: PoolIdentity, model: str, response_id: str, record: ConversationRecord) -> bool:
         serialized: Final = record.model_dump_json()
         if len(serialized.encode()) > _conversation_max_bytes():
             verbose_proxy_logger.warning("Account pool conversation not retained; reason=history_too_large")
-            return
+            return False
         try:
             encrypted: Final = base64.b64encode(encrypt_value(serialized, self.secret)).decode()
             await self.cache.async_set_cache(self.key(identity, model, response_id), encrypted, ttl=_TTL)  # pyright: ignore[reportUnknownMemberType]  # Existing cache accepts typed string values and TTL.
         except Exception:
             verbose_proxy_logger.warning("Account pool conversation cache write failed; response not retained")
+            return False
+        if record.expires_at > time.time():
+            existing: Final = await self._load_card_entries(identity, model, record.deployment_id)
+            updated: Final = (
+                *(entry for entry in existing if entry.response_id != response_id),
+                CardRoutingEntry(response_id=response_id, expires_at=record.expires_at),
+            )
+            await self._save_card_entries(identity, model, record.deployment_id, updated)
+        return True
+
+    async def remove(
+        self, identity: PoolIdentity, model: str, response_id: str, deployment_id: str | None = None
+    ) -> None:
+        owner: Final = (
+            deployment_id
+            if deployment_id is not None
+            else existing.deployment_id
+            if (existing := await self.load(identity, model, response_id)) is not None
+            else None
+        )
+        try:
+            await self.cache.async_delete_cache(self.key(identity, model, response_id))  # pyright: ignore[reportUnknownMemberType]  # Existing cache accepts typed string keys.
+        except Exception:  # noqa: BLE001  # Best-effort cleanup; stale cache entry still expires by TTL.
+            verbose_proxy_logger.warning("Account pool conversation cache delete failed")
+        if owner is None:
+            return
+        entries: Final = await self._load_card_entries(identity, model, owner)
+        remaining: Final = tuple(entry for entry in entries if entry.response_id != response_id)
+        if len(remaining) != len(entries):
+            await self._save_card_entries(identity, model, owner, remaining)
+
+    async def migrate(
+        self,
+        identity: PoolIdentity,
+        model: str,
+        *,
+        previous_response_id: str,
+        previous_deployment_id: str,
+        response_id: str,
+        record: ConversationRecord,
+    ) -> bool:
+        saved: Final = await self.save(identity, model, response_id, record)
+        if saved and previous_response_id != response_id and previous_deployment_id != record.deployment_id:
+            await self.remove(identity, model, previous_response_id, previous_deployment_id)
+        return saved
 
 
 class CompactionHistoryCache:
@@ -340,6 +447,7 @@ class Conversation:
         store: ConversationStore,
         visible: tuple[Mapping[str, JsonValue], ...] | None,
         complete_history: bool,
+        previous_response_id: str | None = None,
     ) -> None:
         self.identity: Final = identity
         self.model: Final = model
@@ -349,13 +457,13 @@ class Conversation:
         self.store: Final = store
         self.visible: Final = visible
         self.complete_history: Final = complete_history
+        self.previous_response_id: Final = previous_response_id
         self.relaxed: Final = identity.card_id is None and _degraded_continuation_enabled()
 
     @classmethod
     async def start(cls, router: Router, payload: Mapping[str, object]) -> Conversation | None:
-        # In test environment, allow stateful behavior for comprehensive coverage
-        is_test = os.getenv("PYTEST_CURRENT_TEST") or os.getenv("LITELLM_LOCAL_MODEL_COST_MAP") == "True"
-        if not is_test and os.getenv("FORCE_STATELESS_MODE", "true").lower() != "false":
+        # Stateful Responses recovery remains the default; stateless bypass is opt-in.
+        if os.getenv("FORCE_STATELESS_MODE", "false").lower() == "true":
             return None
         identity: Final = pool_identity.get()
         model: Final = payload.get("model")
@@ -384,12 +492,13 @@ class Conversation:
             return None
         store: Final = ConversationStore(router.cache, secret)
         previous: Final = payload.get("previous_response_id")
-        record: Final = await store.load(identity, model, previous) if isinstance(previous, str) else None
+        previous_id: Final = previous if isinstance(previous, str) else None
+        record: Final = await store.load(identity, model, previous_id) if previous_id is not None else None
         origin: Final = (
             record.deployment_id
             if record is not None
-            else ResponsesAPIRequestUtils.get_model_id_from_response_id(previous)
-            if isinstance(previous, str)
+            else ResponsesAPIRequestUtils.get_model_id_from_response_id(previous_id)
+            if previous_id is not None
             else EncryptedContentAffinityCheck._extract_model_id_from_input(payload.get("input"))  # pyright: ignore[reportPrivateUsage]  # Share the native affinity marker parser.
         )
         cached: Final = (
@@ -422,7 +531,9 @@ class Conversation:
             else None
         )
         context: Final = {**(record.context if record is not None else {}), **request}
-        return cls(identity, model, context, history, origin, store, current, record is not None or previous is None)
+        return cls(
+            identity, model, context, history, origin, store, current, record is not None or previous is None, previous_id
+        )
 
     def _search_history(self) -> bool:
         return any(item.get("type") == "web_search_call" for item in self.history or ())
@@ -510,7 +621,11 @@ class Conversation:
                 **MappingProxyType({
                     key: value
                     for key, value in payload.items()
-                    if key not in ("previous_response_id", "_encrypted_content_affinity_pinned")
+                    if key not in (
+                        "previous_response_id",
+                        "_encrypted_content_affinity_pinned",
+                        "_conversation_origin_deployment_id",
+                    )
                 }),
                 **({"litellm_metadata": metadata} if metadata else {}),
                 **{key: value for key, value in self.request.items() if key in ("instructions", "tools")},
@@ -758,7 +873,9 @@ class Conversation:
         finally:
             pool_identity.reset(token)
 
-    async def complete(self, response: ResponsesAPIResponse) -> None:
+    async def complete(
+        self, response: ResponsesAPIResponse, *, fallback_deployment_id: str | None = None
+    ) -> None:
         if self.request.get("store") is False or self.history is None or response.status != "completed":
             return
         if (
@@ -767,19 +884,33 @@ class Conversation:
             or self.request.get("truncation") == "auto"
         ):
             return
-        deployment_id: Final = ResponsesAPIRequestUtils.get_model_id_from_response_id(response.id)
+        resolved_deployment_id: Final = _response_deployment_id(response, fallback_deployment_id)
         output: Final = visible_input(response.model_dump(mode="json").get("output"), allow_web_search=True)
-        if deployment_id is None or output is None:
+        if resolved_deployment_id is None or output is None:
             return
-        await self.store.save(
-            self.identity,
-            self.model,
-            response.id,
-            ConversationRecord(
-                input=(*self.history, *output), deployment_id=deployment_id, expires_at=time.time() + _TTL,
-                context={key: value for key, value in self.request.items() if key in ("instructions", "tools")},
+        record: Final = ConversationRecord(
+            input=(*self.history, *output),
+            deployment_id=resolved_deployment_id,
+            expires_at=time.time() + _TTL,
+            context=_JSON.validate_python(
+                MappingProxyType({key: value for key, value in self.request.items() if key in ("instructions", "tools")})
             ),
         )
+        if (
+            self.previous_response_id is not None
+            and self.origin is not None
+            and resolved_deployment_id != self.origin
+        ):
+            await self.store.migrate(
+                self.identity,
+                self.model,
+                previous_response_id=self.previous_response_id,
+                previous_deployment_id=self.origin,
+                response_id=response.id,
+                record=record,
+            )
+            return
+        await self.store.save(self.identity, self.model, response.id, record)
 
 
 class ConversationStream(BaseResponsesAPIStreamingIterator):
@@ -825,7 +956,11 @@ class ConversationStream(BaseResponsesAPIStreamingIterator):
         else:
             event = await anext(self.source)
         if isinstance(event, ResponseCompletedEvent):
-            await self.conversation.complete(event.response)
+            source_model_id: Final = get_hidden_params_dict(self.source).get("model_id")
+            await self.conversation.complete(
+                event.response,
+                fallback_deployment_id=source_model_id if isinstance(source_model_id, str) and source_model_id else None,
+            )
         return event
 
     async def aclose(self) -> None:
@@ -866,6 +1001,23 @@ def _search_declaration(
         index, entries = extra[-1]
         return {**inhibit, "input": [*items[:index], {**items[index], "tools": [*entries, tool]}, *items[index + 1:]]}
     return {**inhibit, "tools": [*top, tool]}
+
+
+def _response_deployment_id(
+    response: ResponsesAPIResponse, fallback_deployment_id: str | None = None
+) -> str | None:
+    encoded: Final = ResponsesAPIRequestUtils.get_model_id_from_response_id(response.id)
+    if encoded is not None:
+        return encoded
+    hidden: Final = get_hidden_params_dict(response).get("model_id")
+    if isinstance(hidden, str) and hidden:
+        return hidden
+    metadata: Final = getattr(response, "litellm_metadata", None)
+    info: Final = metadata.get("model_info") if isinstance(metadata, Mapping) else None
+    routed: Final = info.get("id") if isinstance(info, Mapping) else None
+    if isinstance(routed, str) and routed:
+        return routed
+    return fallback_deployment_id
 
 
 def deployment_id(deployment: Mapping[str, object]) -> str | None:

@@ -622,8 +622,11 @@ def continuation_deployments(
     deployments: Sequence[Deployment], request: Mapping[str, object], router: Router | None = None
 ) -> list[Deployment]:
     previous: Final = request.get("previous_response_id")
+    routed_origin: Final = request.get("_conversation_origin_deployment_id")
     pinned: Final = (
-        ResponsesAPIRequestUtils.get_model_id_from_response_id(previous)
+        routed_origin
+        if isinstance(routed_origin, str) and routed_origin
+        else ResponsesAPIRequestUtils.get_model_id_from_response_id(previous)
         if isinstance(previous, str)
         else EncryptedContentAffinityCheck._extract_model_id_from_input(request.get("input"))  # pyright: ignore[reportPrivateUsage]  # Reuse native encrypted-content decoding to keep protocol markers compatible.
     )

@@ -5133,10 +5133,12 @@ class Router:
                     specific_deployment=kwargs.pop("specific_deployment", None),
                 )
             except Exception as e:
+                kwargs.pop("_conversation_origin_deployment_id", None)
                 if passthrough_on_no_deployment:
                     return await original_generic_function(model=model, **kwargs)
                 raise e
 
+            kwargs.pop("_conversation_origin_deployment_id", None)
             self._update_kwargs_with_deployment(deployment=deployment, kwargs=kwargs, function_name=function_name)
 
             data: Final = deployment["litellm_params"].copy()
@@ -5205,6 +5207,17 @@ class Router:
 
             self.success_calls[model_name] += 1
             verbose_router_logger.info("ageneric_api_call_with_fallbacks(model=%s)\x1b[32m 200 OK\x1b[0m", model_name)
+
+            if (
+                response is not None
+                and hasattr(response, "_hidden_params")
+                and isinstance(response._hidden_params, dict)
+                and isinstance(deployment, Mapping)
+                and isinstance(deployment.get("model_info"), Mapping)
+                and isinstance(deployment["model_info"].get("id"), str)
+                and not response._hidden_params.get("model_id")
+            ):
+                response._hidden_params["model_id"] = deployment["model_info"]["id"]
 
             if stream_semaphore is not None and hasattr(response, "__anext__"):
                 response = AccountPoolStream(response, stream_semaphore)
@@ -5283,8 +5296,17 @@ class Router:
                 return prepared
             return result
 
+        initial_payload: Final = (
+            preempted
+            if preempted is not None
+            else MappingProxyType({**kwargs, "_conversation_origin_deployment_id": conversation.origin})
+            if conversation is not None
+            and conversation.origin is not None
+            and isinstance(kwargs.get("previous_response_id"), str)
+            else kwargs
+        )
         try:
-            response = await invoke_rebuilt(dict(preempted) if preempted is not None else kwargs)
+            response = await invoke_rebuilt(initial_payload)
         except Exception as error:
             if conversation is None:
                 raise
@@ -12613,6 +12635,8 @@ class Router:
         ## this request via weighted-failover. Always honored, regardless of the
         ## router-level flag, so a stale exclusion key on kwargs cannot escape.
         _excluded_deployment_ids: Final = (request_kwargs or {}).pop("_excluded_deployment_ids", None)
+        if request_kwargs is not None:
+            request_kwargs.pop("_conversation_origin_deployment_id", None)
         healthy_deployments = litellm.utils._get_excluded_filtered_deployments(
             cast(list[dict], healthy_deployments),
             excluded_deployment_ids=_excluded_deployment_ids,

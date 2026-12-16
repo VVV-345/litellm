@@ -11,7 +11,13 @@ from litellm.proxy.management_endpoints.account_pool_native_routing import Routi
 
 
 @pytest.fixture
-def native_responses_pool(monkeypatch):
+def legacy_conversation_mode(monkeypatch):
+    monkeypatch.setenv("FORCE_STATELESS_MODE", "false")
+
+
+@pytest.fixture
+def native_responses_pool(monkeypatch, legacy_conversation_mode):
+    monkeypatch.setenv("FORCE_STATELESS_MODE", "false")
     monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "test-native-conversation-" * 2)
     monkeypatch.setenv("ACCOUNT_POOL_DEGRADED_CONTINUATION", "1")
     cards = (uuid4(), uuid4(), uuid4())
