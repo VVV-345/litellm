@@ -353,6 +353,8 @@ class Conversation:
 
     @classmethod
     async def start(cls, router: Router, payload: Mapping[str, object]) -> Conversation | None:
+        if os.getenv("FORCE_STATELESS_MODE", "false").lower() == "true":
+            return None
         identity: Final = pool_identity.get()
         model: Final = payload.get("model")
         secret: Final = os.getenv("ACCOUNT_POOL_MANAGER_TOKEN", "")
