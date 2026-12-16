@@ -2390,3 +2390,97 @@ async def test_failed_migration_keeps_original_card_routing_entry_intact(pool):
     assert await store.card_responses(identity, "shared", str(first)) == (turn1.id,)
     assert await store.card_responses(identity, "shared", str(second)) == ()
     assert await store.load(identity, "shared", turn1.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_stream_migration_transfers_raw_response_id_in_card_routing_table(pool):
+    from litellm.proxy.management_endpoints.account_pool_conversation import ConversationStore
+    from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
+    from litellm.types.llms.openai import ResponseCompletedEvent
+
+    router, (first, second) = pool
+    identity = pool_identity.get()
+    store = ConversationStore(router.cache, "test-conversation-secret-" * 2)
+    exhausted = set()
+    calls = []
+    counter = 0
+
+    class RawStream(BaseResponsesAPIStreamingIterator):
+        def __init__(self, raw_id, text):
+            self._hidden_params = {}
+            completed = ResponsesAPIResponse(
+                id=raw_id,
+                created_at=1,
+                model="shared",
+                status="completed",
+                output=[{"type": "message", "role": "assistant", "content": text}],
+            )
+            self.events = iter([ResponseCompletedEvent(type="response.completed", response=completed)])
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            item = next(self.events, None)
+            if item is None:
+                raise StopAsyncIteration
+            return item
+
+    async def provider(**kwargs):
+        nonlocal counter
+        assert "_conversation_origin_deployment_id" not in kwargs
+        card = chosen(kwargs)
+        calls.append((card, kwargs.get("previous_response_id"), copy.deepcopy(kwargs.get("input"))))
+        if card in exhausted:
+            raise RateLimitError(message="insufficient_quota", model="shared", llm_provider="openai")
+        counter += 1
+        return RawStream(f"resp_stream_{counter}", f"stream-reply-{counter}")
+
+    stream1 = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider, model="shared", input="Budget 5000", stream=True
+    )
+    events1 = [event async for event in stream1]
+    assert events1[-1].response.id == "resp_stream_1"
+    assert await store.card_responses(identity, "shared", str(first)) == ("resp_stream_1",)
+
+    exhausted.add(str(first))
+    stream2 = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider,
+        model="shared",
+        input="For video editing",
+        previous_response_id="resp_stream_1",
+        stream=True,
+    )
+    events2 = [event async for event in stream2]
+    assert events2[-1].response.id == "resp_stream_2"
+    assert calls[-2][:2] == (str(first), "resp_stream_1")
+    assert calls[-1] == (
+        str(second),
+        None,
+        [
+            {"role": "user", "content": "Budget 5000"},
+            {"type": "message", "role": "assistant", "content": "stream-reply-1"},
+            {"role": "user", "content": "For video editing"},
+        ],
+    )
+    assert await store.card_responses(identity, "shared", str(first)) == ()
+    assert await store.load(identity, "shared", "resp_stream_1") is None
+    assert await store.card_responses(identity, "shared", str(second)) == ("resp_stream_2",)
+
+    exhausted.clear()
+    snapshots.replace(
+        {
+            str(first): RoutingSnapshot(quota_switch_project=True),
+            str(second): RoutingSnapshot(quota_switch_project=True),
+        }
+    )
+    stream3 = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider,
+        model="shared",
+        input="Which GPU?",
+        previous_response_id="resp_stream_2",
+        stream=True,
+    )
+    events3 = [event async for event in stream3]
+    assert events3[-1].response.id == "resp_stream_3"
+    assert calls[-1] == (str(second), "resp_stream_2", "Which GPU?")
