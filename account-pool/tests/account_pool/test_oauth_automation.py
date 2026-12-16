@@ -8,7 +8,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Final
 from uuid import uuid4
@@ -2338,6 +2338,58 @@ def test_safe_credential_error_summary_preserves_staged_probe_categories() -> No
         _safe_credential_error_summary(base.model_copy(update={"last_error": "未找到可验收的模型"}))
         == "未找到可验收的模型"
     )
+    assert (
+        _safe_credential_error_summary(
+            base.model_copy(update={"last_error": "候选模型响应超出长度限制，可更换验收模型"})
+        )
+        == "候选模型响应超出长度限制，可更换验收模型"
+    )
+    assert (
+        _safe_credential_error_summary(
+            base.model_copy(update={"last_error": "Account channel startup validation timed out: CPA 暂存凭据确认超时"})
+        )
+        == "CPA 暂存凭据确认超时"
+    )
+    assert (
+        _safe_credential_error_summary(
+            base.model_copy(update={"last_error": "Account channel startup validation timed out: CPA 返回 HTTP 503"})
+        )
+        == "CPA 暂存凭据确认失败（HTTP 503）"
+    )
+    assert (
+        _safe_credential_error_summary(
+            base.model_copy(update={"last_error": "CPA 尚未确认暂存凭据验收和切换（CPA 通信异常），请在原卡核对后重试"})
+        )
+        == "CPA 通信异常"
+    )
+    assert (
+        _safe_credential_error_summary(
+            base.model_copy(update={"last_error": "该账号或凭证已绑定其他卡片，一张凭证只能由一张卡片使用"})
+        )
+        == "该账号或凭证已绑定其他卡片"
+    )
+    assert (
+        _safe_credential_error_summary(base.model_copy(update={"last_error": "原凭据已改变或新凭据未确认落盘"}))
+        == "原凭据已改变或新凭据未确认落盘"
+    )
+    assert (
+        _safe_credential_error_summary(base.model_copy(update={"last_error": "Could not stage Codex OAuth credential"}))
+        == "CPA 暂存凭据保存失败"
+    )
+    assert (
+        _safe_credential_error_summary(
+            base.model_copy(update={"last_error": "Post https://auth.openai.com: context deadline exceeded"})
+        )
+        == "通道启动超时"
+    )
+    assert (
+        _safe_credential_error_summary(base.model_copy(update={"last_error": "TLS handshake EOF"}))
+        == "代理或网络异常"
+    )
+    assert (
+        _safe_credential_error_summary(base.model_copy(update={"last_error": "access_denied"}))
+        == "上游校验或账户状态异常"
+    )
 
 
 @pytest.mark.asyncio
@@ -2388,3 +2440,122 @@ async def test_recover_oauth_for_retry_clears_sticky_requested_model_when_omitte
     second_retry: Final = await service.recover_oauth_for_retry(stored_after_blank, model="gpt-5.4-mini")
     assert isinstance(second_retry, Failure)
     assert seen_requested_models == [None, "gpt-5.4-mini"]
+
+
+@pytest.mark.asyncio
+async def test_activate_codex_stage_retries_transient_error_within_validation_window(tmp_path: Path) -> None:
+    from account_pool.channels.cliproxyapi.channel import CLIProxyAPIChannel
+    from account_pool.service import EnvironmentService
+    from test_account_pool import FakeRuntime, _fake_channels, _settings
+
+    attempts = 0
+
+    class FlakyStageChannel(FakeChannel, CLIProxyAPIChannel):
+        async def staged_oauth_content(self, record):
+            return b'{"type":"codex","email":"retry@example.test","access_token":"a","refresh_token":"r"}'
+
+        async def activate_staged_oauth(self, record, content):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise httpx.ReadTimeout("transient cpa timeout")
+
+        async def read_account(self, record, *, refresh_quota: bool = False):
+            return record.model_copy(
+                update={
+                    "status": EnvironmentStatus.READY,
+                    "auth_file_name": "codex-pool.json",
+                    "credential_email": "retry@example.test",
+                    "credential_fingerprints": ("fp-retry",),
+                    "enabled_models": ("gpt-5.4-mini",),
+                }
+            )
+
+    now: Final = datetime.now(timezone.utc)
+    card: Final = _test_card(
+        status=EnvironmentStatus.VALIDATING,
+        oauth_staged=True,
+        oauth_provider_state="stage-retry-1",
+        oauth_state_consumed_at=now,
+    )
+    envs: Final = MemoryRepository(card)
+    runtime: Final = FakeRuntime()
+    cli: Final = FakeCLIProxy()
+    channels: Final = replace(
+        _fake_channels(runtime, cli),
+        implementations={ChannelKind.CLIPROXYAPI: FlakyStageChannel(runtime, cli)},
+    )
+    service: Final = EnvironmentService(
+        settings=_settings(tmp_path),
+        repository=envs,
+        runtime=runtime,
+        cli_proxy=cli,
+        proxy_profiles=StaticProfiles("http://ordinary-proxy.test:8080"),
+        secrets=EnvironmentSecretDeriver("s" * 32),
+        channels=channels,
+        ownership=CredentialOwnership(),
+    )
+
+    first: Final = await service.get_environment(card.id)
+    assert isinstance(first, Success)
+    assert first.value.status is EnvironmentStatus.VALIDATING
+    assert attempts == 1
+    waiting: Final = await envs.get(card.id)
+    assert waiting is not None and "CPA 暂存凭据确认超时" in (waiting.last_error or "")
+
+    second: Final = await service.get_environment(card.id)
+    assert isinstance(second, Success)
+    assert second.value.status is EnvironmentStatus.READY
+    assert attempts == 2
+    ready: Final = await envs.get(card.id)
+    assert ready is not None and not ready.oauth_staged and ready.auth_file_name == "codex-pool.json"
+
+
+@pytest.mark.asyncio
+async def test_validate_marks_credentials_saved_when_configuration_pending_on_error(
+    deletion_registry, tmp_path: Path,
+) -> None:
+    from account_pool.oauth_automation.runner import operation
+
+    async with _execution(deletion_registry, tmp_path, "one@example.test") as case:
+        registry, card, _, runner, _, _, _, _, _ = case
+        now: Final = datetime.now(timezone.utc)
+        async with registry.repository.transaction() as tx:
+            (row,) = tx.snapshot.jobs
+            await tx.save(
+                tx.snapshot.model_copy(
+                    update={
+                        "jobs": (
+                            row.model_copy(
+                                update={
+                                    "item": row.item.model_copy(
+                                        update={"stage": "validating", "expires_at": now + timedelta(minutes=5)}
+                                    )
+                                }
+                            ),
+                        )
+                    }
+                )
+            )
+        saved_card: Final = await registry.environments.save_if_version(
+            card.model_copy(
+                update={
+                    "version": card.version + 1,
+                    "status": EnvironmentStatus.ERROR,
+                    "configuration_pending": True,
+                    "auth_file_name": "codex-pool.json",
+                    "credential_email": "one@example.test",
+                    "credential_fingerprints": ("fp-saved",),
+                    "oauth_staged": False,
+                    "oauth_automation_operation": operation(row),
+                    "oauth_state_consumed_at": now,
+                }
+            ),
+            card.version,
+        )
+        assert saved_card is not None
+        await runner.run_once()
+        failed: Final = (await registry.view()).jobs[0]
+        assert failed.stage == "verification_failed"
+        assert failed.credentials_saved is True
+        assert "配置尚未同步" in failed.message

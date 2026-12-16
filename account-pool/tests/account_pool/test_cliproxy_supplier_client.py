@@ -2353,3 +2353,4 @@ def test_format_staged_probe_failure_sanitizes_model_and_maps_http_codes() -> No
     )
     assert "secret" not in msg_unsafe and "HTTP 400" in msg_unsafe
     assert _format_staged_probe_failure("unexpected_reply", {}) == "候选模型未按预期响应"
+    assert _format_staged_probe_failure("response_limit", {}) == "候选模型响应超出长度限制，可更换验收模型"

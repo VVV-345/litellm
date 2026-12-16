@@ -260,7 +260,10 @@ export function AccountPoolAutomationPanel({
     setOperationError(null);
     try {
       await action();
-      await client.invalidateQueries({ queryKey: accountPoolQueryKeys.automation(accessToken) });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: accountPoolQueryKeys.automation(accessToken) }),
+        client.invalidateQueries({ queryKey: accountPoolQueryKeys.environmentsRoot }),
+      ]);
       toast.success(t("done"));
     } catch (error) {
       const message = error === screenUnavailableAfterTakeover
@@ -351,12 +354,54 @@ export function AccountPoolAutomationPanel({
   };
   const currentJob = query.data?.jobs.find((job) => job.id === reauthorizingJob?.id);
   const currentStage = currentJob?.stage;
+  const prevJobStages = useRef(new Map<string, string>());
+  const refreshedMissingCards = useRef<Set<string>>(new Set());
+  const allJobs = query.data?.jobs ?? (reauthorizingJob ? [reauthorizingJob] : []);
+  const missingJobCardKey = cards.isSuccess
+    ? allJobs
+        .filter((job) => !job.draft_pending && !cards.data.some((card) => card.id === job.environment_id))
+        .map((job) => job.environment_id)
+        .sort()
+        .join(",")
+    : "";
   useEffect(() => {
     if (currentStage && currentStage !== "queued" && !active.has(currentStage)) {
       void client.invalidateQueries({ queryKey: accountPoolQueryKeys.environmentsRoot });
       void client.invalidateQueries({ queryKey: accountPoolQueryKeys.credentials(accessToken) });
     }
   }, [accessToken, client, currentStage]);
+  useEffect(() => {
+    const jobsList = query.data?.jobs;
+    if (!jobsList) return;
+    let transitionedToTerminal = false;
+    const nextStages = new Map<string, string>();
+    for (const item of jobsList) {
+      nextStages.set(item.id, item.stage);
+      const previous = prevJobStages.current.get(item.id);
+      if (previous && (active.has(previous) || previous === "queued") && !active.has(item.stage) && item.stage !== "queued") {
+        transitionedToTerminal = true;
+      }
+    }
+    prevJobStages.current = nextStages;
+    if (transitionedToTerminal) {
+      void client.invalidateQueries({ queryKey: accountPoolQueryKeys.environmentsRoot });
+      void client.invalidateQueries({ queryKey: accountPoolQueryKeys.credentials(accessToken) });
+    }
+  }, [accessToken, client, query.data?.jobs]);
+  useEffect(() => {
+    if (!cards.isSuccess) return;
+    const presentIds = new Set(cards.data.map((card) => card.id));
+    for (const id of refreshedMissingCards.current) {
+      if (presentIds.has(id)) refreshedMissingCards.current.delete(id);
+    }
+    if (!missingJobCardKey) return;
+    const unconfirmed = missingJobCardKey
+      .split(",")
+      .filter((id) => !refreshedMissingCards.current.has(id));
+    if (unconfirmed.length === 0) return;
+    for (const id of unconfirmed) refreshedMissingCards.current.add(id);
+    void client.invalidateQueries({ queryKey: accountPoolQueryKeys.environmentsRoot });
+  }, [cards.data, cards.isSuccess, client, missingJobCardKey]);
   const openJobScreen = async (id: string) => {
     const session = await openAutomationScreen(accessToken, id);
     setScreen({ sessionId: session.id, jobId: id });
@@ -366,7 +411,12 @@ export function AccountPoolAutomationPanel({
       key={job.id}
       job={job}
       profile={query.data?.profiles.find((profile) => profile.id === job.profile_id)}
-      cardMissing={!job.draft_pending && cards.isSuccess && !cards.data.some((card) => card.id === job.environment_id)}
+      cardMissing={
+        !job.draft_pending &&
+        cards.isSuccess &&
+        !cards.isFetching &&
+        !cards.data.some((card) => card.id === job.environment_id)
+      }
       now={now}
       disabled={busy}
       run={run}

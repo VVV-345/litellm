@@ -86,6 +86,7 @@ _STAGED_PROBE_FAILURES: Final = {
     "unexpected_output": "候选模型返回了非预期内容",
     "unexpected_reply": "候选模型未按预期响应",
     "timeout": "候选模型验收超时",
+    "response_limit": "候选模型响应超出长度限制，可更换验收模型",
     "binding_or_persistence_failed": "原凭据已改变或新凭据未确认落盘",
     "other_credential": "CPA 还有其他运行中的认证文件",
     "other_credential_on_disk": "认证卷还存在其他凭据，不会覆盖",

@@ -13,6 +13,8 @@ from datetime import datetime
 from typing import Final
 from uuid import UUID, uuid4
 
+import httpx
+
 from account_pool.application.authorization import (
     _authorization_expires_at,
     saved_login_can_replace,
@@ -57,6 +59,22 @@ from account_pool.ports import (
 from account_pool.shared.error_safety import safe_error as _safe_error
 from account_pool.shared.result import Failure, FailureCode, Result, Success
 from account_pool.shared.secrets import EnvironmentSecretDeriver, SecretPurpose
+
+
+def _is_transient_stage_error(error: Exception) -> bool:
+    return isinstance(error, (TimeoutError, httpx.TransportError)) or (
+        isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (502, 503, 504)
+    )
+
+
+def _stage_error_detail(error: Exception) -> str:
+    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+        return "CPA 暂存凭据确认超时"
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"CPA 返回 HTTP {error.response.status_code}"
+    if isinstance(error, httpx.TransportError):
+        return "CPA 通信异常"
+    return _safe_error(error)
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,12 +508,25 @@ class EnvironmentAuthorization:
                     discarded=safe,
                 )
             return await self._stage_failure(record, str(error))
-        except Exception:
-            return await self._stage_failure(record, "CPA 尚未确认暂存凭据验收和切换，请在原卡核对后重试")
+        except Exception as error:
+            detail: Final = _stage_error_detail(error)
+            # 后台验证窗口内对瞬时超时/通信/5xx 走安全重试；CPA 侧通过 state 标记与 previous 校验保持幂等。
+            if content is None and _is_transient_stage_error(error):
+                return await self.persist_validation_retry(record, detail)
+            return await self._stage_failure(
+                record,
+                f"CPA 尚未确认暂存凭据验收和切换（{detail}），请在原卡核对后重试",
+                error=error,
+            )
         return None
 
     async def _stage_failure(
-        self, record: EnvironmentRecord, message: str, *, discarded: bool = False,
+        self,
+        record: EnvironmentRecord,
+        message: str,
+        *,
+        discarded: bool = False,
+        error: Exception | None = None,
     ) -> EnvironmentRecord:
         failed: Final = record.model_copy(update={
             "version": record.version + 1, "status": EnvironmentStatus.ERROR,
@@ -505,7 +536,7 @@ class EnvironmentAuthorization:
         saved: Final = await self._repository.save_if_version(failed, record.version)
         if saved is None:
             raise _AuthorizationConflict
-        await self._log_event(saved, "validation", RuntimeError(message), retryable=True)
+        await self._log_event(saved, "validation", error or RuntimeError(message), retryable=True)
         return saved
 
     async def _fence_unchanged_oauth(self, record: EnvironmentRecord, channel: CLIProxyAPIChannel) -> bool:

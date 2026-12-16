@@ -498,3 +498,40 @@ it("does not trust arbitrary structured upstream errors", async () => {
   await user.click(screen.getByRole("button", { name: "添加到串行队列" }));
   expect(await screen.findByRole("alert")).not.toHaveTextContent("private-upstream-token");
 });
+
+it("refreshes stale cards cache when a non-draft job references a newly created card", async () => {
+  let cardListCalls = 0;
+  const newCardJob: AutomationJob = {
+    ...job,
+    id: "job-new-card",
+    environment_id: "card-new-001",
+    credentials_saved: false,
+    draft_pending: false,
+    message: "回调已消费但凭据尚未就绪（CPA 暂存凭据确认超时）；不会重放回调，请检查后重试",
+  };
+  get.mockImplementation(async (path: string) => {
+    if (path.endsWith("/oauth-automation")) {
+      return { ...view, jobs: [newCardJob] };
+    }
+    cardListCalls += 1;
+    return cardListCalls === 1
+      ? []
+      : [
+          {
+            id: "card-new-001",
+            name: "新建测试卡",
+            supplier: "openai_codex",
+            authorization_flow: "browser_oauth",
+            enabled: true,
+            proxy_profile_id: "proxy-001",
+            configuration_pending: false,
+            status: "error",
+          },
+        ];
+  });
+  mount();
+  const retryButton = await screen.findByRole("button", { name: "核对凭据后重试" });
+  await waitFor(() => expect(retryButton).toBeEnabled());
+  expect(screen.queryByText(/原卡片已删除，请使用新卡提交新任务/)).not.toBeVisible();
+  expect(cardListCalls).toBe(2);
+});

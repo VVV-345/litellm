@@ -197,6 +197,8 @@ def _safe_credential_error_summary(record: EnvironmentRecord) -> str:
         return "卡片正在删除中"
     raw_error: Final = record.last_error or ""
     lowered: Final = raw_error.casefold()
+    if "候选模型响应超出长度限制" in raw_error:
+        return "候选模型响应超出长度限制，可更换验收模型"
     if "候选凭据的模型请求失败" in raw_error or "可更换验收模型" in raw_error:
         status_tag: Final = next((tag for tag in _SAFE_PROBE_HTTP_TAGS if tag in raw_error), None)
         if status_tag is not None:
@@ -212,19 +214,42 @@ def _safe_credential_error_summary(record: EnvironmentRecord) -> str:
         return "候选模型响应异常，可更换验收模型"
     if "暂存内容已变更" in raw_error:
         return "暂存凭据已变更，请核对原卡"
+    if "原凭据已改变或新凭据未确认落盘" in raw_error:
+        return "原凭据已改变或新凭据未确认落盘"
+    if "凭据状态已改变" in raw_error:
+        return "凭据状态已改变，请先核对"
     if "认证卷还存在其他凭据" in raw_error or "还有其他运行中的认证文件" in raw_error:
         return "容器存在其他认证文件冲突"
+    if "已绑定其他卡片" in raw_error or "一张凭证只能由一张卡片使用" in raw_error:
+        return "该账号或凭证已绑定其他卡片"
     if "归属冲突" in raw_error or "绑定不一致" in raw_error:
         return "回调账号归属或绑定冲突"
     if "没有完整的一对访问/刷新令牌" in raw_error:
         return "回调凭据缺少完整令牌"
-    if "timed out" in lowered or "timeout" in lowered:
+    if any(
+        tag in raw_error
+        for tag in ("CPA 尚未确认暂存凭据验收和切换", "CPA 暂存凭据确认超时", "CPA 通信异常", "CPA 返回 HTTP")
+    ):
+        if "超时" in raw_error:
+            return "CPA 暂存凭据确认超时"
+        if "CPA 通信异常" in raw_error:
+            return "CPA 通信异常"
+        cpa_status: Final = next((tag for tag in _SAFE_PROBE_HTTP_TAGS if tag in raw_error), None)
+        if cpa_status is not None:
+            return f"CPA 暂存凭据确认失败（{cpa_status}）"
+        return "CPA 尚未确认暂存凭据验收和切换"
+    if "could not stage" in lowered:
+        return "CPA 暂存凭据保存失败"
+    if "timed out" in lowered or "timeout" in lowered or "context deadline exceeded" in lowered:
         return "通道启动超时"
-    if "proxy" in lowered or "connect" in lowered:
+    if any(token in lowered for token in ("proxy", "connect", "tls", "handshake", "eof", "connection reset")):
         return "代理或网络异常"
     if "token" in lowered or "exchange" in lowered or "oauth" in lowered:
         return "Token 兑换或回调处理失败"
-    if any(token in lowered for token in ("被拒绝", "reject", "invalid", "unauthorized", "401", "403")):
+    if any(
+        token in lowered
+        for token in ("被拒绝", "reject", "invalid", "unauthorized", "access_denied", "server_error", "401", "403")
+    ):
         return "上游校验或账户状态异常"
     if "startup" in lowered or "启动" in lowered or "channel" in lowered:
         return "账号通道启动失败"
@@ -681,7 +706,9 @@ class AutomationRunner:
         consumed: Final = row.item.callback_consumed or record.oauth_state_consumed_at is not None
         saved: Final = bool(
             record.auth_file_name and record.credential_fingerprints
-            and not record.oauth_staged and record.status not in {EnvironmentStatus.VALIDATING, EnvironmentStatus.ERROR}
+            and not record.oauth_staged
+            and record.status is not EnvironmentStatus.VALIDATING
+            and (record.status is not EnvironmentStatus.ERROR or record.configuration_pending)
         )
         updated: Final = await self._save(
             row.model_copy(
