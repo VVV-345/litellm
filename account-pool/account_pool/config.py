@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-DEFAULT_CLI_PROXY_IMAGE: Final = "ghcr.io/vvv-345/cliproxyapi:managed-b3c954b63df0-5bb91cd241a3"
+DEFAULT_CLI_PROXY_IMAGE: Final = "ghcr.io/vvv-345/cliproxyapi:managed-b3c954b63df0-a6cdc5cd1a44"
 
 
 DEFAULT_PROXY_GATEWAY_HOST: Final = "host.docker.internal"
@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     clash_gateway_ports: Annotated[tuple[int, ...], NoDecode] = ()
     proxy_gateway_host: str = DEFAULT_PROXY_GATEWAY_HOST
     plugin_registry_json: str = Field(default="", max_length=2_000_000)
+
+    @field_validator("cli_proxy_image")
+    @classmethod
+    def normalize_cli_proxy_image(cls, value: str) -> str:
+        return value.strip() or DEFAULT_CLI_PROXY_IMAGE
 
     @field_validator("clash_controller_url")
     @classmethod

@@ -116,12 +116,12 @@ def test_probe_times_out_when_tcp_accepts_but_http_never_becomes_ready() -> None
         assert attempts == [None]
 
 
-def test_adapted_build_pin_and_published_deployment_default() -> None:
+def test_adapted_build_pin_and_published_deployment_default(tmp_path: Path) -> None:
     pin: Final = _IMAGE_REF.load_pin(_ADAPTER)
     patch_sha: Final = hashlib.sha256((_ADAPTER / "settings-adaptation.patch").read_bytes()).hexdigest()
     assert pin.patch_sha256 == patch_sha
     assert pin.reference == f"ghcr.io/vvv-345/cliproxyapi:managed-{pin.commit[:12]}-{patch_sha[:12]}"
-    assert DEFAULT_CLI_PROXY_IMAGE == "ghcr.io/vvv-345/cliproxyapi:managed-b3c954b63df0-5bb91cd241a3"
+    assert DEFAULT_CLI_PROXY_IMAGE == pin.reference
     assert "bebf587" not in pin.reference
     assert "eceasy" not in pin.reference
     for relative in (
@@ -129,9 +129,13 @@ def test_adapted_build_pin_and_published_deployment_default() -> None:
         "account-pool/.env.example",
     ):
         text: Final = (_REPO / relative).read_text(encoding="utf-8")
-        assert DEFAULT_CLI_PROXY_IMAGE in text
+        assert DEFAULT_CLI_PROXY_IMAGE not in text
+        assert "ACCOUNT_POOL_CLI_PROXY_IMAGE" in text
         assert "eceasy/cli-proxy-api" not in text
         assert "dead34aa" not in text
+    settings: Final = _settings(tmp_path).model_dump()
+    assert Settings.model_validate({**settings, "cli_proxy_image": ""}).cli_proxy_image == DEFAULT_CLI_PROXY_IMAGE
+    assert Settings.model_validate({**settings, "cli_proxy_image": _NEW_IMAGE}).cli_proxy_image == _NEW_IMAGE
     deployment: Final = (_REPO / "deploy/docker-compose.yml").read_text(encoding="utf-8")
     assert "${ACCOUNT_POOL_CLI_PROXY_IMAGE:-ghcr.io/vvv-345/litellm-cliproxyapi:cliproxyapi-${DEPLOY_TAG}}" in deployment
     assert "ACCOUNT_POOL_CLI_PROXY_IMAGE=\n" in (_REPO / "deploy/.env.example").read_text(encoding="utf-8")
