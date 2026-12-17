@@ -82,6 +82,12 @@ describe("global settings overview", () => {
       "href",
       expect.stringMatching(/^\/ui\/logs\/?\?log_view=settings$/),
     );
+    await user.click(screen.getByRole("tab", { name: /运行插件/ }));
+    expect(screen.getByRole("link", { name: "运行插件" })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/^\/ui\/account-pool\/?\?tab=settings-overview&section=plugins$/),
+    );
+    expect(screen.queryByRole("tab", { name: /自动更新/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "保留的旧路由值" })).not.toBeInTheDocument();
   });

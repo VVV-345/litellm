@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import i18n from "@/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AccountPoolSettingsOverview } from "../dashboard/AccountPoolSettingsOverview";
+import { AccountPoolAutoUpdatePanel } from "./AccountPoolAutoUpdatePanel";
 
 const endpoint = "/account_pool/releases/auto-update";
 const initial = {
@@ -34,10 +34,9 @@ function show() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const rendered = render(
     <QueryClientProvider client={client}>
-      <AccountPoolSettingsOverview accessToken="admin-token" />
+      <AccountPoolAutoUpdatePanel accessToken="admin-token" />
     </QueryClientProvider>,
   );
-  fireEvent.click(screen.getByRole("tab", { name: /自动更新/ }));
   return { client, ...rendered };
 }
 
@@ -190,13 +189,12 @@ describe("automatic image updates in settings", () => {
     expect(screen.getByRole("spinbutton", { name: "检查间隔（分钟）" })).toHaveValue(30);
   });
 
-  it("explains an old deployment worker's missing endpoint without hiding other settings", async () => {
+  it("explains an old deployment worker's missing endpoint and recovers on reload", async () => {
     getFailure = 404;
     show();
     expect(await screen.findByText(/自动更新接口不可用（404）/)).toHaveTextContent(
       "请确认部署服务已启用并升级到支持自动更新的版本",
     );
-    expect(await screen.findByText(/配置版本 1/)).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "自动部署新镜像" })).not.toBeInTheDocument();
     getFailure = 0;
     await userEvent.setup().click(screen.getByRole("button", { name: "重新载入设置" }));

@@ -48,9 +48,12 @@ vi.mock("@/features/account-pool/api/AccountPoolApi", async (original) => ({
 vi.mock("@/features/account-pool/api/AccountPoolManagementApi", async (original) => ({
   ...(await original<typeof import("@/features/account-pool/api/AccountPoolManagementApi")>()),
   listAccountPolicies: async () => [],
+  getAccountPoolSettings: async () => ({ version: 1, requires_reload: false, values: {} }),
   getAccountPoolQuotaRefreshStatus: async () => ({ running: false }),
   getAccountPoolDashboardStats: (...args: unknown[]) => loadStats(...args),
   getAccountPolicy: async () => ({ card_id: environment.id, version: 3, policy: {}, capabilities: [] }),
+  listCardAccountPoolPlugins: async () => ({ plugins_enabled: false, plugins: [] }),
+  listCardAccountPoolPluginStore: async () => ({ plugins_enabled: false, plugins: [], sources: [] }),
 }));
 vi.mock("@/features/account-pool/hooks/useAccountPoolReferencePrices", async () => {
   const { basellmPrices } = await import("../models-and-endpoints/utils/basellmPrices");
@@ -127,7 +130,10 @@ describe("account card local configuration", () => {
     measureDelays.mockResolvedValue([]);
     updateAccount.mockImplementation(async (_token, _id, payload) => ({ ...environment, ...payload }));
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
 
   it("keeps feedback outside the account pool and ignores its former tab URL", async () => {
     searchState.value = "tab=feedback";
@@ -499,5 +505,48 @@ describe("account card local configuration", () => {
     deferred.resolve([environment]);
     expect(await screen.findByTestId(`account-pool-card-${environment.id}`)).toBeInTheDocument();
     await waitFor(() => expect(measureDelays).toHaveBeenCalledWith("token"));
+  });
+
+  it("removes the releases tab and falls back legacy ?tab=releases URLs to dashboard", async () => {
+    searchState.value = "tab=releases";
+    renderPage();
+
+    expect(screen.queryByRole("tab", { name: "版本管理" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "仪表盘" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId(`account-pool-card-${environment.id}`)).toBeInTheDocument();
+  });
+
+  it("loads runtime plugins inside settings overview on demand when section=plugins is requested", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input) => {
+        const path = new URL(String(input), "http://localhost").pathname;
+        const responses: Record<string, unknown> = {
+          "/router/settings": { fields: [] },
+          "/config/list": [],
+        };
+        const body = responses[path] ?? { values: {} };
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    searchState.value = "tab=settings-overview";
+    const { rerender } = renderPage();
+
+    expect(screen.getByRole("tab", { name: "全局设置总览" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("运行插件管理")).toBeVisible();
+    expect(listAccounts).not.toHaveBeenCalled();
+
+    searchState.value = "tab=settings-overview&section=plugins";
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>
+        <AccountPoolPage />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("插件管理与商城")).toBeVisible();
+    expect(listAccounts).toHaveBeenCalledTimes(1);
   });
 });

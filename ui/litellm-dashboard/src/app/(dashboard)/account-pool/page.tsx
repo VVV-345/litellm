@@ -23,7 +23,6 @@ import {
   loadAccountPoolOnboardingPanel,
   loadAccountPoolUpstreamSyncPanel,
   loadAccountPoolPluginsPanel,
-  loadAccountPoolReleasesPanel,
   loadProxyManagerPanel,
   ACCOUNT_POOL_MODULE_LOADERS,
 } from "@/features/account-pool/preloadModules";
@@ -33,7 +32,6 @@ const AccountPoolCredentialsPanel = dynamic(loadAccountPoolCredentialsPanel, { l
 const AccountPoolOnboardingPanel = dynamic(loadAccountPoolOnboardingPanel, { loading: ModuleLoading });
 const AccountPoolUpstreamSyncPanel = dynamic(loadAccountPoolUpstreamSyncPanel, { loading: ModuleLoading });
 const AccountPoolPluginsPanel = dynamic(loadAccountPoolPluginsPanel, { loading: ModuleLoading });
-const AccountPoolReleasesPanel = dynamic(loadAccountPoolReleasesPanel, { loading: ModuleLoading });
 const ProxyManagerPanel = dynamic(loadProxyManagerPanel, { loading: ModuleLoading });
 
 import { Boxes, KeyRound, ListChecks, RefreshCw } from "lucide-react";
@@ -90,10 +88,9 @@ const POOL_TABS = [
   "onboarding",
   "proxy-layer",
   "upstream-sync",
-  "releases",
   "settings-overview",
 ];
-const ACCOUNT_POOL_DATA_TABS = new Set(["dashboard", "providers", "credentials", "releases"]);
+const ACCOUNT_POOL_DATA_TABS = new Set(["dashboard", "providers", "credentials"]);
 const ACCOUNT_POOL_CARD_TABS = new Set(["dashboard"]);
 export default function AccountPoolPage() {
   const { t } = useTranslation();
@@ -139,7 +136,10 @@ export default function AccountPoolPage() {
   };
   const [createSupplier, setCreateSupplier] = useState<AccountPoolCreationSupplier>("openai_codex");
   const [refreshingQuotas, setRefreshingQuotas] = useState(false);
-  const [pluginsOpen, setPluginsOpen] = useState(() => searchParams?.get("section") === "plugins");
+  const requestedSection = searchParams?.get("section") ?? null;
+  const [pluginsToggle, setPluginsToggle] = useState<{ section: string | null; open: boolean } | null>(null);
+  const pluginsOpen = pluginsToggle?.section === requestedSection ? pluginsToggle.open : requestedSection === "plugins";
+  const setPluginsOpen = (open: boolean) => setPluginsToggle({ section: requestedSection, open });
   const canManage = canManageAccountPool(userRole, isViewOnly);
   useEffect(() => {
     if (!canManage || !accessToken) return;
@@ -148,9 +148,11 @@ export default function AccountPoolPage() {
   const dataTabActive = ACCOUNT_POOL_DATA_TABS.has(activeTab);
   const cardTabActive = ACCOUNT_POOL_CARD_TABS.has(activeTab);
   const dashboardActive = activeTab === "dashboard";
+  const pluginsSectionActive = activeTab === "settings-overview" && pluginsOpen;
+  const needsEnvironments = dataTabActive || activeTab === "proxy-layer" || pluginsSectionActive;
   const environmentsQuery = useAccountPoolQuery(
     accessToken,
-    canManage && (dataTabActive || activeTab === "proxy-layer"),
+    canManage && needsEnvironments,
     dataTabActive,
   );
   const quotaRefreshStatusQuery = useQuery({
@@ -471,12 +473,6 @@ export default function AccountPoolPage() {
               {t("accountPool.tabs.upstreamSync")}
             </TabsTrigger>
             <TabsTrigger
-              value="releases"
-              className="h-auto flex-none rounded-lg border-border bg-background px-4 py-2 data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
-            >
-              {t("accountPool.pageSections.releases")}
-            </TabsTrigger>
-            <TabsTrigger
               value="settings-overview"
               className="h-auto flex-none rounded-lg border-border bg-background px-4 py-2 data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
             >
@@ -646,26 +642,6 @@ export default function AccountPoolPage() {
           </DeferredTabPanel>
 
           <DeferredTabPanel
-            value="releases"
-            className="pt-4"
-            active={activeTab === "releases"}
-            visited={isTabVisited("releases")}
-          >
-            {accessToken && (
-              <>
-                <AccountPoolReleasesPanel accessToken={accessToken} />
-                <details
-                  className="mt-6 rounded-lg border p-4"
-                  open={pluginsOpen}
-                  onToggle={(event) => setPluginsOpen(event.currentTarget.open)}
-                >
-                  <summary>{t("accountPool.pageSections.runtimePlugins")}</summary>
-                  {pluginsOpen && <AccountPoolPluginsPanel accessToken={accessToken} environments={environments} />}
-                </details>
-              </>
-            )}
-          </DeferredTabPanel>
-          <DeferredTabPanel
             value="upstream-sync"
             className="pt-4"
             active={activeTab === "upstream-sync"}
@@ -695,7 +671,19 @@ export default function AccountPoolPage() {
             active={activeTab === "settings-overview"}
             visited={isTabVisited("settings-overview")}
           >
-            {accessToken && <AccountPoolSettingsOverview accessToken={accessToken} />}
+            {accessToken && (
+              <>
+                <AccountPoolSettingsOverview accessToken={accessToken} />
+                <details
+                  className="mt-6 rounded-lg border p-4"
+                  open={pluginsOpen}
+                  onToggle={(event) => setPluginsOpen(event.currentTarget.open)}
+                >
+                  <summary>{t("accountPool.pageSections.runtimePlugins")}</summary>
+                  {pluginsOpen && <AccountPoolPluginsPanel accessToken={accessToken} environments={environments} />}
+                </details>
+              </>
+            )}
           </DeferredTabPanel>
         </Tabs>
       </div>

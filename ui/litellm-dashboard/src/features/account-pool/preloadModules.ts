@@ -48,7 +48,6 @@ export const ACCOUNT_POOL_MODULE_LOADERS = [
   loadProxyManagerPanel,
   loadAccountPoolUpstreamSyncPanel,
   loadAccountPoolPluginsPanel,
-  loadAccountPoolReleasesPanel,
   loadAccountPoolCreateDialog,
 ];
 

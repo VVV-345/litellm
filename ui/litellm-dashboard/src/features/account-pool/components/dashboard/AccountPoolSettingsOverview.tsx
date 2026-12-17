@@ -32,7 +32,6 @@ import { Button } from "@/components/ui/button";
 import { pageHref } from "@/utils/migratedPages";
 import { getAccountPoolSettings, type AccountPoolSettings } from "../../api/AccountPoolManagementApi";
 import { accountPoolQueryKeys } from "../../hooks/accountPoolQueryKeys";
-import { AccountPoolAutoUpdatePanel } from "../releases/AccountPoolAutoUpdatePanel";
 import { ModuleVisibilityPanel } from "./ModuleVisibilityPanel";
 import { AccountPoolWorkspace } from "../shared/AccountPoolWorkspace";
 
@@ -152,7 +151,7 @@ const groups: readonly SettingsGroup[] = [
   {
     key: "plugins",
     icon: Puzzle,
-    href: "account-pool?tab=releases&section=plugins",
+    href: "account-pool?tab=settings-overview&section=plugins",
     fields: ["plugins_enabled"],
   },
 ];
@@ -343,13 +342,6 @@ export function AccountPoolSettingsOverview({ accessToken }: { accessToken: stri
             label: t("accountPool.settingsOverview.modulesTab"),
             summary: t("accountPool.settingsOverview.modulesSummary"),
             content: <ModuleVisibilityPanel accessToken={accessToken} />,
-          },
-          {
-            value: "updates",
-            icon: RefreshCw,
-            label: t("accountPool.settingsOverview.updatesTab"),
-            summary: t("accountPool.settingsOverview.updatesSummary"),
-            content: <AccountPoolAutoUpdatePanel key={accessToken} accessToken={accessToken} />,
           },
           ...nativeSections.map((section) => ({
             value: section.value,
