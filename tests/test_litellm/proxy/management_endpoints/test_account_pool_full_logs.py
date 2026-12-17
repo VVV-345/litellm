@@ -670,6 +670,43 @@ async def test_session_pages_group_before_pagination_and_isolate_keys(store: Ful
     assert store.sessions(FullLogQuery()).total == 0
 
 
+@pytest.mark.asyncio
+async def test_session_pages_scope_by_all_cards_or_selected_card(store: FullLogStore) -> None:
+    log = request_log("http")
+    await log.finish(
+        FinishRequest(lease_id=log.lease.lease_id, endpoint="/v1/responses", http_status=200, message="ok")
+    )
+    original = store.detail(log.lease.lease_id)
+    assert original is not None
+    store.prune(None)
+    card_a, card_b = uuid4(), uuid4()
+    store.append(
+        original.model_copy(
+            update={"event_id": uuid4(), "request_id": uuid4(), "card_id": card_a, "session_id": "sess-card-a"}
+        )
+    )
+    store.append(
+        original.model_copy(
+            update={
+                "event_id": uuid4(),
+                "request_id": uuid4(),
+                "card_id": card_b,
+                "session_id": "sess-card-b",
+                "started_at": original.started_at + timedelta(seconds=5),
+            }
+        )
+    )
+    all_cards = store.sessions(FullLogQuery())
+    assert [item.session_id for item in all_cards.items] == ["sess-card-b", "sess-card-a"]
+    assert all_cards.total == 2
+    only_a = store.sessions(FullLogQuery(card_id=card_a))
+    assert [item.session_id for item in only_a.items] == ["sess-card-a"]
+    assert only_a.total == 1
+    only_b = store.sessions(FullLogQuery(card_id=card_b))
+    assert [item.session_id for item in only_b.items] == ["sess-card-b"]
+    assert only_b.total == 1
+
+
 @pytest.mark.parametrize(
     "payload,expected",
     [

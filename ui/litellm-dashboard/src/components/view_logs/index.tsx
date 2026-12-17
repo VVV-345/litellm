@@ -171,7 +171,7 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
           <label htmlFor="logs-account">账号筛选</label>
           <select
             id="logs-account"
-            className="rounded-md border bg-background px-3 py-2 text-sm"
+            className="rounded-md border bg-background py-2 pl-3 pr-9 text-sm"
             value={account_id ?? ""}
             onChange={(event) => void setLogParams({ account_id: event.target.value || null })}
           >

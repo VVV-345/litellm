@@ -2179,6 +2179,43 @@ async def test_card_routing_table_tracks_and_transfers_response_ids_across_cards
 
 
 @pytest.mark.asyncio
+async def test_card_routing_table_retains_up_to_1024_entries(monkeypatch):
+    import time
+
+    from litellm.caching.dual_cache import DualCache
+    from litellm.proxy.management_endpoints.account_pool_conversation import (
+        _MAX_CARD_RESPONSES,
+        CardRoutingEntry,
+        ConversationRecord,
+        ConversationStore,
+    )
+
+    assert _MAX_CARD_RESPONSES == 1024
+    monkeypatch.setenv("ACCOUNT_POOL_CONVERSATION_MAX_BYTES", "65536")
+    cache = DualCache()
+    store = ConversationStore(cache, "routing-limit-1024-test-secret-" * 2)
+    identity = PoolIdentity(key_hash="key-1024", request_id=uuid4())
+    expires_at = time.time() + 300
+    seed = tuple(
+        CardRoutingEntry(response_id=f"resp-{index:04d}", expires_at=expires_at) for index in range(1024)
+    )
+    await store._save_card_entries(identity, "model-a", "card-a", seed)
+    loaded = await store.card_responses(identity, "model-a", "card-a")
+    assert len(loaded) == 1024
+    assert loaded[0] == "resp-0000"
+    assert loaded[-1] == "resp-1023"
+
+    record = ConversationRecord(
+        input=({"role": "user", "content": "latest turn"},), deployment_id="card-a", expires_at=expires_at
+    )
+    assert await store.save(identity, "model-a", "resp-1024", record) is True
+    trimmed = await store.card_responses(identity, "model-a", "card-a")
+    assert len(trimmed) == 1024
+    assert trimmed[0] == "resp-0001"
+    assert trimmed[-1] == "resp-1024"
+
+
+@pytest.mark.asyncio
 async def test_quota_migration_transfers_routing_table_ownership_and_supports_multihop_tool_history(monkeypatch):
     from litellm.proxy.management_endpoints.account_pool_conversation import ConversationStore
 

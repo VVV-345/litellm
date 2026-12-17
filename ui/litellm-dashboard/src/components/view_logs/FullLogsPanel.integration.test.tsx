@@ -275,4 +275,40 @@ describe("FullLogsPanel", () => {
       ),
     );
   });
+
+  it("scopes the session index by all cards or a selected card and renders human-readable Q&A", async () => {
+    const user = userEvent.setup();
+    const environments = [
+      { id: "card-one", name: "plus02" },
+    ] as unknown as Parameters<typeof FullLogsPanel>[0]["environments"];
+    const { rerender } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <FullLogsPanel accessToken="admin" environments={environments} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("全部卡片")).toBeInTheDocument();
+    expect(await screen.findByText("session-one")).toBeInTheDocument();
+    expect(screen.getByText("plus02")).toBeInTheDocument();
+    expect(vi.mocked(listFullLogSessions)).toHaveBeenLastCalledWith(
+      "admin",
+      expect.objectContaining({ card_id: undefined }),
+    );
+
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <FullLogsPanel key="card-one" accessToken="admin" environments={environments} initialCardId="card-one" />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("卡片：plus02")).toBeInTheDocument();
+    const sessionButton = await screen.findByRole("button", { name: "测试会话" });
+    expect(vi.mocked(listFullLogSessions)).toHaveBeenLastCalledWith(
+      "admin",
+      expect.objectContaining({ card_id: "card-one" }),
+    );
+
+    await user.click(sessionButton);
+    expect(await screen.findByText("private question")).toBeInTheDocument();
+    expect(screen.getByText("partial answer")).toBeInTheDocument();
+    expect(screen.queryByText(/蒸馏|JSONL/)).not.toBeInTheDocument();
+  });
 });

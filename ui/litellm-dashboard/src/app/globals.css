@@ -306,3 +306,13 @@
 [data-slot="dialog-content"][data-nested-dialog-open] {
   visibility: hidden;
 }
+
+/* @tailwindcss/forms resolves theme('spacing.10') to its 0.25rem fallback under Tailwind v4,
+   and utility classes like `px-3` / `px-2` also overwrite `padding-right` below the chevron's
+   1.5em footprint. Reserve enough inline-end padding on native single-select controls so
+   option labels never collide with the dropdown arrow. Delete along with the plugin. */
+select:not([multiple]):not([size]),
+select:not([multiple])[size="1"] {
+  background-position: right 0.5rem center;
+  padding-inline-end: 2.25rem;
+}

@@ -77,7 +77,7 @@ _FIELDS: Final = frozenset(("input", "tools", "functions", "background", "conver
 _MAX_BYTES: Final = 1024 * 1024
 _TTL: Final = 3600
 _MAX_FALLBACKS: Final = 5
-_MAX_CARD_RESPONSES: Final = 256
+_MAX_CARD_RESPONSES: Final = 1024
 _Result = TypeVar("_Result")
 
 
@@ -167,7 +167,7 @@ class ConversationStore:
                 object,
                 await self.cache.async_get_cache(self.card_key(identity, model, deployment_id)),  # pyright: ignore[reportUnknownMemberType]  # Validate untyped DualCache output below.
             )
-            if not isinstance(cached, str) or len(cached) > _conversation_max_bytes() * 2:
+            if not isinstance(cached, str) or len(cached) > max(_MAX_BYTES, _conversation_max_bytes()) * 2:
                 return ()
             record: Final = CardRoutingRecord.model_validate_json(
                 decrypt_value(base64.b64decode(cached, validate=True), self.secret)

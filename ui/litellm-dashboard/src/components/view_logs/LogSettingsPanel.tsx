@@ -76,7 +76,7 @@ export function LogSettingsPanel({ accessToken }: { accessToken: string }) {
       <Label htmlFor={`log-${key}`}>{label}</Label>
       <select
         id={`log-${key}`}
-        className="h-9 w-full rounded-md border bg-background px-3"
+        className="h-9 w-full rounded-md border bg-background pl-3 pr-9"
         value={values[key]}
         disabled={busy}
         onChange={(event) => update(key, event.target.value as Settings[typeof key])}

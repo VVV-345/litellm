@@ -215,6 +215,14 @@ describe("SpendLogsTable", () => {
       expect(screen.getByRole("tab", { name: "Request Logs" })).toBeInTheDocument();
     });
   });
+
+  it("reserves trailing padding on the account filter select so labels do not overlap the chevron", () => {
+    renderAs("Admin");
+
+    const select = screen.getByRole("combobox", { name: "账号筛选" });
+    expect(select).toHaveClass("pr-9");
+    expect(select).not.toHaveClass("px-3");
+  });
 });
 
 it.each(["unknown", "audit logs", "settings"])("falls back from an unavailable URL tab %s", async (logView) => {

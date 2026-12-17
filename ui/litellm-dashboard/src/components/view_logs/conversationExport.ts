@@ -28,7 +28,7 @@ export function conversationSample(log: FullLogRecord) {
       ? ["包含附件；请检查原始数据是否完整"]
       : []),
     ...(messages.some((message) => message.blocks.some((block) => block.kind === "other"))
-      ? ["包含加密推理或未转换的内容块；请在蒸馏前筛选"]
+      ? ["包含加密推理或未转换的内容块"]
       : []),
     ...(JSON.stringify(log.request).includes("[REDACTED]") ? ["请求中包含脱敏内容"] : []),
     ...(log.result.detail?.includes("signature_recovery") ? ["本次重试已清理不兼容的隐藏思考状态"] : []),
