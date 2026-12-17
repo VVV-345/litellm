@@ -123,9 +123,19 @@ class _ConversationError(ProxyException):
 
 
 class ConversationUnavailableError(_ConversationError):
-    def __init__(self) -> None:
+    def __init__(self, reason: str | None = None, *, quota: bool = False) -> None:
+        origin: Final = "原账号额度已耗尽" if quota else "原账号暂不可用"
+        history: Final = MappingProxyType({
+            "cache_miss": "未找到完整对话历史",
+            "missing_parent_history": "未找到完整对话历史",
+            "expired_record": "对话历史已过期",
+            "cache_error": "暂时无法读取对话历史",
+            "invalid_record": "对话历史记录无效",
+            "incomplete_history": "对话历史不完整",
+            "server_side_reference": "对话包含无法安全恢复的上游引用",
+        }).get(reason or "", "无法安全重建完整对话历史")
         super().__init__(  # pyright: ignore[reportUnknownMemberType]  # The existing ProxyException constructor has an untyped optional field.
-            message="原账号暂不可用，无法安全重建完整对话历史；请重新发送完整历史或开启新会话。",
+            message=f"{origin}，{history}；请重新发送完整历史或开启新会话。",
             type="account_pool_error", param="previous_response_id", code=503,
             openai_code="account_pool_conversation_unavailable",
         )
@@ -647,7 +657,7 @@ class Conversation:
                 self.identity.request_id,
                 replay_reason or "missing_history",
             )
-            raise ConversationUnavailableError()
+            raise ConversationUnavailableError(replay_reason, quota=origin_reason == "quota_exhausted")
         input_items: Final = self.history
         verbose_proxy_logger.info(
             "Account pool preemptive migration; request_id=%s degraded=%s",
@@ -734,7 +744,9 @@ class Conversation:
                     self.identity.request_id,
                     replay_reason or "missing_history",
                 )
-                raise ConversationUnavailableError() from error
+                raise ConversationUnavailableError(
+                    replay_reason, quota=exception_failure(error) == "quota_exhausted"
+                ) from error
             if exception_failure(error) == "quota_exhausted":
                 deplete_failed_deployment(error, deployments, self.model)
             else:
@@ -779,7 +791,9 @@ class Conversation:
                 and not payload.get("disable_fallbacks")
                 and payload.get("max_fallbacks", router.max_fallbacks) != 0
             ):
-                raise ConversationUnavailableError() from error
+                raise ConversationUnavailableError(
+                    self._replay_block_reason(), quota=quota_migration or exception_failure(error) == "quota_exhausted"
+                ) from error
             return None
         history: Final = self.history if self._history_replayable() else ()
         if not history:

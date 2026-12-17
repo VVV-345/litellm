@@ -1,23 +1,11 @@
 /** 本文件封装独立完整日志的查询和清理，正文不写入持久化浏览器缓存。 */
 import { apiClient } from "@/components/networking";
-import type { components } from "@/lib/http/schema";
+import type { components, paths } from "@/lib/http/schema";
 
 export type FullLogSummary = components["schemas"]["FullLogSummary"];
 export type FullLogSession = components["schemas"]["FullLogSession"];
 export type FullLogRecord = components["schemas"]["FullLogRecord"];
-export type FullLogFilters = {
-  card_id?: string;
-  key_id?: string;
-  request_id?: string;
-  session_id?: string;
-  model?: string;
-  http_status?: number;
-  incomplete?: boolean;
-  occurred_from?: string;
-  occurred_to?: string;
-  offset?: number;
-  limit?: number;
-};
+export type FullLogFilters = NonNullable<paths["/logs/full"]["get"]["parameters"]["query"]>;
 
 export const normalizeFullLogFilters = (filters: FullLogFilters): FullLogFilters => ({
   ...filters,

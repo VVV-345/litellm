@@ -58,6 +58,7 @@ from litellm.proxy.management_endpoints.account_pool_gateway_resources import ma
 from litellm.proxy.management_endpoints.account_pool_request_log import RequestLog
 from litellm.proxy.management_endpoints.account_pool_retry import failover_rebuildable, has_server_reference
 from litellm.proxy.management_endpoints.account_pool_routing import Route, upstream_url
+from litellm.proxy.management_endpoints.account_pool_stream import EventStream
 
 _MAX_CROSS_CARD_ATTEMPTS: Final = 10
 
@@ -409,6 +410,7 @@ async def _forward_candidate(
         key,
         "websocket",
         standard_accounting=getattr(websocket.state, "account_pool_standard_accounting", False),
+        connection_id=f"ws-{uuid4()}",
     )
     attempt: Final = _Attempt(lease.lease_id, websocket.url.path, debug_detail)
     fallback: Final = (
@@ -814,6 +816,7 @@ class _ResponsesRelay:
             self.key,
             "websocket",
             standard_accounting=getattr(self.websocket.state, "account_pool_standard_accounting", False),
+            connection_id=self.log.session_id,
         )
         self.attempt.log = self.log
         if index == self.route_index:
@@ -847,6 +850,9 @@ class _ResponsesRelay:
         if self.on_turn_started is not None:
             self.on_turn_started()
             self.on_turn_started = None
+        # 同一连接内，每轮独立计数；同一轮的尝试共用请求 ID。
+        if self.attempt.finished:
+            self.request_id = uuid4()
         self.turn_failure_reasons = ()
         self.turn_retry_after_seconds = ()
         initial_index: Final = self.route_index
@@ -959,7 +965,8 @@ class _ResponsesRelay:
         self.output_visible = False
         self.cancelled = False
         self.lifecycle_frames = ()
-        while (result := await self._event(portable, next_account, recover_old_id=retry_wire is not None)) is None:
+        state: Final = EventStream(responses_api=True)
+        while (result := await self._event(portable, next_account, state, recover_old_id=retry_wire is not None)) is None:
             pass
         if result == "previous_response_not_found" and retry_wire is not None:
             self.log.observe_websocket(retry_wire, incoming=True)
@@ -1014,7 +1021,7 @@ class _ResponsesRelay:
         self.output_visible = True
 
     async def _event(
-        self, portable: dict[str, JsonValue], next_account: UUID | None, *, recover_old_id: bool,
+        self, portable: Mapping[str, JsonValue], next_account: UUID | None, state: EventStream, *, recover_old_id: bool,
     ) -> bool | Literal["previous_response_not_found"] | None:
         retry: Final = next_account is not None and not self.cancelled
         data: Final = await self._recv()
@@ -1032,9 +1039,21 @@ class _ResponsesRelay:
         is_cancelled_incomplete: Final = event_type == "response.incomplete" and self.cancelled
         if event_type in ("error", "response.failed", "response.incomplete") and not is_cancelled_incomplete and isinstance(error, Mapping):
             return await self._handle_error_event(data, error, next_account, retry)
+        state.observe_payload(event)
         if (retry or recover_old_id) and not self.output_visible and event_type in _PRE_OUTPUT_EVENTS:
             self.lifecycle_frames = (*self.lifecycle_frames, data)
             return None
+        if state.error_code in ("empty_upstream_response", "response_id_mismatch") and not (
+            state.error_code == "empty_upstream_response" and portable.get("generate") is False
+        ):
+            message: Final = str(state.public_error()["message"])
+            self.attempt.outcome(502, message, stage="response")
+            await _finish_attempt(self.control, self.attempt, self.log)
+            await self._error(state.error_code, message)
+            if state.error_code == "response_id_mismatch":
+                await self.websocket.close(code=1011)
+                return False
+            return True
         await self._settle_terminal(event_type, False)
         await self._emit_frames(data)
         if event_type == "response.completed":

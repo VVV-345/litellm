@@ -193,6 +193,7 @@ export function FullLogsPanel({
     key_id: selected?.key_id,
     session_id: selected?.session_id ?? undefined,
     request_id: selected && !selected.session_id ? selected.request_id : undefined,
+    group_by_request: true,
     offset: detailOffset,
     limit: detailSize,
   };
@@ -393,7 +394,7 @@ export function FullLogsPanel({
             <span className="rounded-full bg-muted/70 px-2.5 py-0.5">{scopeLabel}</span>
             <span>{counts?.requests} 轮对话</span>
             {counts && counts.attempts > counts.requests && (
-              <span>共 {counts.attempts} 次尝试，按尝试分页</span>
+              <span>共 {counts.attempts} 次尝试，按对话轮次分页</span>
             )}
           </div>
         </header>
@@ -483,7 +484,7 @@ export function FullLogsPanel({
           page={Math.floor(offset / pageSize)}
           pageSize={pageSize}
           pageSizeOptions={selected ? [5, 10, 15] : undefined}
-          rowCount={selected ? counts?.attempts ?? 0 : sessionsQuery.data?.total ?? 0}
+          rowCount={selected ? counts?.requests ?? 0 : sessionsQuery.data?.total ?? 0}
           showPageJump
           isLoading={query.isPending}
           onPageChange={(page) => {

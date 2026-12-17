@@ -47,6 +47,7 @@ from litellm.proxy.management_endpoints.account_pool_websocket import (
 )
 
 _KEY: Final = "cpk_" + "test-only-" * 5
+_DONE_WITH_OUTPUT: Final = b'data: {"type":"response.completed","response":{"status":"completed","output":[{"content":"ok"}]}}\n\n'
 
 
 @pytest.fixture
@@ -294,7 +295,7 @@ def test_rejected_reasoning_lineage_skips_only_known_ciphertext_on_later_turns(s
         rejected = any(item.get("encrypted_content") == "old-rejected" for item in body["input"])
         if not stream:
             return httpx.Response(400, json={"error": {"code": "invalid_encrypted_content"}}) if rejected else httpx.Response(200, json={"id": "ok"})
-        event = {"type": "error", "error": {"code": "invalid_encrypted_content"}} if rejected else {"type": "response.completed", "response": {"id": "ok"}}
+        event = {"type": "error", "error": {"code": "invalid_encrypted_content"}} if rejected else {"type": "response.completed", "response": {"id": "ok", "output": [{"content": "ok"}]}}
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=f"data: {json.dumps(event)}\n\n")
 
     client, control = setup_gateway(upstream)
@@ -344,7 +345,7 @@ def test_gateway_slow_first_event_is_not_limited_by_retry_deadline(signed):
         async def __aiter__(self):
             await asyncio.sleep(0.08)
             yield b'data: {"type":"response.output_text.delta","delta":"within request timeout"}\n\n'
-            yield b'data: {"type":"response.completed","response":{"id":"ok"}}\n\n'
+            yield b'data: {"type":"response.completed","response":{"id":"ok","output":[{"content":"ok"}]}}\n\n'
 
     client, _ = setup_gateway(lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=SlowStream()), retry=True)
 
@@ -726,7 +727,7 @@ def test_stream_quota_switches_but_transient_limit_retries_before_output(quota: 
 
 
 def test_unknown_reserved_quota_is_not_reported_as_confirmed_exhaustion() -> None:
-    client, control = setup_gateway(lambda _: httpx.Response(200, json={"id": "resp_probe", "output": []}))
+    client, control = setup_gateway(lambda _: httpx.Response(200, json={"id": "resp_probe", "output": [{"content": "ok"}]}))
     control.resolution = control.resolution.model_copy(
         update={
             "policy": AccountPolicy(routing=RoutingPolicy(quota_reserve_percent=10)),
@@ -1148,7 +1149,7 @@ async def test_retry_window_does_not_cut_off_a_successful_active_stream() -> Non
         async def __aiter__(self):
             yield b'data: {"type":"response.output_text.delta","delta":"working"}\n\n'
             await asyncio.sleep(0.3)
-            yield b'data: {"type":"response.completed"}\n\n'
+            yield _DONE_WITH_OUTPUT
 
     _, control = setup_gateway(lambda _: httpx.Response(200))
 
@@ -1228,7 +1229,7 @@ async def test_stream_bootstrap_timeout_keeps_pending_success_for_replay() -> No
     from litellm.proxy.management_endpoints.account_pool_retry import StreamBootstrap
 
     ready = asyncio.Event()
-    done = b'data: {"type":"response.completed"}\n\n'
+    done = _DONE_WITH_OUTPUT
 
     async def chunks():
         await ready.wait()
@@ -1253,7 +1254,7 @@ async def test_signature_preflight_crosses_soft_limit_without_replaying_tools(ki
     from litellm.proxy.management_endpoints.account_pool_gateway_forwarder import forward
 
     error = b'data: {"type":"error","error":{"code":"thinking_signature_invalid"}}\n\n'
-    done = b'data: {"type":"response.completed"}\n\n'
+    done = _DONE_WITH_OUTPUT
     if kind.isdigit():
         data = b": " + b"x" * (int(kind) - len(error) - 4) + b"\n\n" + error
     elif kind == "comments":
@@ -1324,7 +1325,7 @@ async def test_signature_preflight_crosses_soft_limit_without_replaying_tools(ki
 @pytest.mark.parametrize(
     "path,handshake,terminal",
     [
-        ("/v1/responses", b'data: {"type":"response.created"}\n\n', b'data: {"type":"response.completed"}\n\n'),
+        ("/v1/responses", b'data: {"type":"response.created"}\n\n', _DONE_WITH_OUTPUT),
         ("/v1/chat/completions", b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n', b"data: [DONE]\n\n"),
     ],
 )
@@ -1362,6 +1363,8 @@ async def test_nonreplayable_stream_forwards_handshake_before_waiting_for_output
         async def __aiter__(self):
             yield handshake
             await asyncio.wait_for(delivered.wait(), timeout=1)
+            if path == "/v1/chat/completions":
+                yield b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
             yield terminal
 
     request: Final = Request(
@@ -1389,6 +1392,52 @@ async def test_nonreplayable_stream_forwards_handshake_before_waiting_for_output
     assert attempt.result.http_status == 200
 
 
+@pytest.mark.parametrize("path,body", [
+    ("/v1/chat/completions", {"choices": [{"message": {"content": " "}, "finish_reason": "stop"}]}),
+    ("/v1/responses", {"status": "completed", "output": []}),
+    ("/v1/responses", {"output": []}),
+    ("/v1/chat/completions", {"choices": []}),
+    ("/v1/responses", {"status": "completed", "output": [{"type": "message", "content": []}]}),
+    ("/v1/messages", {"type": "message", "content": [], "stop_reason": "end_turn"}),
+])
+def test_empty_success_is_not_proof_and_does_not_repeat_a_request(path, body):
+    response = httpx.Response(200, json={**body, "usage": {"input_tokens": 7, "output_tokens": 0}})
+    client, control = setup_gateway(lambda _: response, retry=True)
+    with client:
+        result = client.post(path, headers={"Authorization": f"Bearer {_KEY}"}, json={
+            "model": "model-a",
+            **({"input": "hello"} if path.endswith("responses") else {"messages": [{"role": "user", "content": "hello"}]}),
+        })
+    assert result.status_code == 502
+    assert result.json()["error"]["code"] == "empty_upstream_response"
+    assert len(control.finished) == 1
+    saved = control.finished[0]
+    assert (saved.http_status, saved.response_completed, saved.retryable) == (502, False, False)
+    assert (saved.input_tokens, saved.output_tokens) == (7, 0)
+
+
+@pytest.mark.parametrize("path,events", [
+    ("/v1/chat/completions", [{"choices": [{"delta": {}, "finish_reason": "stop"}]}, "[DONE]"]),
+    ("/v1/responses", [{"type": "response.completed", "response": {"status": "completed", "output": []}}]),
+    ("/v1/responses", [{"type": "response.completed"}]),
+    ("/v1/chat/completions", ["[DONE]"]),
+    ("/v1/messages", [{"type": "message_start"}, {"type": "message_stop"}]),
+])
+def test_empty_sse_ends_with_one_error_not_a_success_or_retry(path, events):
+    body = "".join("data: " + (event if isinstance(event, str) else json.dumps(event)) + "\n\n" for event in events)
+    client, control = setup_gateway(lambda _: httpx.Response(200, content=body, headers={"content-type": "text/event-stream"}))
+    with client:
+        result = client.post(path, headers={"Authorization": f"Bearer {_KEY}"}, json={
+            "model": "model-a", "stream": True,
+            **({"input": "hello"} if path.endswith("responses") else {"messages": [{"role": "user", "content": "hello"}]}),
+        })
+    assert sum("empty_upstream_response" in line for line in result.text.splitlines()) == 1
+    assert "[DONE]" not in result.text and "response.completed" not in result.text
+    assert "finish_reason" not in result.text
+    assert len(control.finished) == 1
+    assert control.finished[0].http_status == 502 and not control.finished[0].completed_successfully
+
+
 @pytest.mark.parametrize("endpoint,body,stream,expected", [
     ("/v1/responses", {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]}, False, True),
     ("/v1/responses", {"status": "incomplete", "output": []}, False, False),
@@ -1396,7 +1445,7 @@ async def test_nonreplayable_stream_forwards_handshake_before_waiting_for_output
     ("/v1/responses", {"id": "empty"}, False, False),
     ("/v1/chat/completions", {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}, False, True),
     ("/v1/chat/completions", {"choices": [{"message": {"content": "partial"}, "finish_reason": None}]}, False, False),
-    ("/v1/responses", 'data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message"}]}}\n\n', True, True),
+    ("/v1/responses", 'data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}}\n\n', True, True),
     ("/v1/responses", 'data: {"type":"response.incomplete","response":{"status":"incomplete"}}\n\n', True, False),
     ("/v1/responses", 'data: {"type":"response.output_text.delta","delta":"partial"}\n\n', True, False),
     ("/v1/responses", 'data: {"type":"error","error":{"code":"server_error"}}\n\n', True, False),
@@ -1482,7 +1531,7 @@ class FakeUpstreamWebSocket:
             json.dumps(
                 {
                     "type": "response.completed",
-                    "response": {"id": "resp_1", "model": payload["model"]},
+                    "response": {"id": "resp_1", "model": payload["model"], "output": [{"content": "ok"}]},
                 }
             )
         )
@@ -2003,6 +2052,36 @@ def test_websocket_route_requires_card_and_candidate_enablement() -> None:
     )
 
 
+def test_websocket_distinguishes_turns_and_rejects_empty_completed_output():
+    class Turns(FakeUpstreamWebSocket):
+        async def send(self, message):
+            self.sent.append(message)
+            await self.responses.put(json.dumps({"type": "response.completed", "response": {
+                "id": f"r{len(self.sent)}", "status": "completed",
+                "output": [{"type": "message", "content": "ok"}] if len(self.sent) == 1 else [],
+            }}))
+
+    class Dialer(FakeWebSocketDialer):
+        def __init__(self):
+            self.upstream = Turns()
+            self.requests = []
+
+    client, control = setup_gateway(lambda _: httpx.Response(500), websocket_dialer=Dialer())
+    policy = control.resolution.policy.model_copy(update={"transport": TransportPolicy(websocket="enabled")})
+    enabled = control.resolution.candidates[0].model_copy(update={"policy": policy, "websocket_enabled": True})
+    control.resolution = control.resolution.model_copy(
+        update={"policy": policy, "candidates": (enabled,), "websocket_enabled": True}
+    )
+    with client.websocket_connect("/v1/responses?model=public-model", headers={"Authorization": f"Bearer {_KEY}"}) as ws:
+        ws.send_json({"type": "response.create", "model": "public-model", "input": "one"})
+        assert ws.receive_json()["type"] == "response.completed"
+        ws.send_json({"type": "response.create", "model": "public-model", "input": "two"})
+        assert ws.receive_json()["error"]["code"] == "empty_upstream_response"
+    assert [item.http_status for item in control.finished] == [200, 502]
+    assert len({item.request_id for item in control.acquisitions}) == 2
+    assert control.finished[0].session_id and control.finished[0].session_id == control.finished[1].session_id
+
+
 def test_card_websocket_forwards_frames_with_internal_auth_and_releases_the_lease() -> None:
     dialer: Final = FakeWebSocketDialer()
     client, control = setup_gateway(lambda _: httpx.Response(500), websocket_dialer=dialer)
@@ -2222,7 +2301,7 @@ async def test_websocket_lifetime_releases_capacity_and_stops_both_directions(mo
 
 
 def test_http_debug_detail_records_structure_without_secret_values() -> None:
-    client, control = setup_gateway(lambda _: httpx.Response(200, json={"output": []}))
+    client, control = setup_gateway(lambda _: httpx.Response(200, json={"output": [{"content": "ok"}]}))
     control.resolution = control.resolution.model_copy(
         update={
             "policy": control.resolution.policy.model_copy(
@@ -2275,7 +2354,7 @@ def test_card_key_forwards_only_to_bound_target_with_internal_credentials() -> N
                 "x-request-id": "upstream-request",
                 "x-ratelimit-remaining-requests": "7",
             },
-            json={"model": "model-a", "choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 2}},
+            json={"model": "model-a", "choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 4, "completion_tokens": 2}},
         )
 
     client, control = setup_gateway(upstream)
@@ -2367,7 +2446,7 @@ def test_openai_compatible_route_uses_prefixed_model_custom_headers_and_weighted
         assert request.headers["accept-encoding"] == "identity"
         assert json.loads(request.content)["model"] == "chat-model"
         assert json.loads(request.content)["max_completion_tokens"] == 256
-        return httpx.Response(200, json={"model": "chat-model", "choices": []})
+        return httpx.Response(200, json={"model": "chat-model", "choices": [{"message": {"content": "ok"}}]})
 
     client, control = setup_gateway(upstream)
     compatible: Final = control.resolution.candidates[0].model_copy(
@@ -2403,7 +2482,7 @@ def test_openai_compatible_route_uses_prefixed_model_custom_headers_and_weighted
 
 
 def test_explicit_output_cap_is_included_in_token_reservation() -> None:
-    client, control = setup_gateway(lambda _: httpx.Response(200, json={"output": []}))
+    client, control = setup_gateway(lambda _: httpx.Response(200, json={"output": [{"content": "ok"}]}))
     budget_policy: Final = AccountPolicy(routing=RoutingPolicy(token_budget_limit=10000))
     control.resolution = control.resolution.model_copy(
         update={
@@ -2474,7 +2553,7 @@ def test_responses_compact_requires_policy_and_preserves_the_upstream_path() -> 
 
     def upstream(request: httpx.Request) -> httpx.Response:
         seen.append(request.url.path)
-        return httpx.Response(200, json={"output": []})
+        return httpx.Response(200, json={"output": [{"content": "ok"}]})
 
     client, control = setup_gateway(upstream)
     with client:
@@ -2501,7 +2580,7 @@ def test_image_tool_skips_accounts_that_disable_image_generation() -> None:
 
     def upstream(request: httpx.Request) -> httpx.Response:
         seen.append(request.url.host)
-        return httpx.Response(200, json={"output": []})
+        return httpx.Response(200, json={"output": [{"content": "ok"}]})
 
     client, control = setup_gateway(upstream)
     disabled: Final = control.resolution.candidates[0].model_copy(
@@ -2549,7 +2628,7 @@ def test_token_budget_exhaustion_falls_through_with_explicit_reason() -> None:
 
     def upstream(request: httpx.Request) -> httpx.Response:
         seen.append(request.url.host)
-        return httpx.Response(200, json={"output": []})
+        return httpx.Response(200, json={"output": [{"content": "ok"}]})
 
     client, control = setup_gateway(upstream, retry=True)
     rejected: Final = control.resolution.candidates[0].id
@@ -2585,7 +2664,7 @@ def test_fallback_reaches_candidates_after_the_second_account() -> None:
 
     def upstream(request: httpx.Request) -> httpx.Response:
         seen.append(request.url.host)
-        return httpx.Response(503 if len(seen) < 3 else 200, json={"output": []})
+        return httpx.Response(503 if len(seen) < 3 else 200, json={"output": [{"content": "ok"}]})
 
     client, control = setup_gateway(upstream, retry=True, max_attempts=1)
     third: Final = candidate(uuid4(), -1)
@@ -2745,7 +2824,7 @@ async def test_delayed_preoutput_overload_stays_hidden_while_keepalive_is_sent(f
             httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Upstream())
             if len(calls) == 1 or failure == "internal_final" else
             httpx.Response(200, headers={"content-type": "text/event-stream"},
-                           content=b'data: {"type":"response.completed"}\n\n')
+                           content=_DONE_WITH_OUTPUT)
         )
 
     async def send(message):
@@ -3131,7 +3210,7 @@ def test_retry_records_one_request_chain_and_uses_next_bound_account() -> None:
         calls.append(request.url.host)
         if len(calls) == 1:
             return httpx.Response(429, json={"error": {"code": "usage_limit_reached", "message": "Bearer private"}})
-        return httpx.Response(200, json={"output": []})
+        return httpx.Response(200, json={"output": [{"content": "ok"}]})
 
     client, control = setup_gateway(upstream, retry=True)
     control.resolution = control.resolution.model_copy(
@@ -3190,7 +3269,10 @@ def test_gateway_preserves_cache_usage_in_completion_logs(streaming: bool, respo
         if responses_api
         else {"prompt_tokens": 100, "completion_tokens": 9, "prompt_tokens_details": {"cached_tokens": 80}}
     )
-    payload: Final = {"type": "response.completed", "response": {"usage": usage}} if responses_api else {"usage": usage}
+    payload: Final = (
+        {"type": "response.completed", "response": {"output": [{"content": "ok"}], "usage": usage}}
+        if responses_api else {"choices": [{"delta": {"content": "ok"}}], "usage": usage}
+    )
     body: Final = f"data: {json.dumps(payload)}\n\ndata: [DONE]\n\n"
     client, control = setup_gateway(
         lambda _: (
@@ -3245,7 +3327,7 @@ def test_concurrency_falls_through_to_next_candidate_without_consuming_retry_bud
 
     def upstream(request: httpx.Request) -> httpx.Response:
         seen.append(request.url.host)
-        return httpx.Response(200, json={"output": []})
+        return httpx.Response(200, json={"output": [{"content": "ok"}]})
 
     client, control = setup_gateway(upstream, retry=True)
     sticky: Final = control.resolution.candidates[0].id
@@ -3301,7 +3383,7 @@ def test_sticky_backup_is_kept_while_it_remains_eligible() -> None:
         lambda app, **kwargs: _dispatch_card(AccountPoolGatewayMiddleware(app, **kwargs)),
         control_factory=lambda _: control,
         client_factory=lambda: httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"output": []}))
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"output": [{"content": "ok"}]}))
         ),
     )
     with TestClient(app) as client:
@@ -3401,7 +3483,7 @@ def test_direct_card_sticky_unavailable_only_rebinds_when_failover_ready(rebuild
         lambda inner, **kwargs: _dispatch_card(AccountPoolGatewayMiddleware(inner, **kwargs)),
         control_factory=lambda _: control,
         client_factory=lambda: httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"id": "ok", "output": []}))
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"id": "ok", "output": [{"content": "ok"}]}))
         ),
     )
     payload: Final[dict[str, object]] = (
@@ -3433,7 +3515,7 @@ def test_direct_card_sticky_unavailable_only_rebinds_when_failover_ready(rebuild
 @pytest.mark.parametrize("cost", [None, "", "-0.01", "nan", "inf", "1_000", "invalid"])
 def test_untrusted_upstream_cost_is_not_recorded(cost: str | None) -> None:
     headers: Final = {} if cost is None else {"x-litellm-response-cost": cost}
-    client, control = setup_gateway(lambda _: httpx.Response(200, headers=headers, json={"output": []}))
+    client, control = setup_gateway(lambda _: httpx.Response(200, headers=headers, json={"output": [{"content": "ok"}]}))
 
     with client:
         response: Final = client.post(
@@ -3594,13 +3676,13 @@ async def test_signature_diagnostics_match_observed_recovery(endpoint, accountin
         code = "server_error" if other_failure else "thinking_signature_invalid"
         if not stream:
             return (
-                httpx.Response(200, json={"id": "synthetic-ok", "output": []}) if recovered else
+                httpx.Response(200, json={"id": "synthetic-ok", "output": [{"content": "ok"}]}) if recovered else
                 httpx.Response(503 if other_failure else 400, json={"error": {"code": code}})
             )
         prefix = (
             'data: {"type":"response.output_text.delta","delta":"visible"}\n\n' if responses_api else
             'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"visible"}}\n\n'
-        ) if case == "output_started" else ""
+        ) if case == "output_started" or recovered else ""
         if case == "preflight_limit":
             prefix = ": ping\n\n" * (4 * 1024 * 1024 // 8)
         event = (
@@ -4178,8 +4260,8 @@ def test_cross_site_signature_recovery_preserves_visible_history_and_custom_tool
             return httpx.Response(400, json={"error": {"code": "thinking_signature_invalid"}})
         if stream:
             return httpx.Response(200, headers={"content-type": "text/event-stream"},
-                                  content='data: {"type":"response.completed","response":{"output":[]}}\n\n')
-        return httpx.Response(200, json={"id": "resp-new", "output": []})
+                                  content='data: {"type":"response.completed","response":{"output":[{"content":"ok"}]}}\n\n')
+        return httpx.Response(200, json={"id": "resp-new", "output": [{"content": "ok"}]})
 
     client, control = setup_gateway(upstream, max_attempts=3)
     path = {"responses": "/v1/responses", "chat": "/v1/chat/completions", "messages": "/v1/messages"}[style]
@@ -4382,7 +4464,7 @@ async def test_account_pool_stream_uses_existing_keepalive_setting() -> None:
         async def __aiter__(self):
             yield b'data: {"type":"response.created"}\n\n'
             await asyncio.sleep(0.15)
-            yield b'data: {"type":"response.completed"}\n\n'
+            yield _DONE_WITH_OUTPUT
 
     previous = litellm.sse_keepalive_ping_interval_seconds
     try:
@@ -4470,7 +4552,7 @@ async def test_account_pool_heartbeat_override_is_scoped(interval, global_interv
         async def __aiter__(self):
             yield b'data: {"type":"response.created"}\n\n'
             await asyncio.sleep(0.15)
-            yield b'data: {"type":"response.completed"}\n\n'
+            yield _DONE_WITH_OUTPUT
 
     previous = litellm.sse_keepalive_ping_interval_seconds
     try:
@@ -4526,7 +4608,7 @@ async def test_read_idle_timeout_uses_real_socket_and_keeps_parallel_streams(cou
             writer.write(b'data: {"type":"response.created"}\n\n')
             await writer.drain()
             await asyncio.sleep(1.3)
-            writer.write(b'data: {"type":"response.completed"}\n\n')
+            writer.write(_DONE_WITH_OUTPUT)
             await writer.drain()
         finally:
             writer.close()
@@ -4751,7 +4833,7 @@ def test_image_history_signature_recovery_preserves_result(image_tool):
         captured.append(json.loads(request.content))
         if len(captured) == 1:
             return httpx.Response(400, json={"error": {"code": "thinking_signature_invalid", "message": "invalid signature"}})
-        return httpx.Response(200, json={"id": "resp_ok", "object": "response", "output": []})
+        return httpx.Response(200, json={"id": "resp_ok", "object": "response", "output": [{"content": "ok"}]})
     client, _ = setup_gateway(upstream, max_attempts=3)
     history = [{"role": "user", "content": "hello"} for _ in range(151)] + [
         {"type": "reasoning", "encrypted_content": "foreign-state"},
@@ -5282,7 +5364,7 @@ def test_gateway_lifespan_reuses_clients_and_resolves_session_once():
 
     control = CountingControl(original.resolution)
     def client_factory():
-        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"output": []})))
+        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"output": [{"content": "ok"}]})))
         clients.append(client)
         return client
 
@@ -5387,7 +5469,7 @@ async def test_internal_gateway_uses_one_shared_admission_slot(monkeypatch):
             return self.resolution.model_copy(update={"candidates": self.resolution.candidates[:1]})
     control = InternalControl(original.resolution)
     resources = GatewayHTTPResources(lambda: httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda _: httpx.Response(200, json={"output": []})
+        lambda _: httpx.Response(200, json={"output": [{"content": "ok"}]})
     )))
     for _ in range(99):
         await resources.admission.acquire()

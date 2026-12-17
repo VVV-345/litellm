@@ -51,15 +51,57 @@ class IncompleteStreamError(ValueError):
     pass
 
 
-def completed_response(data: dict[str, JsonValue], *, responses_api: bool) -> bool:
-    if data.get("error") is not None:
-        return False
-    if responses_api:
-        return data.get("status") == "completed" and isinstance(data.get("output"), list) and bool(data["output"])
-    choices: Final = data.get("choices")
+def _present(value: JsonValue) -> bool:
+    return bool(value.strip()) if isinstance(value, str) else bool(value)
+
+
+def _output(value: JsonValue) -> bool:
+    if isinstance(value, list):
+        return any(_output(item) for item in value)
+    if not isinstance(value, dict):
+        return isinstance(value, str) and bool(value.strip())
+    kind: Final = value.get("type")
+    if kind in ("tool_use", "server_tool_use") or isinstance(kind, str) and kind.endswith("_call"):
+        return any(_present(value.get(k)) for k in ("name", "call_id", "result", "action", "arguments"))
+    return (
+        _output(value.get("content"))
+        or any(_present(value.get(k)) for k in ("text", "refusal", "audio", "image_url", "tool_calls", "function_call"))
+        or kind in ("image", "audio", "output_audio") and bool(value.get("source") or value.get("data"))
+        or isinstance(kind, str) and kind.endswith("_output") and _present(value.get("payload"))
+    )
+
+
+def _chat_finished(choices: JsonValue) -> bool:
     return isinstance(choices, list) and bool(choices) and all(
         isinstance(choice, dict) and choice.get("finish_reason") in ("stop", "tool_calls", "function_call")
         for choice in choices
+    )
+
+
+def completed_response(data: Mapping[str, JsonValue], *, responses_api: bool) -> bool:
+    if data.get("error") is not None:
+        return False
+    if responses_api:
+        return data.get("status") == "completed" and _output(data.get("output"))
+    choices: Final = data.get("choices")
+    return isinstance(choices, list) and _chat_finished(choices) and any(
+        isinstance(choice, dict) and _output(choice.get("message")) for choice in choices
+    )
+
+
+def empty_success(data: Mapping[str, JsonValue], endpoint: str) -> bool:
+    if data.get("error") is not None:
+        return False
+    if endpoint == "/v1/responses":
+        return (
+            data.get("status") == "completed" or "status" not in data and "output" in data
+        ) and not _output(data.get("output"))
+    if endpoint == "/v1/messages":
+        return data.get("stop_reason") in ("end_turn", "stop_sequence", "tool_use") and not _output(data.get("content"))
+    choices: Final = data.get("choices")
+    return endpoint == "/v1/chat/completions" and (
+        isinstance(choices, list) and not choices
+        or _chat_finished(choices) and not completed_response(data, responses_api=False)
     )
 
 
@@ -72,6 +114,9 @@ class EventStream:
         self.completed = False
         self.failed = False
         self.meaningful = False
+        # 已经不可重放与已收到有效回答是两个独立条件。
+        self.has_output = False
+        self.response_id: str | None = None
         self.error_code: str | None = None
         self.error_type: str | None = None
         self.error_info: Mapping[str, JsonValue] = MappingProxyType({})
@@ -170,8 +215,14 @@ class EventStream:
             if self.responses_api or self.anthropic_messages:
                 return b""
             self.terminal = True
+            if not self.has_output:
+                self._reject_output("empty_upstream_response")
         elif payload:
-            self.observe_payload(_JSON.validate_json(payload))
+            event: Final = _JSON.validate_json(payload)
+            self.observe_payload(event)
+            # 保留后续用量帧，但不能在空回答的错误帧之前先发出成功结束信号。
+            if not self.failed and not self.has_output and _chat_finished(event.get("choices")):
+                return b""
         if self.failed:
             error: Final = self.public_error()
             envelope: Final = self.error_envelope(error)
@@ -210,6 +261,10 @@ class EventStream:
             if self.error_code == "invalid_prompt"
             else "Upstream rejected the request: invalid_request_error content_policy_violation"
             if self.error_code == "content_policy_violation"
+            else "Upstream completed without output"
+            if self.error_code == "empty_upstream_response"
+            else "Upstream response ID changed after output"
+            if self.error_code == "response_id_mismatch"
             else "Upstream stream reported an error"
         )
         return {
@@ -226,12 +281,55 @@ class EventStream:
         self.pending = b""
         return final
 
+    def _reject_output(self, code: str) -> None:
+        self.completed = False
+        self.failed = self.terminal = self.meaningful = True
+        self.error_code = code
+        self.error_status = 502
+
+    def _observe_output(self, event: Mapping[str, JsonValue]) -> None:
+        kind: Final = event.get("type")
+        if self.responses_api:
+            response: Final = event.get("response")
+            fields: Final = response if isinstance(response, dict) else MappingProxyType({})
+            identifier: Final = event.get("response_id") or fields.get("id")
+            if isinstance(identifier, str) and identifier:
+                if self.has_output and self.response_id and identifier != self.response_id:
+                    self._reject_output("response_id_mismatch")
+                    return
+                self.response_id = identifier
+            if kind in (
+                "response.output_text.delta", "response.refusal.delta", "response.audio.delta",
+                "response.function_call_arguments.delta", "response.output_audio.delta",
+            ):
+                self.has_output |= _present(event.get("delta"))
+            elif kind in ("response.output_text.done", "response.refusal.done"):
+                self.has_output |= _output(event)
+            elif kind in ("response.output_item.added", "response.output_item.done"):
+                self.has_output |= _output(event.get("item"))
+            elif kind == "response.completed":
+                self.has_output |= _output(fields.get("output"))
+                if not self.has_output:
+                    self._reject_output("empty_upstream_response")
+                self.completed = self.has_output and fields.get("status") == "completed" and not fields.get("error")
+        elif self.anthropic_messages:
+            if kind in ("content_block_start", "content_block_delta"):
+                self.has_output |= _output(event.get("content_block")) or _output(event.get("delta"))
+            elif kind == "message_stop" and not self.has_output:
+                self._reject_output("empty_upstream_response")
+        else:
+            choices: Final = event.get("choices")
+            if isinstance(choices, list):
+                self.has_output |= any(
+                    isinstance(choice, dict) and _output(choice.get("delta") or choice.get("message"))
+                    for choice in choices
+                )
+                if _chat_finished(choices):
+                    self.completed = self.has_output
+
     def observe_payload(self, event: dict[str, JsonValue]) -> None:
         response: Final = event.get("response")
-        if self.responses_api and event.get("type") == "response.completed" and isinstance(response, dict):
-            self.completed = completed_response(response, responses_api=True)
-        elif not self.responses_api and not self.anthropic_messages and completed_response(event, responses_api=False):
-            self.completed = True
+        self._observe_output(event)
         sequence_number: Final = event.get("sequence_number")
         if type(sequence_number) is int:
             self.last_sequence_number = max(self.last_sequence_number, sequence_number)
@@ -279,6 +377,7 @@ class EventStream:
         if event.get("type") in ("response.completed", "response.incomplete", "message_stop"):
             self.terminal = True
         if event.get("type") in ("error", "response.failed") or event.get("error") is not None:
+            self.completed = False
             self.failed = True
             self.terminal = True
             nested: Final = response.get("error") if isinstance(response, dict) else event.get("error")

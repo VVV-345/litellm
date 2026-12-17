@@ -158,6 +158,7 @@ jobs:
             tests/test_litellm/proxy/management_endpoints/test_account_pool_native_routing.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_failover.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_gateway.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_stream.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_conversation.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_integration.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_reconciler.py \
@@ -200,6 +201,7 @@ jobs:
             account-pool/tests/test_release_catalog.py \
             account-pool/tests/test_release_database.py \
             account-pool/tests/test_release_workflow.py \
+            account-pool/tests/test_release_policy_upgrade.py \
             account-pool/tests/test_release_manifest.py \
             account-pool/tests/test_cpa_build_identity.py \
             account-pool/tests/test_releases.py \
@@ -226,10 +228,15 @@ jobs:
             src/features/account-pool/components/proxy/ProxyManagerPanel.integration.test.tsx
           npm exec -- vitest run --project unit \
             src/features/account-pool/api/AccountPoolManagementApi.test.ts \
+            src/components/view_logs/logConversation.test.ts \
+            src/components/view_logs/conversationExport.test.ts \
             src/features/account-pool/api/AccountPoolApi.test.ts \
             src/features/account-pool/utils/AccountPoolFormatters.test.ts
           npm exec -- vitest run --project integration \
             src/features/account-pool/components/onboarding/AccountPoolOnboardingPanel.integration.test.tsx \
+            src/components/view_logs/FullLogsPanel.integration.test.tsx \
+            src/components/view_logs/RequestDiagnostics.integration.test.tsx \
+            src/features/account-pool/components/credentials/AccountPoolAuthorizationPanel.integration.test.tsx \
             src/features/account-pool/components/cards/AccountPoolCredentialDialog.integration.test.tsx \
             src/features/account-pool/components/releases/AccountPoolRuntimeCards.integration.test.tsx \
             src/components/Settings/RuntimeSettings/RuntimeConfigDialog.integration.test.tsx \

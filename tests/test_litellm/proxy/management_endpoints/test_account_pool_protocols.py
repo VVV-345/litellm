@@ -501,7 +501,7 @@ def test_compatible_ws_identity_only_affects_client_requests(monkeypatch, path, 
     )
 
     dialer = FakeWebSocketDialer()
-    reply = '{"type": "response.completed", "response": {"id": "server-issued", "metadata":{"user_id":"provider"}}}'
+    reply = '{"type": "response.completed", "response": {"id": "server-issued", "output":[{"content":"ok"}], "metadata":{"user_id":"provider"}}}'
 
     async def acknowledge(message):
         dialer.upstream.sent.append(message)

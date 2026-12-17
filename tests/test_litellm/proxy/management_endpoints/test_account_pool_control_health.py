@@ -110,7 +110,7 @@ class _StubControl:
 
 
 def _upstream(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, json={"id": "chatcmpl-test", "object": "chat.completion", "choices": []})
+    return httpx.Response(200, json={"id": "chatcmpl-test", "object": "chat.completion", "choices": [{"message": {"content": "ok"}}]})
 
 
 def _client(control: _StubControl, health: ControlHealth) -> TestClient:

@@ -679,7 +679,8 @@ async def test_real_router_http_request_enters_pool_before_upstream(
             "created_at": 1,
             "status": "completed",
             "model": "model-a",
-            "output": [],
+            "output": [{"type": "message", "id": "msg_pool", "role": "assistant", "status": "completed",
+                        "content": [{"type": "output_text", "text": "through pool", "annotations": []}]}],
             "usage": {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7},
         }
         if protocol.startswith("responses") or protocol == "compact"

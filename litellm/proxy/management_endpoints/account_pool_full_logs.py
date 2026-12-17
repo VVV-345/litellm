@@ -84,7 +84,7 @@ class FullLogStorageStats(BaseModel):
     allocated_bytes: int
 
 
-class FullLogQuery(BaseModel):
+class FullLogSessionQuery(BaseModel):
     card_id: UUID | None = None
     key_id: UUID | None = None
     request_id: UUID | None = None
@@ -98,13 +98,17 @@ class FullLogQuery(BaseModel):
     offset: int = Field(default=0, ge=0, le=100000)
 
     @model_validator(mode="after")
-    def ordered_time_range(self) -> FullLogQuery:
+    def ordered_time_range(self) -> FullLogSessionQuery:
         if self.occurred_from and self.occurred_to and self.occurred_from > self.occurred_to:
             raise ValueError("开始时间不能晚于结束时间")
         return self
 
 
-def query_conditions(query: FullLogQuery) -> tuple[tuple[str, str | float | int | bool], ...]:
+class FullLogQuery(FullLogSessionQuery):
+    group_by_request: bool = Field(default=False, description="按请求分页，返回页内每个请求的所有匹配尝试")
+
+
+def query_conditions(query: FullLogSessionQuery) -> tuple[tuple[str, str | float | int | bool], ...]:
     return tuple(
         (column, value)
         for column, value in (
@@ -323,18 +327,33 @@ class FullLogStore:
             return FullLogPage(items=(), has_more=False)
         conditions: Final = query_conditions(query)
         where: Final = " AND ".join(column for column, _ in conditions) or "1=1"
+        values: Final = tuple(value for _, value in conditions)
         order: Final = "ASC" if query.session_id or query.request_id else "DESC"
         with self.connection() as connection:
-            rows: Final = TypeAdapter(tuple[tuple[str], ...]).validate_python(
+            connection.execute("BEGIN")
+            totals: Final = self.totals(connection, where, values)
+            # 先选整页请求，再按相同条件读取尝试，避免同一请求的其他卡片或密钥混入。
+            cursor: Final = (
                 connection.execute(
-                    f"SELECT summary FROM conversations WHERE {where} ORDER BY started_at {order}, event_id {order} LIMIT ? OFFSET ?",
-                    (*tuple(value for _, value in conditions), query.limit + 1, query.offset),
-                ).fetchall()
+                    "WITH page AS (SELECT request_id, min(started_at) AS first_start "
+                    f"FROM conversations WHERE {where} GROUP BY request_id "
+                    f"ORDER BY first_start {order}, request_id {order} LIMIT ? OFFSET ?) "
+                    f"SELECT summary FROM page JOIN conversations USING (request_id) WHERE {where} "
+                    f"ORDER BY first_start {order}, request_id {order}, json_extract(summary, '$.attempt'), "
+                    "started_at, event_id",
+                    (*values, query.limit, query.offset, *values),
+                )
+                if query.group_by_request
+                else connection.execute(
+                    f"SELECT summary FROM conversations WHERE {where} "
+                    f"ORDER BY started_at {order}, event_id {order} LIMIT ? OFFSET ?",
+                    (*values, query.limit, query.offset),
+                )
             )
-            totals: Final = self.totals(connection, where, tuple(value for _, value in conditions))
+            rows: Final = TypeAdapter(tuple[tuple[str], ...]).validate_python(cursor.fetchall())
         return FullLogPage(
-            items=tuple(FullLogSummary.model_validate_json(row[0]) for row in rows[: query.limit]),
-            has_more=len(rows) > query.limit,
+            items=tuple(FullLogSummary.model_validate_json(row[0]) for row in rows),
+            has_more=query.offset + query.limit < (totals.requests if query.group_by_request else totals.attempts),
             totals=totals,
         )
 
@@ -365,7 +384,7 @@ class FullLogStore:
             unknown_cost_attempts=totals[7],
         )
 
-    def sessions(self, query: FullLogQuery) -> FullLogSessionPage:
+    def sessions(self, query: FullLogSessionQuery) -> FullLogSessionPage:
         if not self.path.exists():
             return FullLogSessionPage(items=(), has_more=False)
         conditions: Final = query_conditions(query)

@@ -88,6 +88,7 @@ from litellm.proxy.management_endpoints.account_pool_stream import (
     IncompleteStreamError,
     cache_usage_tokens,
     completed_response,
+    empty_success,
     usage_tokens,
 )
 from litellm.proxy.management_endpoints.account_pool_timing import RequestTiming
@@ -1356,6 +1357,22 @@ async def execute(
                         cache_creation_input_tokens=cache_created,
                         cost_usd=cost_usd,
                     )
+                    if empty_success(parsed, attempt.result.endpoint):
+                        attempt.outcome(
+                            502, "Upstream completed without output", stage="response",
+                            upstream_code="empty_upstream_response", response_completed=False, retryable=False,
+                        )
+                        await JSONResponse(
+                            {  # mutable-ok: JSONResponse requires a concrete JSON object
+                                "error": {  # mutable-ok: nested JSON error must be serializable
+                                    "code": "empty_upstream_response",
+                                    "type": "upstream_error",
+                                    "message": attempt.result.message,
+                                }
+                            },
+                            status_code=502,
+                        )(request.scope, request.receive, attempt.emit)
+                        return True
                     public: Final = (
                         {**parsed, "model": payload["model"]}  # mutable-ok: JSON response requires a concrete object
                         if "model" in parsed
@@ -1964,7 +1981,7 @@ async def stream_response(
             raise httpx.ReadTimeout("Upstream read timed out") from error
         except OSError as error:
             raise httpx.ReadError("Upstream connection failed") from error
-        final: Final = state.finish()
+        final: Final = None if state.terminal else state.finish()
         if final is not None:
             if attempt.log is not None:
                 attempt.log.observe_frame(final)
@@ -1980,6 +1997,11 @@ async def stream_response(
                 state.error_status,
                 str(state.public_error()["message"]),
                 stage="response",
+                input_tokens=state.input_tokens,
+                output_tokens=state.output_tokens,
+                cache_read_input_tokens=state.cache_read_input_tokens,
+                cache_creation_input_tokens=state.cache_creation_input_tokens,
+                cost_usd=cost_usd,
                 upstream_code=reported_code,
                 failure_reason=failure.reason,
                 retry_after_seconds=retry_after_seconds,

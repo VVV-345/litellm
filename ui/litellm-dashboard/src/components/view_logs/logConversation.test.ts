@@ -64,6 +64,71 @@ describe("account pool conversations", () => {
   });
 });
 
+describe("Responses stream recovery", () => {
+  const created = (id: string) => ({ type: "response.created", response: { id, output: [] } });
+  const delta = (text: string) => ({ type: "response.output_text.delta", delta: text });
+
+  it.each(["disconnect", "response.incomplete", "response.failed", "response.completed"])(
+    "keeps partial text through %s without treating empty output as final",
+    (end) => {
+      const events = [created("first"), delta("已收到"), delta("部分回答")];
+      const frames = end === "disconnect" ? events : [...events, { type: end, response: { id: "first", output: [] } }];
+      const sse = frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("");
+
+      expect(responseText(sse)).toBe("已收到部分回答");
+      expect(conversationOutput(sse)).toEqual([
+        { role: "assistant", blocks: [{ kind: "text", text: "已收到部分回答" }] },
+      ]);
+    },
+  );
+
+  it("does not erase a partial answer with an empty message placeholder", () => {
+    const events = [
+      created("first"),
+      delta("partial"),
+      { type: "response.incomplete", response: { id: "first", output: [{ type: "message", content: [] }] } },
+    ];
+
+    expect(conversationOutput(events)).toEqual([{ role: "assistant", blocks: [{ kind: "text", text: "partial" }] }]);
+    expect(responseText(events)).toBe("partial");
+  });
+
+  it("keeps interrupted turns separate and prefers only the last usable final for the same ID", () => {
+    const events = [
+      created("replaced"),
+      delta(""),
+      created("one"),
+      delta("partial"),
+      created("two"),
+      delta("draft"),
+      { type: "response.completed", response: { id: "two", output: [{ content: "old" }] } },
+      { type: "response.completed", response: { id: "two", output: [{ content: "final" }] } },
+      { type: "response.incomplete", response: { id: "two", output: [] } },
+      { ...delta("third"), response_id: "three" },
+      { ...delta("fourth"), response_id: "four" },
+    ];
+
+    expect(conversationOutput(events)).toEqual(
+      ["partial", "final", "third", "fourth"].map((text) => ({ role: "assistant", blocks: [{ kind: "text", text }] })),
+    );
+    expect(responseText(events)).toBe("partial\n\nfinal\n\nthird\n\nfourth");
+  });
+
+  it("preserves a tool-only stream even with an empty terminal frame", () => {
+    const events = [
+      created("tool"),
+      { type: "response.output_item.added", item: { type: "function_call", call_id: "call", name: "search" } },
+      { type: "response.function_call_arguments.delta", delta: '{"q":1}' },
+      { type: "response.incomplete", response: { id: "tool", output: [] } },
+    ];
+
+    expect(conversationOutput(events)).toMatchObject([
+      { role: "assistant", blocks: [{ kind: "tool_call", id: "call", name: "search", data: { q: 1 } }] },
+    ]);
+    expect(responseText(events)).toContain("本次无文本回复");
+  });
+});
+
 it("preserves native tool arguments across stream chunks without stale empty input", () => {
   const messages = conversationOutput([
     { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },

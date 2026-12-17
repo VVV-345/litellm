@@ -168,6 +168,7 @@ class RequestLog:
         key: str,
         transport: Literal["http", "sse", "websocket"],
         standard_accounting: bool = False,
+        connection_id: str | None = None,
     ) -> None:
         self.lease: Final = lease
         self.key: Final = key
@@ -179,7 +180,7 @@ class RequestLog:
         self.sample_percent: Final = resolution.full_log_sample_percent
         self.max_content: Final = resolution.full_log_max_body_kb * 1024
         self.redact_fields: Final = tuple(field.casefold() for field in resolution.log_redact_fields)
-        self.session_id: Final = conversation_id(headers, str(lease.key_id), payload)
+        self.session_id: Final = conversation_id(headers, str(lease.key_id), payload) or connection_id
         self.proxy_endpoint: Final = route.account.proxy_endpoint
         self.requested_model: Final = str(payload.get("model", lease.model))
         self.reasoning: Final = _requested_reasoning(payload)

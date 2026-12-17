@@ -141,21 +141,50 @@ export function conversationInput(value: unknown): ConversationMessage[] {
   });
 }
 
+function responseTurns(events: ObjectValue[]) {
+  type Turn = { id?: unknown; events: ObjectValue[]; final?: { output: unknown[]; messages: ConversationMessage[] } };
+  const turns: Turn[] = [];
+  const byId = new Map<unknown, Turn>();
+  let current: Turn | undefined;
+  for (const event of events) {
+    const type = String(event.type ?? "");
+    const response = object(event.response ?? event);
+    if (!type.startsWith("response.") && !Array.isArray(response.output)) continue;
+
+    // 增量通常不带响应 ID，截断的日志有时要到终帧才知道当前轮的 ID。
+    const id = event.response_id ?? response.id;
+    if (type === "response.created" || (id && current?.id && current.id !== id)) current = undefined;
+    current = byId.get(id) ?? current;
+    if (!current) {
+      current = { events: [] };
+      turns.push(current);
+    }
+    if (id) {
+      current.id = id;
+      byId.set(id, current);
+    }
+    if (["response.created", "response.in_progress", "response.queued"].includes(type)) continue;
+    if (
+      !Array.isArray(response.output) &&
+      !["response.completed", "response.incomplete", "response.failed", "response.cancelled"].includes(type)
+    ) {
+      current.events.push(event);
+      continue;
+    }
+    const output = array(response.output);
+    const messages = output
+      .map((item) => conversationMessage(item))
+      .filter((message) => message.blocks.some((block) => block.kind !== "text" || block.text));
+    if (messages.length) current.final = { output, messages };
+    current = undefined;
+  }
+  return turns;
+}
+
 export function conversationOutput(value: unknown): ConversationMessage[] {
   const events = protocolEvents(value);
-  const completed = events.filter(
-    (event) =>
-      ["response.completed", "response.incomplete"].includes(String(event.type)) ||
-      Array.isArray(object(event.response ?? event).output),
-  );
-  const finals = completed.filter((event, index) => {
-    const id = object(event.response ?? event).id;
-    return !id || completed.findLastIndex((item) => object(item.response ?? item).id === id) === index;
-  });
-  if (finals.length)
-    return finals.flatMap((event) =>
-      array(object(event.response ?? event).output).map((item) => conversationMessage(item)),
-    );
+  const turns = responseTurns(events);
+  if (turns.length) return turns.flatMap((turn) => turn.final?.messages ?? streamMessages(turn.events));
   const chat = events
     .flatMap((event) => array(event.choices))
     .map((choice) => object(choice).message)
@@ -163,6 +192,10 @@ export function conversationOutput(value: unknown): ConversationMessage[] {
   if (chat.length) return chat.map((item) => conversationMessage(item));
   const native = events.filter((event) => event.type === "message" && Array.isArray(event.content));
   if (native.length) return native.map((event) => conversationMessage(event));
+  return streamMessages(events);
+}
+
+function streamMessages(events: ObjectValue[]): ConversationMessage[] {
   const blocks = new Map<string, ConversationBlock>();
   const append = (key: string, block: ConversationBlock) => {
     const previous = blocks.get(key);
@@ -186,10 +219,10 @@ export function conversationOutput(value: unknown): ConversationMessage[] {
       const item = object(event.item);
       const parsed = conversationMessage(item);
       for (const [blockIndex, block] of parsed.blocks.entries()) blocks.set(`responses:${index}:${blockIndex}`, block);
-    } else if (event.type === "response.output_text.delta") {
+    } else if (event.type === "response.output_text.delta" && typeof event.delta === "string" && event.delta) {
       append(`responses:${index}:${String(event.content_index ?? 0)}`, {
         kind: "text",
-        text: String(event.delta ?? ""),
+        text: event.delta,
       });
     } else if (event.type === "response.function_call_arguments.delta") {
       append(`responses:${index}:0`, { kind: "tool_call", text: String(event.delta ?? "") });
@@ -291,9 +324,17 @@ export function requestInstructions(value: unknown): string {
 
 export function responseText(value: unknown): string {
   const events = protocolEvents(value);
-  const completed = events.map((event) => object(event.response ?? event)).filter((event) => event.output != null);
-  const finals = completed.filter((event, index) => completed.findLastIndex((item) => item.id === event.id) === index);
-  if (finals.length) return finals.map((event) => readableContent(event.output)).join("\n\n");
+  const answers = responseTurns(events)
+    .map((turn) => {
+      if (turn.final) return readableContent(turn.final.output);
+      return streamMessages(turn.events)
+        .flatMap((message) => message.blocks)
+        .filter((block) => block.kind === "text")
+        .map((block) => block.text)
+        .join("");
+    })
+    .filter(Boolean);
+  if (answers.length) return answers.join("\n\n");
   const complete = events
     .flatMap((event) => array(event.choices))
     .map((choice) => object(choice).message)
@@ -301,7 +342,6 @@ export function responseText(value: unknown): string {
   if (complete.length) return complete.map((message) => readableContent(object(message).content ?? message)).join("\n");
   const chunks = events
     .flatMap((event) => {
-      if (event.type === "response.output_text.delta" && typeof event.delta === "string") return [event.delta];
       if (event.type === "content_block_delta") return [String(object(event.delta).text ?? "")];
       return array(event.choices).map((choice) => String(object(object(choice).delta).content ?? ""));
     })

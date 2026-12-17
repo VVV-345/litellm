@@ -85,6 +85,13 @@ def test_release_tags_wait_for_all_image_builds() -> None:
     assert any("AccountPoolOnboardingPanel.integration.test.tsx" in command for command in pytest_commands)
     assert any("ProxyManagerPanel.integration.test.tsx" in command for command in pytest_commands)
     assert any("AccountPoolManagementApi.test.ts" in command for command in pytest_commands)
+    for target in (
+        "test_account_pool_stream.py", "test_account_pool_gateway.py", "test_account_pool_conversation.py",
+        "test_account_pool_full_logs.py", "test_release_policy_upgrade.py", "test_cliproxy_runtime_image.py",
+        "logConversation.test.ts", "conversationExport.test.ts", "FullLogsPanel.integration.test.tsx",
+        "RequestDiagnostics.integration.test.tsx", "AccountPoolAuthorizationPanel.integration.test.tsx",
+    ):
+        assert any(target in command for command in pytest_commands), target
 
     summary_job: Final = JSON_MAP.validate_python(jobs["summary"])
     assert "publish-version-alias" in STRING_LIST.validate_python(summary_job["needs"])

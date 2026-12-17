@@ -8,7 +8,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Final, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -93,10 +93,11 @@ def test_summary_logs_capture_only_explicit_reasoning_without_full_logging(
     assert "private input" not in event.model_dump_json()
 
 
-@pytest.mark.parametrize("skip,complete", [(True, False), (True, True), (False, False)])
-def test_failed_full_log_switch_preserves_daily_usage(store: FullLogStore, skip: bool, complete: bool) -> None:
-    stream = 'data: {"usage":{"prompt_tokens":10,"completion_tokens":4}}\n\n'
-    if complete:
+@pytest.mark.parametrize("skip,complete", [(True, False), (True, True), (False, False), (True, None), (False, None)])
+def test_failed_full_log_switch_preserves_daily_usage(store: FullLogStore, skip: bool, complete: bool | None) -> None:
+    stream = 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n' if complete else ""
+    stream += 'data: {"usage":{"prompt_tokens":10,"completion_tokens":4}}\n\n'
+    if complete is not False:
         stream += "data: [DONE]\n\n"
     client, control = setup_gateway(
         lambda _: httpx.Response(200, content=stream, headers={"content-type": "text/event-stream"})
@@ -115,6 +116,9 @@ def test_failed_full_log_switch_preserves_daily_usage(store: FullLogStore, skip:
     assert control.finished[0].input_tokens == 10
     assert control.finished[0].output_tokens == 4
     assert control.finished[0].reasoning_effort == "high"
+    if complete is None:  # 仅用量和结束标记，不是成功回答。
+        assert control.finished[0].upstream_code == "empty_upstream_response"
+        assert control.finished[0].http_status == 502
     assert store.storage().row_count == int(complete or not skip)
 
 
@@ -318,6 +322,8 @@ def test_full_log_api_requires_admin_and_does_not_call_daily_log_cleanup(store: 
         response: Final = client.get("/logs/full")
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
+        assert client.get("/logs/full?group_by_request=invalid").status_code == 422
+        assert client.get("/logs/full?group_by_request=true&limit=101").status_code == 422
         assert client.get("/logs/full/sessions").json()["total"] == 0
         assert client.get("/logs/full/sessions").headers["cache-control"] == "no-store"
         assert client.delete("/logs/full?older_than_days=30").json() == {"deleted": 0}
@@ -343,7 +349,7 @@ def test_storage_failure_does_not_change_response_or_skip_daily_log(store: FullL
 
 
 def test_switching_off_preserves_existing_full_records(store: FullLogStore) -> None:
-    client, control = setup_gateway(lambda _: httpx.Response(200, json={"choices": []}))
+    client, control = setup_gateway(lambda _: httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}))
     with client:
         control.resolution = control.resolution.model_copy(update={"full_logging_enabled": True})
         client.post(
@@ -668,6 +674,44 @@ async def test_session_pages_group_before_pagination_and_isolate_keys(store: Ful
     assert store.sessions(FullLogQuery(model="missing")).total == 0
     store.prune(None)
     assert store.sessions(FullLogQuery()).total == 0
+
+
+@pytest.mark.asyncio
+async def test_request_pages_keep_interleaved_retries_together_within_scope(store: FullLogStore) -> None:
+    log: Final = request_log("http")
+    await log.finish(
+        FinishRequest(lease_id=log.lease.lease_id, endpoint="/v1/responses", http_status=200, message="ok")
+    )
+    original: Final = store.detail(log.lease.lease_id)
+    assert original is not None
+    first: Final = original.model_copy(
+        update={"event_id": uuid4(), "session_id": "shared", "request_id": UUID(int=2), "attempt": 1}
+    )
+    tied: Final = first.model_copy(update={"event_id": uuid4(), "request_id": UUID(int=3)})
+    later: Final = first.model_copy(
+        update={"event_id": uuid4(), "request_id": UUID(int=1), "started_at": first.started_at + timedelta(seconds=1)}
+    )
+    retry: Final = first.model_copy(
+        update={"event_id": uuid4(), "attempt": 2, "started_at": first.started_at + timedelta(seconds=2)}
+    )
+    for item in (tied, first, later, retry):
+        store.append(item)
+    store.append(first.model_copy(update={"event_id": uuid4(), "key_id": uuid4()}))
+    store.append(first.model_copy(update={"event_id": uuid4(), "card_id": uuid4()}))
+    store.append(first.model_copy(update={"event_id": uuid4(), "session_id": "other"}))
+
+    query: Final = FullLogQuery(
+        session_id="shared", key_id=first.key_id, card_id=first.card_id, group_by_request=True, limit=1
+    )
+    pages: Final = tuple(store.query(query.model_copy(update={"offset": index})) for index in range(4))
+    assert [[item.event_id for item in page.items] for page in pages] == [
+        [first.event_id, retry.event_id], [tied.event_id], [later.event_id], []
+    ]
+    assert [page.has_more for page in pages] == [True, True, False, False]
+    assert all((page.totals.requests, page.totals.attempts) == (3, 4) for page in pages)
+    all_cards: Final = store.query(query.model_copy(update={"card_id": None}))
+    assert len(all_cards.items) == 3
+    assert all_cards.totals.attempts == 5
 
 
 @pytest.mark.asyncio

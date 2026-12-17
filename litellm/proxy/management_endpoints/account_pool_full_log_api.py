@@ -17,6 +17,7 @@ from litellm.proxy.management_endpoints.account_pool_full_logs import (
     FullLogQuery,
     FullLogRecord,
     FullLogSessionPage,
+    FullLogSessionQuery,
     FullLogStorageStats,
     full_log_store,
 )
@@ -33,7 +34,7 @@ def create_full_log_router(*, prefix: str = "/full-logs") -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         return await asyncio.to_thread(full_log_store().query, query)
 
-    async def _sessions(query: Annotated[FullLogQuery, Query()], response: Response) -> FullLogSessionPage:
+    async def _sessions(query: Annotated[FullLogSessionQuery, Query()], response: Response) -> FullLogSessionPage:
         response.headers["Cache-Control"] = "no-store"
         return await asyncio.to_thread(full_log_store().sessions, query)
 

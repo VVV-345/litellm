@@ -61637,6 +61637,8 @@ export interface operations {
                 occurred_to?: string | null;
                 limit?: number;
                 offset?: number;
+                /** @description 按请求分页，返回页内每个请求的所有匹配尝试 */
+                group_by_request?: boolean;
             };
             header?: never;
             path?: never;

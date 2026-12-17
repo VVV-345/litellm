@@ -34,6 +34,7 @@ async def test_missing_history_has_actionable_error_only_when_migration_is_neede
         await conversation.recover(router, payload, error, invoke)
     assert failure.value.openai_code == "account_pool_conversation_unavailable"
     assert "完整对话历史" in str(failure.value)
+    assert "未找到" in str(failure.value) and "额度" in str(failure.value)
     from unittest.mock import AsyncMock
 
     from starlette.requests import Request

@@ -256,6 +256,29 @@ describe("FullLogsPanel", () => {
     expect(vi.mocked(getFullLog).mock.calls[1][1]).toBe("event-one");
   });
 
+  it("counts turns rather than attempts when a retry falls on the page boundary", async () => {
+    vi.mocked(listFullLogs).mockResolvedValue({
+      items: [
+        ...Array.from({ length: 4 }, (_, i) => ({ ...log, event_id: `event-${i}`, request_id: `request-${i}` })),
+        log,
+        { ...log, attempt: 2, event_id: "retry" },
+      ],
+      has_more: false,
+      totals: { requests: 5, attempts: 6, input_tokens: 0, output_tokens: 0,
+        cache_read_input_tokens: 0, cache_creation_input_tokens: 0, unknown_cost_attempts: 0 },
+    });
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "测试会话" }));
+    expect(await screen.findByRole("button", { name: /查看此前尝试/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "转到下一页" })).toBeDisabled();
+    expect(screen.getByText("第 1 页，共 1 页")).toBeInTheDocument();
+    expect(listFullLogs).toHaveBeenCalledWith(
+      "admin",
+      expect.objectContaining({ group_by_request: true, limit: 5, offset: 0 }),
+    );
+  });
+
   it("retries one failed message without reloading the other messages", async () => {
     vi.mocked(listFullLogs).mockResolvedValue({
       items: [log, { ...log, event_id: "event-two", request_id: "request-two" }],
