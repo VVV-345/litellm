@@ -490,7 +490,7 @@ def _remember_chat_reasoning(
 def _remember_compaction_snapshot(
     request: Request, key_id: UUID, payload: Mapping[str, JsonValue], parsed: Mapping[str, JsonValue]
 ) -> None:
-    if request.url.path != "/v1/responses/compact":
+    if request.url.path != "/v1/responses/compact" or payload.get("store") is False:
         return
     scope: Final = _reasoning_scope(request, key_id)
     expanded: Final = compaction_history.expand(scope, payload.get("input"))

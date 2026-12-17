@@ -15,7 +15,7 @@ async def test_missing_history_has_actionable_error_only_when_migration_is_neede
     import httpx
 
     from litellm.exceptions import BadRequestError, ServiceUnavailableError
-    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation, ConversationUnavailableError
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
 
     router, (first, second) = pool
     payload = {"model": "shared", "input": "Continue", "previous_response_id": response(first).id}
@@ -63,7 +63,12 @@ from litellm import Router
 from litellm.exceptions import RateLimitError
 from litellm.proxy.management_endpoints.account_pool_conversation import ConversationUnavailableError
 from litellm.proxy.management_endpoints.account_pool_integration import PoolIdentity, pool_identity
-from litellm.proxy.management_endpoints.account_pool_native_routing import RoutingQuota, RoutingSnapshot, snapshots
+from litellm.proxy.management_endpoints.account_pool_native_routing import (
+    RoutingQuota,
+    RoutingSnapshot,
+    now_utc,
+    snapshots,
+)
 from litellm.responses.utils import ResponsesAPIRequestUtils
 from litellm.types.llms.openai import ResponsesAPIResponse
 
@@ -525,6 +530,76 @@ async def test_tool_result_replay_does_not_repeat_the_tool_call(pool):
 
 
 @pytest.mark.asyncio
+async def test_compaction_cache_has_independent_short_ttl():
+    from litellm.proxy.management_endpoints.account_pool_conversation import (
+        _COMPACTION_TTL,
+        CompactionHistoryCache,
+    )
+
+    now = [0.0]
+    cache = CompactionHistoryCache(clock=lambda: now[0])
+    cache.remember("scope", "cipher", ({"role": "user", "content": "private"},))
+    raw = [{"type": "compaction", "encrypted_content": "cipher"}]
+    assert cache.expand("scope", raw) == [{"role": "user", "content": "private"}]
+    now[0] = _COMPACTION_TTL + 0.1
+    assert cache.expand("scope", raw) is None
+
+
+@pytest.mark.asyncio
+async def test_compaction_snapshot_respects_store_false():
+    from starlette.requests import Request
+
+    from litellm.proxy.management_endpoints import account_pool_gateway_forwarder as forwarder
+
+    request = Request({"type": "http", "method": "POST", "path": "/v1/responses/compact", "headers": []})
+    saved = []
+    original = forwarder.compaction_history.remember
+    forwarder.compaction_history.remember = lambda scope, ciphertext, items: saved.append(ciphertext)
+    try:
+        parsed = {"output": [{"type": "compaction", "encrypted_content": "cipher"}]}
+        common = {"input": [{"role": "user", "content": "private"}]}
+        forwarder._remember_compaction_snapshot(request, uuid4(), {**common, "store": False}, parsed)
+        assert saved == []
+        forwarder._remember_compaction_snapshot(request, uuid4(), {**common, "store": True}, parsed)
+        assert saved == ["cipher"]
+    finally:
+        forwarder.compaction_history.remember = original
+
+
+@pytest.mark.asyncio
+async def test_successful_conversation_completion_slides_history_ttl(pool, monkeypatch):
+    import time
+
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    router, (first, _) = pool
+    payload = {"model": "shared", "input": "Remember this", "store": True}
+    conversation = await Conversation.start(router, payload)
+    assert conversation is not None
+    result = response(first, "Remembered")
+    await conversation.complete(result)
+
+    record = await conversation.store.load(conversation.identity, conversation.model, result.id)
+    assert record is not None
+    assert record.input[-1]["content"] == "Remembered"
+    start = time.time()
+    day = 24 * 60 * 60
+    assert record.expires_at == pytest.approx(start + 7 * day, abs=5)
+    monkeypatch.setattr(time, "time", lambda: start + 6 * day)
+    second = await Conversation.start(router, {**payload, "input": "Next", "previous_response_id": result.id})
+    assert second is not None
+    latest = response(first, "Still here")
+    await second.complete(latest)
+    monkeypatch.setattr(time, "time", lambda: start + 8 * day)
+    assert await second.store.load(second.identity, second.model, result.id) is None
+    current = await second.store.load(second.identity, second.model, latest.id)
+    assert current is not None
+    assert current.input[0]["content"] == "Remember this"
+    monkeypatch.setattr(time, "time", lambda: start + 13 * day + 1)
+    assert await second.store.load(second.identity, second.model, latest.id) is None
+
+
+@pytest.mark.asyncio
 async def test_cache_is_encrypted_scoped_bounded_and_expiring():
     import time
 
@@ -553,11 +628,7 @@ async def test_cache_is_encrypted_scoped_bounded_and_expiring():
         identity,
         "model-a",
         "oversize",
-        record.model_copy(
-            update={
-                "input": ({"role": "user", "content": "x" * (_MAX_BYTES + 4096)},),
-            }
-        ),
+        record.model_copy(update={"input": ({"role": "user", "content": "x" * (_MAX_BYTES + 4096)},)}),
     )
     assert await store.load(identity, "model-a", "oversize") is None
     await cache.async_set_cache(store.key(identity, "model-a", "response-a"), raw[:-8] + "AAAAAAAA")
@@ -837,6 +908,7 @@ async def test_plain_quota_503_degrades_before_output(degraded):
     error.failed_deployment_id = str(first)
     await conversation.recover(router, payload, error, invoke)
 
+    assert snapshots.values[str(first)].quota.remaining_percent == 0
     assert len(calls) == 1
     assert "previous_response_id" not in calls[0]
 
@@ -949,7 +1021,6 @@ async def test_private_item_reference_blocks_replay_without_dropping_history(deg
 @pytest.mark.asyncio
 async def test_preempt_switches_fresh_depleted_origin_with_full_history(degraded):
     from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
-    from litellm.proxy.management_endpoints.account_pool_native_routing import RoutingQuota, now_utc
 
     router, (first, second) = degraded
     initial = await Conversation.start(router, {"model": "shared", "input": [{"type": "message", "role": "user", "content": "first"}]})
@@ -980,9 +1051,9 @@ async def test_preempt_switches_fresh_depleted_origin_with_full_history(degraded
     assert "x-account-pool-degraded-continuation" not in (preempted.get("headers") or {})
 
 @pytest.mark.asyncio
-async def test_preempt_does_not_switch_with_partial_history(degraded):
+@pytest.mark.parametrize("with_previous_id", [True, False])
+async def test_preempt_does_not_switch_with_partial_history(degraded, with_previous_id):
     from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
-    from litellm.proxy.management_endpoints.account_pool_native_routing import RoutingQuota, now_utc
 
     router, (first, second) = degraded
     snapshots.replace(
@@ -991,7 +1062,11 @@ async def test_preempt_does_not_switch_with_partial_history(degraded):
             str(second): RoutingSnapshot(quota_switch_project=True, quota=RoutingQuota(remaining_percent=100, observed_at=now_utc())),
         }
     )
-    payload = {"model": "shared", "previous_response_id": response(first).id, "input": "Continue"}
+    if with_previous_id:
+        payload = {"model": "shared", "previous_response_id": response(first).id, "input": "Continue"}
+    else:
+        encrypted = ResponsesAPIRequestUtils._wrap_encrypted_content_with_model_id("old-state", str(first))
+        payload = {"model": "shared", "input": [{"type": "compaction", "encrypted_content": encrypted}]}
     conversation = await Conversation.start(router, payload)
     assert conversation is not None
     with pytest.raises(ConversationUnavailableError):
@@ -1002,7 +1077,6 @@ async def test_preempt_switches_known_depleted_stale_snapshot(degraded):
     from datetime import timedelta
 
     from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
-    from litellm.proxy.management_endpoints.account_pool_native_routing import RoutingQuota, now_utc
 
     router, (first, second) = degraded
     initial = await Conversation.start(router, {"model": "shared", "input": [{"role": "user", "content": "Original"}]})
@@ -1022,7 +1096,6 @@ async def test_preempt_switches_known_depleted_stale_snapshot(degraded):
 @pytest.mark.asyncio
 async def test_router_preempts_before_calling_depleted_origin(degraded):
     from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
-    from litellm.proxy.management_endpoints.account_pool_native_routing import RoutingQuota, now_utc
 
     router, (first, second) = degraded
     initial = await Conversation.start(router, {"model": "shared", "input": [{"role": "user", "content": "Original"}]})
@@ -1845,8 +1918,6 @@ async def test_single_card_pool_preserves_upstream_error_instead_of_503_when_his
 @pytest.mark.parametrize("blocked_backup", [False, True])
 async def test_preempt_skips_when_ordinary_key_has_single_cooled_card_and_no_history(monkeypatch, blocked_backup):
     from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
-    from litellm.proxy.management_endpoints.account_pool_native_routing import RoutingQuota, now_utc
-
     monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "s" * 32)
     monkeypatch.setenv("ACCOUNT_POOL_DEGRADED_CONTINUATION", "1")
     only_card = uuid4()
@@ -2115,6 +2186,101 @@ async def test_gateway_compaction_shadow_history_migrates_and_foreign_ciphertext
 
 
 @pytest.mark.asyncio
+async def test_migration_keeps_previous_history_when_encrypted_entry_does_not_fit(monkeypatch):
+    import time
+
+    from litellm.caching.dual_cache import DualCache
+    from litellm.proxy.management_endpoints.account_pool_conversation import ConversationRecord, ConversationStore
+
+    monkeypatch.setenv("ACCOUNT_POOL_CONVERSATION_MAX_BYTES", "1048576")
+    store = ConversationStore(DualCache(), "routing-size-unit-test-secret-" * 2)
+    identity = PoolIdentity(key_hash="caller", request_id=uuid4())
+    first = ConversationRecord(
+        input=({"role": "user", "content": "First"},), deployment_id="A", expires_at=time.time() + 3600
+    )
+    assert await store.save(identity, "shared", "R1", first)
+    large = ConversationRecord(
+        input=(*first.input, {"role": "assistant", "content": "x" * 850_000}),
+        deployment_id="B", expires_at=time.time() + 3600,
+    )
+    assert len(large.model_dump_json().encode()) < 1024 * 1024
+    assert not await store.migrate(
+        identity, "shared", previous_response_id="R1", previous_deployment_id="A", response_id="R2", record=large
+    )
+    assert await store.load(identity, "shared", "R1") == first
+    assert await store.card_responses(identity, "shared", "A") == ("R1",)
+    assert await store.load(identity, "shared", "R2") is None
+    assert await store.card_responses(identity, "shared", "B") == ()
+
+
+@pytest.mark.asyncio
+async def test_migration_does_not_delete_previous_history_on_silent_shared_cache_failure(monkeypatch):
+    import time
+    from unittest.mock import AsyncMock
+
+    from litellm.caching.dual_cache import DualCache
+    from litellm.proxy.management_endpoints.account_pool_conversation import ConversationRecord, ConversationStore
+
+    shared = DualCache()
+    store = ConversationStore(DualCache(redis_cache=shared), "shared-cache-unit-test-secret-" * 2)
+    identity = PoolIdentity(key_hash="caller", request_id=uuid4())
+    first = ConversationRecord(
+        input=({"role": "user", "content": "First"},), deployment_id="A", expires_at=time.time() + 3600
+    )
+    assert await store.save(identity, "shared", "R1", first)
+    monkeypatch.setattr(shared, "async_set_cache", AsyncMock(return_value=None))
+    assert not await store.migrate(
+        identity, "shared", previous_response_id="R1", previous_deployment_id="A",
+        response_id="R2", record=first.model_copy(update={"deployment_id": "B"}),
+    )
+    assert await store.load(identity, "shared", "R1") == first
+    assert await shared.async_get_cache(store.key(identity, "shared", "R1")) is not None
+    assert await store.card_responses(identity, "shared", "B") == ()
+
+
+@pytest.mark.asyncio
+async def test_card_routing_index_expiry_does_not_block_response_history_continuation():
+    import time
+
+    from litellm.caching.dual_cache import DualCache
+    from litellm.proxy.management_endpoints.account_pool_conversation import (
+        ConversationRecord,
+        ConversationStore,
+    )
+
+    cache = DualCache()
+    store = ConversationStore(cache, "routing-expiry-unit-test-secret-" * 2)
+    identity = PoolIdentity(key_hash="caller", request_id=uuid4())
+    first = ConversationRecord(
+        input=({"role": "user", "content": "Budget 5000"},),
+        deployment_id="card-a",
+        expires_at=time.time() + 7 * 24 * 60 * 60,
+    )
+    assert await store.save(identity, "shared", "resp-1", first) is True
+
+    # 模拟固定 Key 的辅助索引已到期；响应记录仍按自己的 ID 和到期时间可读取。
+    await cache.async_delete_cache(store.card_key(identity, "shared", "card-a"))
+    assert await store.card_responses(identity, "shared", "card-a") == ()
+    assert await store.load(identity, "shared", "resp-1") == first
+
+    second = ConversationRecord(
+        input=(*first.input, {"role": "assistant", "content": "Remembered"}),
+        deployment_id="card-a",
+        expires_at=time.time() + 7 * 24 * 60 * 60,
+    )
+    assert await store.migrate(
+        identity,
+        "shared",
+        previous_response_id="resp-1",
+        previous_deployment_id="card-a",
+        response_id="resp-2",
+        record=second,
+    ) is True
+    assert await store.load(identity, "shared", "resp-2") == second
+    assert await store.card_responses(identity, "shared", "card-a") == ("resp-2",)
+
+
+@pytest.mark.asyncio
 async def test_card_routing_table_tracks_and_transfers_response_ids_across_cards():
     import time
 
@@ -2156,6 +2322,9 @@ async def test_card_routing_table_tracks_and_transfers_response_ids_across_cards
     assert await store.card_responses(identity, "model-a", "card-a") == ("resp-a1",)
     assert await store.load(identity, "model-a", "resp-a1") == record_a
 
+
+
+
     record_b = ConversationRecord(
         input=({"role": "user", "content": "Budget 5000"}, {"role": "user", "content": "Video editing"}),
         deployment_id="card-b",
@@ -2176,6 +2345,9 @@ async def test_card_routing_table_tracks_and_transfers_response_ids_across_cards
     assert await store.load(identity, "model-a", "resp-a1") is None
     assert await store.card_responses(identity, "model-a", "card-b") == ("resp-b2",)
     assert await store.load(identity, "model-a", "resp-b2") == record_b
+
+
+
 
 
 @pytest.mark.asyncio

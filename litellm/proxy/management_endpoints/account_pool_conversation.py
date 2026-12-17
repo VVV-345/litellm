@@ -14,6 +14,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeVar, cast
 
 import httpx
+from nacl.exceptions import CryptoError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
 from litellm._logging import verbose_proxy_logger
@@ -75,7 +76,8 @@ _EXCLUSIONS: Final = TypeAdapter(tuple[str, ...])
 _DEPLOYMENTS: Final = TypeAdapter(tuple[Mapping[str, object], ...])
 _FIELDS: Final = frozenset(("input", "tools", "functions", "background", "conversation", "store", "truncation", "instructions", "extra_body"))
 _MAX_BYTES: Final = 1024 * 1024
-_TTL: Final = 3600
+_TTL: Final = 7 * 24 * 60 * 60
+_COMPACTION_TTL: Final = 3600
 _MAX_FALLBACKS: Final = 5
 _MAX_CARD_RESPONSES: Final = 1024
 _Result = TypeVar("_Result")
@@ -131,7 +133,7 @@ class ConversationUnavailableError(_ConversationError):
 
 class _PreviousResponseNotFound(_ConversationError):
     def __init__(self) -> None:
-        super().__init__(
+        super().__init__(  # pyright: ignore[reportUnknownMemberType]  # ProxyException has an untyped optional field.
             message="当前站点无法使用这个 previous_response_id。请去掉旧 ID 并重发完整的可见历史；没有完整历史时请开启新会话。",
             type="invalid_request_error", param="previous_response_id", code=400, openai_code="previous_response_not_found",
         )
@@ -198,35 +200,58 @@ class ConversationStore:
     async def card_responses(self, identity: PoolIdentity, model: str, deployment_id: str) -> tuple[str, ...]:
         return tuple(entry.response_id for entry in await self._load_card_entries(identity, model, deployment_id))
 
-    async def load(self, identity: PoolIdentity, model: str, response_id: str) -> ConversationRecord | None:
+    async def load_with_status(
+        self, identity: PoolIdentity, model: str, response_id: str
+    ) -> tuple[ConversationRecord | None, str | None]:
         max_bytes: Final = _conversation_max_bytes()
         try:
-            cached: Final = cast(  # cast-ok: Narrow untyped cache values before validation.
+            cached: Final = cast(  # cast-ok: Validate untyped cache data below.
                 object,
-                await self.cache.async_get_cache(self.key(identity, model, response_id)),  # pyright: ignore[reportUnknownMemberType]  # Validate untyped DualCache output below.
+                await self.cache.async_get_cache(  # pyright: ignore[reportUnknownMemberType]  # Untyped DualCache key.
+                    self.key(identity, model, response_id), raise_on_error=True
+                ),
             )
-            if not isinstance(cached, str) or len(cached) > max_bytes * 2:
-                verbose_proxy_logger.debug("Account pool conversation unavailable; reason=missing_or_invalid_record")
-                return None
+        except Exception:
+            verbose_proxy_logger.warning("Account pool conversation cache unavailable; recovery disabled")
+            return None, "cache_error"
+        if cached is None:
+            return None, "cache_miss"
+        if not isinstance(cached, str) or len(cached) > max_bytes * 2:
+            return None, "invalid_record"
+        try:
             record: Final = ConversationRecord.model_validate_json(
                 decrypt_value(base64.b64decode(cached, validate=True), self.secret)
             )
-            if record.expires_at <= time.time():
-                verbose_proxy_logger.debug("Account pool conversation unavailable; reason=expired_record")
-                return None
-            return record
-        except Exception:
-            verbose_proxy_logger.warning("Account pool conversation cache unavailable; recovery disabled")
-            return None
+        except (ValueError, CryptoError):
+            verbose_proxy_logger.warning("Account pool conversation cache record invalid; recovery disabled")
+            return None, "invalid_record"
+        if record.expires_at <= time.time():
+            return None, "expired_record"
+        return record, None
+
+    async def load(self, identity: PoolIdentity, model: str, response_id: str) -> ConversationRecord | None:
+        record, _ = await self.load_with_status(identity, model, response_id)
+        return record
 
     async def save(self, identity: PoolIdentity, model: str, response_id: str, record: ConversationRecord) -> bool:
         serialized: Final = record.model_dump_json()
+
         if len(serialized.encode()) > _conversation_max_bytes():
             verbose_proxy_logger.warning("Account pool conversation not retained; reason=history_too_large")
             return False
         try:
             encrypted: Final = base64.b64encode(encrypt_value(serialized, self.secret)).decode()
-            await self.cache.async_set_cache(self.key(identity, model, response_id), encrypted, ttl=_TTL)  # pyright: ignore[reportUnknownMemberType]  # Existing cache accepts typed string values and TTL.
+            key: Final = self.key(identity, model, response_id)
+            memory: Final = self.cache.in_memory_cache
+            if self.cache.redis_cache is None and not memory.check_value_size(encrypted):
+                verbose_proxy_logger.warning("Account pool conversation not retained; reason=encrypted_history_too_large")
+                return False
+            await self.cache.async_set_cache(key, encrypted, ttl=_TTL)  # pyright: ignore[reportUnknownMemberType]  # Untyped DualCache key.
+            # 缓存写入可能静默失败；共享缓存存在时不能只用本机副本确认迁移成功。
+            backend: Final = self.cache.redis_cache or self.cache
+            if await backend.async_get_cache(key, raise_on_error=True) != encrypted:  # pyright: ignore[reportUnknownMemberType]  # Untyped cache API.
+                verbose_proxy_logger.warning("Account pool conversation not retained; reason=write_unconfirmed")
+                return False
         except Exception:
             verbose_proxy_logger.warning("Account pool conversation cache write failed; response not retained")
             return False
@@ -284,7 +309,7 @@ class CompactionHistoryCache:
         clock: Callable[[], float] = time.monotonic,
         *,
         max_entries: int = 256,
-        ttl_seconds: float = _TTL,
+        ttl_seconds: float = _COMPACTION_TTL,
     ) -> None:
         self.clock: Final = clock
         self.max_entries: Final = max_entries
@@ -318,28 +343,25 @@ class CompactionHistoryCache:
     def expand(self, scope: str, raw_input: object) -> list[dict[str, JsonValue]] | None:
         if not scope or not isinstance(raw_input, list):
             return None
-        compactions: Final = tuple(
-            item
-            for item in raw_input
-            if isinstance(item, dict) and item.get("type") in ("compaction", "context_compaction")
-        )
-        if not compactions:
+        try:
+            items: Final = _INPUT.validate_python(raw_input)
+        except ValidationError:
+            return None
+        if not any(item.get("type") in ("compaction", "context_compaction") for item in items):
             return None
         now: Final = self.clock()
         expanded: Final[list[dict[str, JsonValue]]] = []
-        for item in raw_input:
-            if isinstance(item, dict) and item.get("type") in ("compaction", "context_compaction"):
-                ciphertext: Final = item.get("encrypted_content")
+        for item in items:
+            if item.get("type") in ("compaction", "context_compaction"):
+                ciphertext = item.get("encrypted_content")
                 if not isinstance(ciphertext, str) or not ciphertext:
                     return None
-                cached: Final = self.entries.get(self._entry_key(scope, ciphertext))
+                cached = self.entries.get(self._entry_key(scope, ciphertext))
                 if cached is None or cached[1] <= now:
                     return None
                 expanded.extend(dict(entry) for entry in cached[0])
-            elif isinstance(item, dict):
-                expanded.append(dict(item))
             else:
-                return None
+                expanded.append(item)
         return expanded
 
 
@@ -382,18 +404,20 @@ def readable_reasoning(item: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]
 
 def compatible_reasoning_input(router: Router, payload: Mapping[str, object], selected: str) -> list[dict[str, JsonValue]] | None:
     raw_input: Final = payload.get("input")
-    if not isinstance(raw_input, list) or not any(
-        isinstance(item, dict) and item.get("type") == "reasoning" and item.get("encrypted_content")
-        for item in raw_input
-    ):
+    if not isinstance(raw_input, list) or payload.get("previous_response_id"):
         return None
-    history: Final = visible_input(raw_input)
-    if history is None or payload.get("previous_response_id"):
+    try:
+        items: Final = _INPUT.validate_python(raw_input)
+    except ValidationError:
+        return None
+    if not any(item.get("type") == "reasoning" and item.get("encrypted_content") for item in items):
+        return None
+    history: Final = visible_input(items)
+    if history is None:
         return None
     portable: Final = _JSON.validate_python({**{key: value for key, value in payload.items() if key in _FIELDS}, "input": _INPUT.validate_python(history)})
     if signature_recovery_reason(portable) is not None:
         return None
-    items: Final = _INPUT.validate_python(payload.get("input"))
     deployment: Final = router.get_deployment(model_id=selected)
     boundary: Final = EncryptedContentAffinityCheck._encryption_boundary_key(deployment.litellm_params) if deployment is not None else None  # pyright: ignore[reportPrivateUsage]  # Share the authoritative encryption-boundary comparison.
 
@@ -448,6 +472,7 @@ class Conversation:
         visible: tuple[Mapping[str, JsonValue], ...] | None,
         complete_history: bool,
         previous_response_id: str | None = None,
+        lookup_reason: str | None = None,
     ) -> None:
         self.identity: Final = identity
         self.model: Final = model
@@ -458,6 +483,7 @@ class Conversation:
         self.visible: Final = visible
         self.complete_history: Final = complete_history
         self.previous_response_id: Final = previous_response_id
+        self.lookup_reason: Final = lookup_reason
         self.relaxed: Final = identity.card_id is None and _degraded_continuation_enabled()
 
     @classmethod
@@ -493,7 +519,17 @@ class Conversation:
         store: Final = ConversationStore(router.cache, secret)
         previous: Final = payload.get("previous_response_id")
         previous_id: Final = previous if isinstance(previous, str) else None
-        record: Final = await store.load(identity, model, previous_id) if previous_id is not None else None
+        lookup: Final = (
+            await store.load_with_status(identity, model, previous_id) if previous_id is not None else (None, None)
+        )
+        record: Final = lookup[0]
+        lookup_reason: Final = lookup[1]
+        if lookup_reason is not None:
+            verbose_proxy_logger.info(
+                "Account pool conversation lookup unavailable; request_id=%s phase=load reason=%s",
+                identity.request_id,
+                lookup_reason,
+            )
         origin: Final = (
             record.deployment_id
             if record is not None
@@ -532,23 +568,35 @@ class Conversation:
         )
         context: Final = {**(record.context if record is not None else {}), **request}
         return cls(
-            identity, model, context, history, origin, store, current, record is not None or previous is None, previous_id
+            identity, model, context, history, origin, store, current, record is not None or previous is None,
+            previous_id, lookup_reason,
         )
 
     def _search_history(self) -> bool:
         return any(item.get("type") == "web_search_call" for item in self.history or ())
 
-    def _history_replayable(self) -> bool:
+    def _replay_block_reason(self) -> str | None:
         extra: Final = self.request.get("extra_body")
         if isinstance(extra, dict) and any(key in extra for key in (*_FIELDS, "previous_response_id")):
-            return False
-        if self.history is None or not self.complete_history or self.request.get("truncation") == "auto":
-            return False
+            return "unsupported_extra_body_state"
+        if self.history is None:
+            if self.lookup_reason is not None:
+                return self.lookup_reason
+            if self.visible is None:
+                return "unsupported_input"
+            return "unsupported_parent_history" if self.complete_history else "missing_parent_history"
+        if not self.complete_history:
+            return "incomplete_history"
+        if self.request.get("truncation") == "auto":
+            return "automatic_truncation"
         restored: Final = _JSON.validate_python({**self.request, "input": _INPUT.validate_python(self.history)})
         search: Final = self._search_history()
-        return (not search or not has_server_reference(restored)) and (
-            signature_recovery_reason(restored, allow_web_search=search) is None
-        )
+        if search and has_server_reference(restored):
+            return "server_side_reference"
+        return signature_recovery_reason(restored, allow_web_search=search)
+
+    def _history_replayable(self) -> bool:
+        return self._replay_block_reason() is None
 
     def can_replay(self, router: Router, payload: Mapping[str, object]) -> bool:
         if (
@@ -592,7 +640,13 @@ class Conversation:
         excluded: Final = self._excluded(payload, deployments, self.origin)
         if not any(deployment_id(item) not in excluded for item in deployments):
             return None
-        if not self._history_replayable() or self.history is None:
+        replay_reason: Final = self._replay_block_reason()
+        if replay_reason is not None or self.history is None:
+            verbose_proxy_logger.warning(
+                "Account pool conversation migration blocked; request_id=%s phase=preempt reason=%s",
+                self.identity.request_id,
+                replay_reason or "missing_history",
+            )
             raise ConversationUnavailableError()
         input_items: Final = self.history
         verbose_proxy_logger.info(
@@ -613,7 +667,7 @@ class Conversation:
         metadata["account_pool_signed_continuation"] = False
         inputs: Final = _INPUT.validate_python(input_items)
         tools: Final = self.request.get("tools")
-        search_declaration: Final = (
+        search_declaration: Final[Mapping[str, object]] = (
             _search_declaration(inputs, tools, payload.get("tool_choice")) if self._search_history() else {}
         )
         return MappingProxyType(
@@ -673,7 +727,13 @@ class Conversation:
             relaxed_excluded: Final = self._excluded(payload, deployments, failed)
             if not any(deployment_id(item) not in relaxed_excluded for item in deployments):
                 return None
-            if not self._history_replayable() or self.history is None:
+            replay_reason: Final = self._replay_block_reason()
+            if replay_reason is not None or self.history is None:
+                verbose_proxy_logger.warning(
+                    "Account pool conversation migration blocked; request_id=%s phase=recovery reason=%s",
+                    self.identity.request_id,
+                    replay_reason or "missing_history",
+                )
                 raise ConversationUnavailableError() from error
             if exception_failure(error) == "quota_exhausted":
                 deplete_failed_deployment(error, deployments, self.model)
@@ -709,8 +769,16 @@ class Conversation:
         if not any(deployment_id(item) not in excluded for item in deployments):
             return None
         if not migrated and not self.can_replay(router, payload):
-            verbose_proxy_logger.info("Account pool conversation migration blocked; reason=incomplete_or_unsupported_history")
-            if payload.get("previous_response_id") and not payload.get("disable_fallbacks") and payload.get("max_fallbacks", router.max_fallbacks) != 0:
+            verbose_proxy_logger.info(
+                "Account pool conversation migration blocked; request_id=%s phase=recovery reason=%s",
+                self.identity.request_id,
+                self._replay_block_reason() or "policy_or_attempt_limit",
+            )
+            if (
+                payload.get("previous_response_id")
+                and not payload.get("disable_fallbacks")
+                and payload.get("max_fallbacks", router.max_fallbacks) != 0
+            ):
                 raise ConversationUnavailableError() from error
             return None
         history: Final = self.history if self._history_replayable() else ()
@@ -1013,8 +1081,8 @@ def _response_deployment_id(
     if isinstance(hidden, str) and hidden:
         return hidden
     metadata: Final = getattr(response, "litellm_metadata", None)
-    info: Final = metadata.get("model_info") if isinstance(metadata, Mapping) else None
-    routed: Final = info.get("id") if isinstance(info, Mapping) else None
+    info: Final = _METADATA.validate_python(metadata).get("model_info") if isinstance(metadata, Mapping) else None
+    routed: Final = _METADATA.validate_python(info).get("id") if isinstance(info, Mapping) else None
     if isinstance(routed, str) and routed:
         return routed
     return fallback_deployment_id
