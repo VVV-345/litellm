@@ -170,10 +170,14 @@ jobs:
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_proxy_admin_can_manage_upstream_compatibility_workflow \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_compatible_identity_reaches_gateway_candidate_without_enabling_legacy_cards \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_inactive_compatible_identity_uses_legacy_wire_shape \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_credential_refresh_proxy_requires_confirmation_version_and_admin \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_browser_creation_timeout_leaves_other_manager_requests_unchanged \
             tests/test_litellm/llms/anthropic/experimental_pass_through/messages/test_anthropic_experimental_pass_through_messages_handler.py::test_glm_messages_translates_thinking_to_chat_thinking_and_effort \
             tests/test_litellm/llms/anthropic/experimental_pass_through/messages/test_anthropic_experimental_pass_through_messages_handler.py::test_glm_explicit_native_messages_keeps_original_thinking \
             tests/test_litellm/proxy/management_endpoints/test_deployment_version.py \
             account-pool/tests/test_account_pool.py \
+            account-pool/tests/account_pool/test_access_token_fallback.py \
+            account-pool/tests/account_pool/test_credential_refresh.py \
             account-pool/tests/account_pool/test_management.py \
             account-pool/tests/account_pool/test_contracts.py \
             account-pool/tests/account_pool/test_oauth_automation.py \
@@ -227,6 +231,7 @@ jobs:
             src/features/account-pool/utils/AccountPoolFormatters.test.ts
           npm exec -- vitest run --project integration \
             src/features/account-pool/components/onboarding/AccountPoolOnboardingPanel.integration.test.tsx \
+            src/features/account-pool/components/cards/AccountPoolCredentialDialog.integration.test.tsx \
             src/features/account-pool/components/releases/AccountPoolRuntimeCards.integration.test.tsx \
             src/components/Settings/RuntimeSettings/RuntimeConfigDialog.integration.test.tsx \
             src/components/Settings/RuntimeSettings/RuntimePolicyDialog.integration.test.tsx \

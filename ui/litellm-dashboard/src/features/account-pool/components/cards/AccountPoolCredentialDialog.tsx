@@ -17,31 +17,56 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { refreshCardCredentials, verifyCardAccess } from "../../api/AccountPoolCredentialApi";
 import { accountPoolQueryKeys } from "../../hooks/accountPoolQueryKeys";
 
+const REAUTHORIZE_RESULTS: ReadonlySet<string> = new Set([
+  "reauthorization_required",
+  "refresh_outcome_unknown",
+]);
+
 interface Props {
   accessToken: string;
   mode: "refresh" | "verify";
-  environment: { id: string; name: string; version: number; enabled_models: readonly string[] };
+  environment: {
+    id: string;
+    name: string;
+    version: number;
+    enabled_models: readonly string[];
+    authorization_flow?: string;
+    configuration_pending?: boolean;
+    credential_refresh?: { save_pending?: boolean } | null;
+  };
   onClose: () => void;
+  onReauthorize?: () => void;
 }
-export function AccountPoolCredentialDialog({ accessToken, mode, environment, onClose }: Props) {
+export function AccountPoolCredentialDialog({ accessToken, mode, environment, onClose, onReauthorize }: Props) {
   const { t } = useTranslation();
   const cache = useQueryClient();
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [canReauthorizeResult, setCanReauthorizeResult] = useState(false);
   const [model, setModel] = useState(environment.enabled_models[0] ?? "");
   const [message, setMessage] = useState<string | null>(null);
   const label = t(`accountPool.credential.${mode}`);
+  const reauthorizeEligible =
+    environment.authorization_flow !== "direct_credential" &&
+    environment.configuration_pending !== true &&
+    environment.credential_refresh?.save_pending !== true;
+  const canTriggerReauthorize = Boolean(onReauthorize) && mode === "refresh" && canReauthorizeResult;
+  const showReauthorize = canTriggerReauthorize && reauthorizeEligible;
   const run = async () => {
     if (busy.current || submitted || !confirmed || (mode === "verify" && !model)) return;
     busy.current = true;
     setPending(true);
     setSubmitted(true);
+    setCanReauthorizeResult(false);
     setMessage(null);
     try {
       if (mode === "refresh") {
         const result = await refreshCardCredentials(accessToken, environment.id, environment.version);
+        const shouldOfferReauthorize =
+          !result.saved && REAUTHORIZE_RESULTS.has(result.reason) && result.status?.save_pending !== true;
+        setCanReauthorizeResult(shouldOfferReauthorize);
         setMessage(
           result.saved
             ? t("accountPool.credential.saved")
@@ -102,6 +127,17 @@ export function AccountPoolCredentialDialog({ accessToken, mode, environment, on
           <Button variant="outline" disabled={pending} onClick={onClose}>
             {t(submitted ? "common.close" : "accountPool.cancel")}
           </Button>
+          {showReauthorize && (
+            <Button
+              disabled={pending}
+              onClick={() => {
+                onClose();
+                onReauthorize?.();
+              }}
+            >
+              {t("accountPool.credential.reauthorize")}
+            </Button>
+          )}
           <Button
             disabled={pending || submitted || !confirmed || (mode === "verify" && !model)}
             onClick={() => void run()}

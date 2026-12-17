@@ -21,6 +21,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import type { PolicyView } from "../../api/AccountPoolManagementApi";
 import type { AutomationJob } from "../../api/AccountPoolAutomationApi";
 import { loadAccountPoolCreateDialog, loadRuntimeConfigDialog, loadRuntimePolicyDialog } from "../../preloadModules";
+import { canAuthorizeEnvironment } from "../../utils/AccountPoolPermissions";
 import type {
   AccountPoolAuthorization,
   AccountPoolCreationSupplier,
@@ -72,6 +73,7 @@ interface AccountPoolPageDialogsProps {
   onCloseDeleteEnvironment: () => void;
   deleting: boolean;
   onConfirmDelete: (environment: AccountPoolEnvironment) => void;
+  onAuthorize?: (environment: AccountPoolEnvironment) => void;
   onRefetchEnvironments: () => void;
   onOpenCreatedCardAutomation: (environmentId: string) => void;
 }
@@ -104,10 +106,32 @@ export function AccountPoolPageDialogs({
   onCloseDeleteEnvironment,
   deleting,
   onConfirmDelete,
+  onAuthorize,
   onRefetchEnvironments,
   onOpenCreatedCardAutomation,
 }: AccountPoolPageDialogsProps) {
   const { t } = useTranslation();
+  const activeRefreshEnvironment = refreshCredentialEnvironment
+    ? (environments.find((item) => item.id === refreshCredentialEnvironment.id) ?? refreshCredentialEnvironment)
+    : null;
+  const handleReauthorizeFromRefresh = onAuthorize && activeRefreshEnvironment
+    ? () => {
+        const latest = environments.find((item) => item.id === activeRefreshEnvironment.id) ?? activeRefreshEnvironment;
+        const target: AccountPoolEnvironment = canAuthorizeEnvironment(latest)
+          ? latest
+          : {
+              ...latest,
+              credential_refresh: {
+                last_result: "unknown",
+                running: false,
+                save_pending: false,
+                ...latest.credential_refresh,
+                schedule_reason: "reauthorization_required",
+              },
+            };
+        onAuthorize(target);
+      }
+    : undefined;
 
   return (
     <>
@@ -155,13 +179,14 @@ export function AccountPoolPageDialogs({
           onClose={onCloseResetEnvironment}
         />
       )}
-      {refreshCredentialEnvironment && accessToken && (
+      {activeRefreshEnvironment && accessToken && (
         <AccountPoolCredentialDialog
-          key={refreshCredentialEnvironment.id}
+          key={activeRefreshEnvironment.id}
           mode="refresh"
           accessToken={accessToken}
-          environment={refreshCredentialEnvironment}
+          environment={activeRefreshEnvironment}
           onClose={onCloseRefreshCredentialEnvironment}
+          onReauthorize={handleReauthorizeFromRefresh}
         />
       )}
       {verifyAccessEnvironment && accessToken && (

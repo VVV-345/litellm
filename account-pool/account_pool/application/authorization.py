@@ -10,8 +10,16 @@ from account_pool.domain import AuthorizationFlow, EnvironmentRecord, Environmen
 
 
 def saved_login_can_replace(record: EnvironmentRecord, email: str, now: datetime) -> bool:
-    """仅替换已确认失效、当前没有可路由凭据的同账号绑定。"""
-    fallback: Final = record.access_token_fallback
+    """仅替换刷新失效或认证失效的同账号绑定，允许 RT 失效但 AT 仍可用时主动重授。"""
+    _ = now
+    refresh_failed: Final = (
+        record.access_token_fallback.failure_source == "refresh"
+        or record.credential_refresh.schedule_reason in ("reauthorization_required", "refresh_outcome_unknown")
+    )
+    auth_invalid: Final = (
+        record.status is not EnvironmentStatus.READY
+        and record.last_error == "上游认证失效，请重新认证"
+    )
     return (
         record.supplier is SupplierKind.OPENAI_CODEX
         and record.authorization_flow is AuthorizationFlow.BROWSER_OAUTH
@@ -20,20 +28,7 @@ def saved_login_can_replace(record: EnvironmentRecord, email: str, now: datetime
         and record.desired_configuration_version == record.observed_configuration_version
         and record.status in (EnvironmentStatus.COOLING_DOWN, EnvironmentStatus.ERROR, EnvironmentStatus.READY)
         and record.credential_email is not None and record.credential_email.casefold() == email.casefold()
-        and (record.email_rebinding_job_id is not None or not any(fallback.usable_for(model, now) for model in record.enabled_models))
-        and (
-            (
-                record.status is not EnvironmentStatus.READY
-                and (
-                    record.credential_refresh.schedule_reason == "reauthorization_required"
-                    or record.last_error == "上游认证失效，请重新认证"
-                )
-            )
-            or fallback.failure_source == "refresh" and (
-                fallback.reason in ("access_expired", "access_rejected")
-                or fallback.expires_at is not None and fallback.expires_at <= now
-            )
-        )
+        and (refresh_failed or auth_invalid)
     )
 
 

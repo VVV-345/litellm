@@ -374,7 +374,8 @@ describe("account card local configuration", () => {
       </QueryClientProvider>,
     );
     const modelTest = await screen.findByRole("button", { name: `测试 ${environment.name} 的模型连接` });
-    expect(screen.queryByRole("button", { name: `重新授权 ${environment.name}` })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: `重新授权 ${environment.name}` })).toBeVisible();
+    expect(within(screen.getByRole("group", { name: "操作" })).getByRole("button", { name: "重新授权" })).toBeVisible();
     expect(authorizeAccount).not.toHaveBeenCalled();
     await user.click(modelTest);
     const dialog = await screen.findByRole("dialog");

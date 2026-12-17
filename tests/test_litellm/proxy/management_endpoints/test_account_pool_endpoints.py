@@ -110,6 +110,7 @@ def test_credential_refresh_proxy_requires_confirmation_version_and_admin():
     with TestClient(_app(UserAPIKeyAuth(user_role=LitellmUserRoles.INTERNAL_USER),factory)) as client:
         assert client.post(path,json=payload).status_code == 403
     assert len(calls) == 1 and json.loads(calls[0].content) == payload
+    assert calls[0].extensions["timeout"]["read"] == 120.0
 
 
 class _BrowserWebSocket:
@@ -1785,6 +1786,7 @@ def test_dashboard_rejects_invalid_range_without_reading_statistics(days):
         ("GET", "/api/environments/test/oauth-browser-sessions", 30.0),
         ("POST", "/api/environments/test/quota-reset", 120.0),
         ("POST", "/api/environments/test/access-token-fallback/verify", 120.0),
+        ("POST", "/api/environments/test/credentials/refresh", 120.0),
     ],
 )
 async def test_browser_creation_timeout_leaves_other_manager_requests_unchanged(

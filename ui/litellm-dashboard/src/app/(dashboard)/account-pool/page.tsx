@@ -724,6 +724,7 @@ export default function AccountPoolPage() {
         onCloseDeleteEnvironment={() => setDeleteEnvironment(null)}
         deleting={deleteMutation.isPending}
         onConfirmDelete={(environment) => deleteMutation.mutate(environment)}
+        onAuthorize={handleAuthorize}
         onRefetchEnvironments={() => void environmentsQuery.refetch()}
         onOpenCreatedCardAutomation={openCreatedCardAutomation}
       />

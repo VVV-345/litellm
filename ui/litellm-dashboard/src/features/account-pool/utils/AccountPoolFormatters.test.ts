@@ -75,7 +75,7 @@ describe("account pool lifecycle controls", () => {
     expect(canAuthorizeEnvironment({ ...environment("error"), authorization_flow: "direct_credential" })).toBe(false);
   });
 
-  it("distinguishes a verified, pending, or expired access fallback from ordinary cooldown", () => {
+  it("allows reauthorization on refresh failure or active access fallback while keeping safety guards", () => {
     const fallback = {
       enabled: true,
       active: true,
@@ -89,12 +89,18 @@ describe("account pool lifecycle controls", () => {
       ...cooldown,
       access_token_fallback: { ...fallback, expires_at: "2000-01-01T00:00:00Z" },
     };
-    expect(canAuthorizeEnvironment({ ...cooldown, status: "error" })).toBe(false);
+    expect(canAuthorizeEnvironment({ ...cooldown, status: "ready" })).toBe(true);
+    expect(canAuthorizeEnvironment({ ...cooldown, status: "cooling_down" })).toBe(true);
+    expect(canAuthorizeEnvironment({ ...cooldown, status: "disabled" })).toBe(true);
+    expect(canAuthorizeEnvironment({ ...cooldown, status: "error" })).toBe(true);
     expect(canAuthorizeEnvironment(expired)).toBe(true);
     expect(canAuthorizeEnvironment({ ...expired, status: "ready" })).toBe(true);
     expect(canAuthorizeEnvironment({ ...expired, status: "validating" })).toBe(false);
+    expect(canAuthorizeEnvironment({ ...expired, status: "provisioning" })).toBe(false);
+    expect(canAuthorizeEnvironment({ ...expired, status: "deleting" })).toBe(false);
     expect(canAuthorizeEnvironment({ ...expired, configuration_pending: true })).toBe(false);
     expect(canAuthorizeEnvironment({ ...expired, authorization_flow: "direct_credential" })).toBe(false);
+    expect(canAuthorizeEnvironment(environment("ready"))).toBe(false);
     expect(canAuthorizeEnvironment(environment("cooling_down"))).toBe(false);
     const refresh = {
       running: false,
@@ -102,40 +108,26 @@ describe("account pool lifecycle controls", () => {
       last_result: "rejected",
       schedule_reason: "reauthorization_required",
     };
+    expect(canAuthorizeEnvironment({ ...environment("ready"), credential_refresh: refresh })).toBe(true);
     expect(canAuthorizeEnvironment({ ...environment("cooling_down"), credential_refresh: refresh })).toBe(true);
     expect(
       canAuthorizeEnvironment({
-        ...cooldown,
-        credential_refresh: refresh,
-        access_token_fallback: { ...fallback, active: false, reason: "verification_required", verified_models: [] },
+        ...environment("ready"),
+        credential_refresh: { ...refresh, last_result: "unknown_outcome", schedule_reason: "refresh_outcome_unknown" },
       }),
-    ).toBe(false);
-  });
-
-  it("allows reauthorization when historical fallback proofs no longer cover enabled models", () => {
-    const card = {
-      ...environment("cooling_down"),
-      enabled_models: ["another-model"],
-      access_token_fallback: {
-        enabled: true,
-        active: true,
-        failure_source: "refresh",
-        reason: "temporary_access",
-        expires_at: "2090-01-01T00:00:00Z",
-        verified_models: ["gpt-4o"],
-      },
-    };
-    expect(canAuthorizeEnvironment(card)).toBe(true);
-    expect(canAuthorizeEnvironment({ ...card, enabled_models: [] })).toBe(true);
-    expect(canAuthorizeEnvironment({ ...card, enabled_models: ["gpt-4o"] })).toBe(false);
+    ).toBe(true);
     expect(
       canAuthorizeEnvironment({
-        ...card,
-        enabled_models: ["gpt-4o"],
-        access_token_fallback: { ...card.access_token_fallback, expires_at: null },
+        ...cooldown,
+        credential_refresh: { ...refresh, save_pending: true },
       }),
     ).toBe(false);
-    expect(canAuthorizeEnvironment({ ...card, status: "validating" })).toBe(false);
+    expect(
+      canAuthorizeEnvironment({
+        ...environment("error"),
+        credential_refresh: { ...refresh, save_pending: true },
+      }),
+    ).toBe(false);
   });
 
   it("rejects missing, removed, and unsafe proxy profiles before saving", () => {

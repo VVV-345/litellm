@@ -97,10 +97,25 @@ class CodexResetClient:
     async def refresh_credentials(self, record: EnvironmentRecord) -> CredentialRefreshResult:
         transport: Final = CLIProxyTransport(self.http, self.secrets)
         _, credential = await self._credential(record, transport)
-        response: Final = await transport.request(record, "POST", "/v0/management/codex/credential-refresh", json={
-            "name":record.auth_file_name,"auth_index":record.auth_index,
-            "token_fingerprint":hashlib.sha256(credential.access_token.encode()).hexdigest(),
-        })
+        try:
+            response: Final = await transport.request(
+                record,
+                "POST",
+                "/v0/management/codex/credential-refresh",
+                json={
+                    "name": record.auth_file_name,
+                    "auth_index": record.auth_index,
+                    "token_fingerprint": hashlib.sha256(credential.access_token.encode()).hexdigest(),
+                },
+            )
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code in (404, 405):
+                return CredentialRefreshResult(
+                    saved=False,
+                    reason="runtime_upgrade_required",
+                    status=record.credential_refresh,
+                )
+            raise
         return CredentialRefreshResult.model_validate_json(response.content)
 
     async def access_quota(self, record: EnvironmentRecord) -> tuple[QuotaSnapshot, tuple[ModelQuotaSnapshot, ...]]:

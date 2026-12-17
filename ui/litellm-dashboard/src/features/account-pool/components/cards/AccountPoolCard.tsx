@@ -165,6 +165,7 @@ const AccountPoolCardComponent = ({
     environment.status === "awaiting_authorization"
       ? t("accountPool.continueAuthorization")
       : t("accountPool.reauthorize");
+  const canAuthorize = canAuthorizeEnvironment(environment);
   const usableModels = accountPoolUsableModels(environment);
   const visibleModels = accountPoolVisibleModels(environment);
   const hiddenModelCount = accountPoolHiddenModelCount(environment);
@@ -412,7 +413,7 @@ const AccountPoolCardComponent = ({
                 <SlidersHorizontal />
               </Button>
             )}
-            {canAuthorizeEnvironment(environment) && (
+            {canAuthorize && (
               <Button
                 type="button"
                 variant="ghost"
@@ -508,6 +509,18 @@ const AccountPoolCardComponent = ({
           </p>
         )}
         <div role="group" aria-label={t("ui.Actions")} className="flex flex-wrap gap-2">
+          {canAuthorize && (
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              disabled={disabled}
+              onClick={() => onAuthorize(environment)}
+            >
+              <ShieldCheck aria-hidden="true" />
+              {authorizationAction}
+            </Button>
+          )}
           {onViewLogs && (
             <Button variant="secondary" size="sm" aria-describedby={titleId} onClick={() => onViewLogs(environment)}>
               <ScrollText aria-hidden="true" />

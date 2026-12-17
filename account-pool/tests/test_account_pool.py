@@ -3998,6 +3998,8 @@ async def test_reauthorize_allows_recovery_when_verified_models_are_not_enabled(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("expired", (False, True), ids=("verified-fallback", "expired-fallback"))
 async def test_reauthorize_preserves_working_access_fallback(tmp_path: Path, expired: bool) -> None:
+    from account_pool.domain import CredentialRefreshStatus
+
     now: Final = utc_now()
     fallback: Final = AccessTokenFallbackStatus(
         enabled=True,
@@ -4016,17 +4018,21 @@ async def test_reauthorize_preserves_working_access_fallback(tmp_path: Path, exp
     result: Final = await service.authorize_environment(record.id, "manual-reauth")
     durable: Final = await service._repository.get(record.id)
 
-    if expired:
-        assert isinstance(result, Success)
-        assert result.value.environment.status == EnvironmentStatus.AWAITING_AUTHORIZATION
-        assert str(result.value.authorization_url).startswith("https://example.com/oauth?state=")
-        assert cli.events.count("oauth") == 1
-    else:
-        assert isinstance(result, Failure) and result.code is FailureCode.CONFLICT
-        assert durable == record
-        assert "oauth" not in cli.events
-        assert fallback.usable_for("gpt-5", now)
-        assert service.gateway_environment(record).routable
+    assert isinstance(result, Success)
+    assert result.value.environment.status == EnvironmentStatus.AWAITING_AUTHORIZATION
+    assert str(result.value.authorization_url).startswith("https://example.com/oauth?state=")
+    assert cli.events.count("oauth") == 1
+    assert durable is not None and durable.auth_index == "bound-test-index"
+    assert durable.auth_file_name == record.auth_file_name
+
+    pending_record: Final = record.model_copy(
+        update={"credential_refresh": CredentialRefreshStatus(save_pending=True)}
+    )
+    pending_cli: Final = FakeCLIProxy()
+    pending_service: Final = _service(pending_record, pending_cli, tmp_path)
+    blocked: Final = await pending_service.authorize_environment(pending_record.id, "manual-reauth-pending")
+    assert isinstance(blocked, Failure) and blocked.code is FailureCode.CONFLICT
+    assert "oauth" not in pending_cli.events
 
 
 @pytest.mark.asyncio

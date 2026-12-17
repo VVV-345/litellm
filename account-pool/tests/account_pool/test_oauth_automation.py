@@ -2559,3 +2559,59 @@ async def test_validate_marks_credentials_saved_when_configuration_pending_on_er
         assert failed.stage == "verification_failed"
         assert failed.credentials_saved is True
         assert "配置尚未同步" in failed.message
+
+
+def test_saved_login_can_replace_allows_active_at_fallback_and_refresh_failures_while_keeping_guards() -> None:
+    from account_pool.application.authorization import saved_login_can_replace
+    from account_pool.domain import (
+        AccessTokenFallbackStatus,
+        CredentialRefreshStatus,
+        SupplierKind,
+        utc_now,
+    )
+
+    now: Final = utc_now()
+    base: Final = _record(status=EnvironmentStatus.READY).model_copy(
+        update={
+            "supplier": SupplierKind.OPENAI_CODEX,
+            "enabled": True,
+            "manual_cooldown": False,
+            "auth_file_disabled": False,
+            "configuration_pending": False,
+            "desired_configuration_version": 1,
+            "observed_configuration_version": 1,
+            "enabled_models": ("gpt-5",),
+            "credential_email": "user@example.test",
+            "auth_file_name": "codex.json",
+            "auth_index": "idx-1",
+        }
+    )
+    assert not saved_login_can_replace(base, "user@example.test", now)
+
+    active_fallback: Final = AccessTokenFallbackStatus(
+        enabled=True,
+        active=True,
+        reason="temporary_access",
+        failure_source="refresh",
+        expires_at=now + timedelta(hours=2),
+        verified_models=("gpt-5",),
+    )
+    assert active_fallback.usable_for("gpt-5", now)
+    fallback_ready: Final = base.model_copy(update={"access_token_fallback": active_fallback})
+    assert saved_login_can_replace(fallback_ready, "USER@example.test", now)
+    assert not saved_login_can_replace(fallback_ready, "other@example.test", now)
+
+    for schedule_reason in ("reauthorization_required", "refresh_outcome_unknown"):
+        scheduled: Final = base.model_copy(
+            update={"credential_refresh": CredentialRefreshStatus(schedule_reason=schedule_reason)}
+        )
+        assert saved_login_can_replace(scheduled, "user@example.test", now)
+
+    for blocked_updates in (
+        {"enabled": False},
+        {"manual_cooldown": True},
+        {"auth_file_disabled": True},
+        {"configuration_pending": True},
+        {"credential_refresh": CredentialRefreshStatus(save_pending=True, schedule_reason="reauthorization_required")},
+    ):
+        assert not saved_login_can_replace(fallback_ready.model_copy(update=blocked_updates), "user@example.test", now)

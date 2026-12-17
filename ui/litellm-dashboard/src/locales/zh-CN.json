@@ -8481,7 +8481,8 @@
         "reauthorization_required": "刷新被上游拒绝，请重新授权。",
         "persistence_unavailable": "无法安全记录刷新状态，未发送刷新请求。请检查运行时存储。",
         "state_changed": "卡片状态已变化。请关闭此窗口并查看最新状态。",
-        "backoff": "正在退避，稍后查看最新状态。"
+        "backoff": "正在退避，稍后查看最新状态。",
+        "runtime_upgrade_required": "当前卡片的运行时镜像版本过旧，不支持手动刷新凭据，请先升级该卡运行时镜像。"
       },
       "temporary": "临时可用，无法自动续期",
       "notRestored": "推理通过，但尚未允许降级调用",

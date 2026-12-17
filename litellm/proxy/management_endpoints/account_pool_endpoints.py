@@ -807,7 +807,7 @@ class AccountPoolManagerClient:
                     else 120.0
                     if (
                         "/quota-reset" in path
-                        or path.endswith("/access-token-fallback/verify")
+                        or path.endswith(("/access-token-fallback/verify", "/credentials/refresh"))
                     )
                     else self._client.timeout
                 ),

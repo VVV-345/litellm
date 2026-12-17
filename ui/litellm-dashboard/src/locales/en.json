@@ -8481,7 +8481,8 @@
         "reauthorization_required": "The provider rejected the refresh. Reauthorize the card.",
         "persistence_unavailable": "The refresh state could not be recorded safely, so no refresh was sent. Check runtime storage.",
         "state_changed": "The card changed. Close this dialog and check its current state.",
-        "backoff": "The runtime is backing off. Check the current state later."
+        "backoff": "The runtime is backing off. Check the current state later.",
+        "runtime_upgrade_required": "This card's runtime image is too old to support manual credential refresh. Upgrade the card's runtime image first."
       },
       "temporary": "Temporarily available; automatic renewal unavailable",
       "notRestored": "Inference passed; fallback access not enabled",

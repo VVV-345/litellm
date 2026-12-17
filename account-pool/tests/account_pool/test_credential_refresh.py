@@ -206,3 +206,52 @@ async def test_refresh_readback_timeout_keeps_current_binding_and_reports_unconf
     assert not result.saved and result.reason == "binding_unconfirmed" and up.calls == 1
     assert await ownership.owns(card.id, card.credential_fingerprints)
     assert env.record.credential_fingerprints == card.credential_fingerprints
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [404, 405])
+async def test_refresh_transport_reports_runtime_upgrade_required_on_legacy_endpoint(status_code: int) -> None:
+    import json
+
+    import httpx
+    from account_pool.channels.cliproxyapi.quota_reset import CodexResetClient
+    from account_pool.credential_ownership import credential_identity
+    from account_pool.domain import CredentialRefreshStatus
+    from account_pool.shared.secrets import EnvironmentSecretDeriver
+
+    secrets: Final = EnvironmentSecretDeriver("s" * 32)
+    existing_status: Final = CredentialRefreshStatus(schedule_reason="scheduled", last_result="saved")
+    credential_payload: Final = {
+        "access_token": "fixture-access",
+        "refresh_token": "fixture-refresh",
+        "email": "fixture@example.invalid",
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/auth-files"):
+            return httpx.Response(200, json={"files": [{"name": "fixture.json", "auth_index": "fixture"}]})
+        if request.url.path.endswith("/download"):
+            return httpx.Response(200, json=credential_payload)
+        assert request.method == "POST" and request.url.path.endswith("/credential-refresh")
+        return httpx.Response(status_code, json={"error": "not found"})
+
+    base_card: Final = _record().model_copy(update={"auth_file_name": "fixture.json", "auth_index": "fixture"})
+    identity: Final = credential_identity(
+        json.dumps(credential_payload).encode(), base_card.supplier.value, secrets
+    )
+    card: Final = base_card.model_copy(
+        update={
+            "credential_fingerprints": identity.fingerprints,
+            "credential_refresh": existing_status,
+        }
+    )
+    env: Final = FallbackEnvironments(card)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        upstream: Final = CodexResetClient(http, secrets)
+        result: Final = await CredentialRefreshService(env, FallbackOwnership(), upstream).refresh(
+            card.id, card.version
+        )
+    assert not result.saved
+    assert result.reason == "runtime_upgrade_required"
+    assert result.status == existing_status
+    assert env.record.credential_refresh == existing_status

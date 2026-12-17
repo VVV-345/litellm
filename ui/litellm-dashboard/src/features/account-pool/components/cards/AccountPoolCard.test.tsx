@@ -23,6 +23,7 @@ const renderCard = (
       ? statsOrExtras
       : { requestStats: statsOrExtras, referenceSpend: undefined };
   const actions = {
+    onAuthorize: vi.fn(),
     onRefreshCredentials: vi.fn(),
     onVerifyAccess: vi.fn(),
     onQuotaReset: vi.fn(),
@@ -64,7 +65,6 @@ const renderCard = (
       proxyGateway={proxyGateway}
       onConfigure={vi.fn()}
       onEnabledChange={vi.fn()}
-      onAuthorize={vi.fn()}
       onDelete={vi.fn()}
       {...actions}
       onManageKey={vi.fn()}
@@ -506,6 +506,48 @@ it("shows an uncertain refresh as paused without claiming the access token was r
   });
   expect(screen.getByText("刷新结果未知，已暂停重试；有效访问令牌仍可验证使用")).toBeVisible();
   expect(screen.queryByText("上游拒绝，需重新授权")).not.toBeInTheDocument();
+  expect(within(screen.getByRole("group", { name: "操作" })).getByRole("button", { name: "重新授权" })).toBeVisible();
+});
+
+it("shows a prominent bottom reauthorize button on active fallback cards and hides it when save is pending", async () => {
+  await i18n.changeLanguage("zh-CN");
+  const { actions, environment } = renderCard({
+    supplier: "openai_codex",
+    status: "ready",
+    access_token_fallback: {
+      enabled: true,
+      active: true,
+      failure_source: "refresh",
+      reason: "temporary_access",
+      expires_at: "2090-01-01T00:00:00Z",
+      verified_models: ["claude-model"],
+    },
+  });
+  const group = screen.getByRole("group", { name: "操作" });
+  const reauthButton = within(group).getByRole("button", { name: "重新授权" });
+  expect(reauthButton).toBeVisible();
+  fireEvent.click(reauthButton);
+  expect(actions.onAuthorize).toHaveBeenCalledExactlyOnceWith(environment);
+
+  renderCard({
+    supplier: "openai_codex",
+    status: "awaiting_authorization",
+  });
+  const groups = screen.getAllByRole("group", { name: "操作" });
+  expect(within(groups[1]).getByRole("button", { name: "继续授权" })).toBeVisible();
+
+  renderCard({
+    supplier: "openai_codex",
+    status: "error",
+    credential_refresh: {
+      last_result: "save_pending",
+      schedule_reason: "reauthorization_required",
+      running: false,
+      save_pending: true,
+    },
+  });
+  const allGroups = screen.getAllByRole("group", { name: "操作" });
+  expect(within(allGroups[2]).queryByRole("button", { name: "重新授权" })).not.toBeInTheDocument();
 });
 
 it.each([false, true])("keeps the Codex policy summary when identity confusion is %s", async (enabled) => {
