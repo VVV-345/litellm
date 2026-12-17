@@ -59,6 +59,10 @@ it("links request attempts to the saved body and loads the body only when expand
   expect(await screen.findByText("saved reply")).toBeInTheDocument();
   expect(screen.getByText("hello")).toBeInTheDocument();
   await waitFor(() =>
-    expect(apiClient.get).toHaveBeenCalledWith("/logs/full/event-one", { accessToken: "test", cache: "no-store" }),
+    expect(apiClient.get).toHaveBeenCalledWith("/logs/full/event-one", {
+      accessToken: "test",
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
+    }),
   );
 });

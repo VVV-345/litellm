@@ -1,6 +1,6 @@
 # 统一更新、拉取、替换与回退手册
 
-本文件是本项目后续发布和上游更新的统一操作入口。先完成检查，再按对应更新类型执行；不要凭上一次记忆拼命令。实际机制见 `RELEASES.md`，首次安装见 `DEPLOY.md`，换服务器或数据迁移见 `MIGRATION.md`
+本文件是本项目发布和源码维护的统一操作入口。先完成检查，再按对应更新类型执行；不要凭上一次记忆拼命令。实际机制见 `RELEASES.md`，首次安装见 `DEPLOY.md`，换服务器或数据迁移见 `MIGRATION.md`
 
 **适用范围：** LiteLLM、号池 Manager、独立 release-worker、受控浏览器 worker，以及 CLIProxyAPI / LiteLLM 上游源码更新。它们不是同一个更新操作
 
@@ -46,56 +46,26 @@
 | --- | --- | --- |
 | 本项目业务版本 | 合并主线、Actions 发布、`releasectl.py deploy TAG` | 不更新发布器、数据库镜像、代理、账号容器 |
 | 独立发布器 | 检查无运行任务后，只重建 `release-worker` | 业务发布不会替它升级 |
-| CLIProxyAPI 上游 | 页面上游更新的分析、审阅、晋升流程 | 不等于已替换每个账号的运行容器 |
-| LiteLLM 上游源码 | 对应独立上游工作流，兼容审阅后纳入本项目发布 | 不能直接用官方 latest 覆盖定制号池代码 |
+| CLIProxyAPI 源码 | 人工核对固定源码提交与适配补丁，按第 9 节验证 | 不等于已替换每个账号的运行容器 |
+| LiteLLM 上游源码 | 手工审阅并移植指定版本的改动，按本项目发布流程验收 | 不能直接用官方 latest 覆盖定制号池代码 |
 | OAuth 浏览器 worker | 固定 digest、兼容审阅和实际会话验证 | 不属于两个业务容器的发布；禁用状态不要顺手启用 |
 | 数据迁移 | 单独迁移与恢复方案 | 镜像回退不回放数据库，不恢复认证文件和外部日志 |
 
-## 2. 凭据清单：三类 Token，分别检查
+## 2. 按消费端检查凭据
 
 | 凭据 | 谁使用、做什么 | 保存和权限要求 |
 | --- | --- | --- |
 | Actions `GITHUB_TOKEN` | GitHub 执行镜像构建、推送和保留策略 | Actions 自动提供，不复制到服务器；workflow 需要 packages 权限，仓库须具有包的 Actions access |
 | GHCR 拉取凭据 | 服务器 / release-worker 拉取私有镜像 | 使用具备目标包读取权限的凭据；classic PAT 常用 `read:packages`，组织 SSO 按实际要求授权；Docker 配置包含秘密，目录 0700、文件 0600，不提交 Git |
-| `ACCOUNT_POOL_UPSTREAM_SYNC_GITHUB_TOKEN` | Manager 查询 CLIProxyAPI 同步分支并触发工作流 | 对实际 fork 仓库，至少验证 Contents read、Actions read/write；工作流内部写代码所需权限另由工作流自身处理 |
-| `ACCOUNT_POOL_LITELLM_UPSTREAM_SYNC_GITHUB_TOKEN` | Manager 查询 LiteLLM 同步分支并触发工作流 | 单独配置和验证，不能假定自动复用前一个 Token |
 | `ACCOUNT_POOL_RELEASE_TOKEN` | LiteLLM、维护 CLI 到发布器的内部认证 | 各消费端保持一致，不用 GitHub Token 代替 |
 | `ACCOUNT_POOL_MANAGER_TOKEN` | 网关到 Manager 的内部认证 | 保留原值及配置一致性 |
 | `ACCOUNT_POOL_SECRET_SEED`、数据库密码、业务密钥 | 加解密历史凭据、连接原数据库、用户鉴权 | 普通升级不得重新生成或替换 |
 
 ### 2.1 “写在 .env”不等于“容器收到”
 
-项目 `config.py` 读取 `ACCOUNT_POOL_` 前缀环境变量。本次修改后的通用 `deploy/docker-compose.yml` 和 `account-pool/docker-compose.manager.yml` 已引用两类上游 GitHub Token 及独立版本/分支配置；现场旧 Compose 不会自动获得这些引用，必须核对。只写 `.env` 而 Compose 没有引用，应用不会获得配置；`restart` 也不会加载修改后的容器环境
+号池已下线「上游更新」，通用 Compose 和 Manager 独立部署模板不再传入该模块的 GitHub Token、分支或版本参数。旧服务器的配置不会自动改变；如需移除旧配置，先确认凭据没有其他用途并单独取得授权。不要删除镜像拉取凭据或改动内部认证密钥。
 
-确认需要配置时，在**服务器实际 Compose 的 account-pool.environment** 中引用，不写真实值到版本库：
-
-```yaml
-ACCOUNT_POOL_UPSTREAM_SYNC_GITHUB_TOKEN: ${ACCOUNT_POOL_UPSTREAM_SYNC_GITHUB_TOKEN:-}
-ACCOUNT_POOL_LITELLM_UPSTREAM_SYNC_GITHUB_TOKEN: ${ACCOUNT_POOL_LITELLM_UPSTREAM_SYNC_GITHUB_TOKEN:-}
-```
-
-这是配置变更，不是无条件粘贴指令。先备份受保护的实际配置，保留原密钥、卷、网络和服务归属，经审阅后用受控发布更新容器。配置修改后同时核对发布器的部署输入和运行配置，避免下次发布覆盖回已缺失的配置
-
-以下命令只输出是否设置和非秘密的目标参数，不输出 Token：
-
-```bash
-sudo -n docker exec -i litellm-migration-account-pool-1 python - <<'PY'
-import os
-from account_pool.config import Settings
-s = Settings()
-for name in (
-    'ACCOUNT_POOL_UPSTREAM_SYNC_GITHUB_TOKEN',
-    'ACCOUNT_POOL_LITELLM_UPSTREAM_SYNC_GITHUB_TOKEN',
-    'ACCOUNT_POOL_MANAGER_TOKEN',
-):
-    print(name, 'SET' if os.environ.get(name, '').strip() else 'MISSING')
-for prefix in ('upstream_sync_', 'litellm_upstream_sync_'):
-    for suffix in ('fork_repository', 'workflow', 'workflow_ref', 'branch'):
-        print(prefix + suffix, getattr(s, prefix + suffix))
-PY
-```
-
-**权限验证：** 使用应用真实配置的 fork、workflow 和 ref，分别验证 release 查询、同步分支内容读取、workflow 可见性。仅“SET”不证明 Token 有效或有触发权限。只在用户确实要更新上游时触发 analyze，观察 GitHub 返回 204 和对应实际 run；只读 GET 成功不能证明 Actions write。401 查失效，403 查权限/SSO/限流，404 同时查仓库、ref、workflow 和访问权。不要自动扩大权限或把 Token 发到 URL、日志和聊天
+只写 `.env` 不代表容器收到配置，`restart` 也不会加载修改后的容器环境。变更前先备份受保护的实际配置，保留原密钥、卷、网络和服务归属，核对发布器的部署输入及运行配置，再经受控发布更新容器。验证时只检查所需变量是否存在和调用是否成功，不打印密钥。
 
 ### 2.2 GHCR 登录要对准实际消费端
 
@@ -276,7 +246,7 @@ sudo -n docker inspect -f '{{.Name}} | {{.Image}} | {{.State.Status}} | {{if .St
 - job 为 succeeded，current.commit 为目标完整提交，两项实际镜像 ID 对应已核验候选，不仅是字符串 tag 相同
 - 重跑第 3.3 节健康检查；发布器应用就绪检查包括数据库连接和经鉴权的 Manager 列表。公网入口单独验证
 - 对比配置、加密材料、卷、账号身份和动态账号网络。数据库、代理、账号容器没有因本次业务升级被替换
-- 重新检查上游更新两个 Token 的容器存在性和目标参数，验证页面可读与鉴权；不能只检查升级前
+- 验证号池仪表盘和版本管理页面可读与鉴权；不再要求配置上游同步凭据
 - 只看本次发布起点之后的脱敏错误日志；不把历史错误算新版本回归，不打印提示词/Authorization/完整环境变量
 - 经批准的小流量真实模型验收，验证 SSE 的 `response.completed` 或明确失败事件、记账与调用延迟。避免重放带工具副作用的请求，不从健康 200 推断上游稳定
 - 验收通过后，按实际 Compose 使用方式同步持久化版本选择；使用 DEPLOY_TAG 的更新它，硬编码/digest 的维护相应输入。保留发布器维护的运行状态，不用普通 compose up 再覆盖一遍
@@ -301,14 +271,12 @@ sudo -n sh -c 'cd /opt/zlia-pool/litellm-migration/runtime && python3 releasectl
 
 两条是不同分支，不能整段顺序执行。`recover` 只适用于发布器存在可用故障恢复点的情况；`apply` 用备份 ID，不用 commit/tag。数据库恢复走 `restore_data ... --snapshot ...`，必须另行确认快照时刻及之后的数据损失，不写进普通更新自动流程
 
-## 9. CLIProxyAPI / LiteLLM 上游更新专用清单
+## 9. CLIProxyAPI / LiteLLM 源码维护
 
-1. 明确 target；从 Manager 运行配置读取 fork_repository、workflow、workflow_ref、branch，不凭默认 main 或文档旧值猜测
-2. 先检查第 2 节对应 Token；实际 workflow 必须存在于配置的 ref。当前主线目录没有 `upstream-sync.yml` / `litellm-upstream-sync.yml`，不等于所有配置 ref 都没有，也不证明配置一定正确，应查询实际 ref
-3. Analyze 只启动兼容分析。记录 request_id、run 链接、target_tag、测试与差异报告；失败不能 promote
-4. 人工审阅再 promote，确认报告 passed 且对应当前 latest target，确认产物真正合并/发布，不把 API 204 当流程完成
-5. LiteLLM 上游纳入本项目后按第 3 至 8 节发布配套镜像；CLIProxyAPI 镜像更新按账号环境的受控入口进行，保留原身份、凭据、代理和网络，必要时分批验收
-6. 账号认证失效、额度不足、代理 EOF、供应商过载分别处理。更新镜像不会自动恢复 refresh token，也不应改变并发/重试策略掩盖上游问题
+1. 按[上游源码维护说明](../account-pool/docs/upstream-updates.md)核对授权、来源、版本和精确提交，记录差异与测试结论。不要从控制台触发源码合并。
+2. 手工移植 LiteLLM 修改后，检查号池接口、路由、日志和数据库兼容性。CLIProxyAPI 则核对固定源码和补丁哈希，验证适配器与镜像身份。
+3. 审阅通过后按第 3 至 8 节发布配套镜像；CLIProxyAPI 镜像升级使用逐卡维护流程，保留账号身份、凭据、代理和网络。
+4. 账号认证失效、额度不足、代理 EOF、供应商过载分别处理。更新镜像不会自动恢复 refresh token，也不应改变并发/重试策略掩盖上游问题
 
 ## 10. 每次发布必须填写的记录
 
@@ -331,10 +299,6 @@ sudo -n sh -c 'cd /opt/zlia-pool/litellm-migration/runtime && python3 releasectl
 
 下次从此记录恢复，不重新猜主机、容器名、Token、版本和路径。执行期间要报告实质进展；碰到新阻断应立即说明原服务状态，不长时间静默
 
-
-## 上游源代码兼容更新
-
-LiteLLM 和 CLIProxyAPI 的仓库、分支、权限、启用步骤及故障处理见 [上游更新维护说明](../account-pool/docs/upstream-updates.md)。兼容检测通过不等于可上线，本手册的备份、真实服务和数据库验收门槛仍然适用
 
 ## 统一镜像包的首次接管与回退
 

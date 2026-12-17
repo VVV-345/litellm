@@ -8,7 +8,6 @@ import hmac
 import json
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Final, Literal, TypedDict
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -1303,140 +1302,19 @@ def test_proxy_admin_can_list_clash_nodes_and_manager_errors_propagate() -> None
     assert broken.json()["detail"] == "clash controller returned status 502"
 
 
-@pytest.mark.parametrize("target,suffix", [("cliproxyapi", ""), ("litellm", "/litellm")])
-def test_proxy_admin_can_manage_upstream_compatibility_workflow(
-    target: Literal["cliproxyapi", "litellm"], suffix: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[4] / "account-pool"))
-    from account_pool.upstream_sync import UpstreamSyncView as ManagerUpstreamSyncView
-
-    requested: list[tuple[str, str]] = []
-    report: Final = {
-        "schema_version": 1,
-        "state": "pr_created",
-        "target_sha": "a" * 40,
-        "pull_request_url": "https://github.com/VVV-345/litellm/pull/42",
-        "action": "analyze",
-        "request_id": "af094d6b-f0da-4ad6-aa59-7704393a81a4",
-        "target_tag": "v7.3.2",
-        "base_sha": "e851070a0d08fb631d5ee7c64ecfab9a30ecbd2a",
-        "candidate_sha": "92589ae0e0592e5469fb5f2e7859ab9664155419",
-        "conflict_files": [],
-        "failed_steps": [],
-        "message": "passed",
-        "workflow_url": "https://github.com/VVV-345/CLIProxyAPI/actions/runs/1",
-        "updated_at": "2026-09-14T12:00:00Z",
-    }
-
-    def factory() -> AccountPoolManagerClient:
-        def handler(request: httpx.Request) -> httpx.Response:
-            requested.append((request.method, request.url.path))
-            if request.url.path == f"/api/upstream-sync{suffix}":
-                assert request.url.params["request_id"] == report["request_id"]
-                assert request.url.params["refresh"] == "true"
-                return httpx.Response(
-                    200,
-                    json=ManagerUpstreamSyncView.model_validate(
-                        {
-                            "target": target,
-                            "upstream_repository": "router-for-me/CLIProxyAPI",
-                            "fork_repository": "VVV-345/CLIProxyAPI",
-                            "sync_branch": "codex/upstream-sync",
-                            "current_tag": "v7.2.146",
-                            "latest_tag": "v7.3.2",
-                            "latest_release_url": "https://github.com/router-for-me/CLIProxyAPI/releases/tag/v7.3.2",
-                            "update_available": True,
-                            "dispatch_configured": True,
-                            "report": report,
-                        }
-                    ).model_dump(mode="json"),
-                    request=request,
-                )
-            if request.url.path == f"/api/upstream-sync{suffix}/codex-review":
-                return httpx.Response(
-                    200,
-                    json={
-                        "filename": "codex-upstream-review-v7.3.2.md",
-                        "branch": "codex/upstream-sync",
-                        "target_tag": "v7.3.2",
-                        "content": "# Review\n",
-                    },
-                    request=request,
-                )
-            return httpx.Response(
-                202,
-                json={
-                    "request_id": "c24d4fcb-ff4a-424e-b86e-e3fe7a9ce649",
-                    "action": "promote" if request.url.path.endswith("promote") else "analyze",
-                    "target_tag": "v7.3.2",
-                    "state": "queued",
-                },
-                request=request,
-            )
-
-        return AccountPoolManagerClient(
-            "http://manager.test",
-            _MANAGER_TOKEN,
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        )
-
-    app: Final = _app(UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN), factory)
-
-    with TestClient(app) as client:
-        status_response: Final = client.get(
-            f"/account_pool/upstream-sync{suffix}",
-            params={"request_id": report["request_id"], "refresh": "true"},
-        )
-        analysis_response: Final = client.post(f"/account_pool/upstream-sync{suffix}/analyze")
-        promotion_response: Final = client.post(f"/account_pool/upstream-sync{suffix}/promote")
-        review_response: Final = client.get(f"/account_pool/upstream-sync{suffix}/codex-review")
-
-    assert status_response.status_code == 200
-    assert status_response.json()["target"] == target
-    for response in (status_response, analysis_response, promotion_response, review_response):
-        assert response.headers["cache-control"] == "no-store"
-    assert status_response.json()["report"]["state"] == "pr_created"
-    assert status_response.json()["report"]["pull_request_url"].endswith("/42")
-    assert analysis_response.status_code == 202
-    assert analysis_response.json()["action"] == "analyze"
-    assert promotion_response.status_code == 202
-    assert promotion_response.json()["action"] == "promote"
-    assert review_response.json()["branch"] == "codex/upstream-sync"
-    assert requested == [
-        ("GET", f"/api/upstream-sync{suffix}"),
-        ("POST", f"/api/upstream-sync{suffix}/analyze"),
-        ("POST", f"/api/upstream-sync{suffix}/promote"),
-        ("GET", f"/api/upstream-sync{suffix}/codex-review"),
-    ]
-
-
 @pytest.mark.parametrize("suffix", ["", "/litellm"])
 @pytest.mark.parametrize(
     "method,action", [("GET", ""), ("POST", "/analyze"), ("POST", "/promote"), ("GET", "/codex-review")]
 )
-def test_upstream_workflows_reject_non_admin_without_contacting_manager(suffix: str, method: str, action: str) -> None:
+def test_retired_upstream_routes_are_not_exposed(suffix: str, method: str, action: str) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        pytest.fail("Unauthorized upstream request reached Manager")
-
-    app = _app(UserAPIKeyAuth(user_role=LitellmUserRoles.INTERNAL_USER), _gateway_factory(handler))
-    with TestClient(app) as client:
-        response = client.request(method, f"/account_pool/upstream-sync{suffix}{action}")
-    assert response.status_code == 403
-
-
-@pytest.mark.parametrize("suffix", ["", "/litellm"])
-def test_upstream_rate_limit_is_distinguishable_without_leaking_manager_detail(suffix: str) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(429, json={"detail": "sensitive upstream detail"}, request=request)
+        pytest.fail("Retired upstream route reached Manager")
 
     app = _app(UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN), _gateway_factory(handler))
+    path = f"/account_pool/upstream-sync{suffix}{action}"
+    assert path not in app.openapi()["paths"]
     with TestClient(app) as client:
-        response = client.get(f"/account_pool/upstream-sync{suffix}")
-    assert response.status_code == 429
-    assert (
-        response.json()["detail"]
-        == "GitHub API rate limit exceeded; retry later or configure this target's GitHub token"
-    )
+        assert client.request(method, path).status_code == 404
 
 
 @pytest.mark.parametrize("root_path", ["", "/", "/luna", "/luna/"])
@@ -1699,6 +1577,9 @@ def test_browser_websocket_forwards_derived_relay_auth_header() -> None:
             ) as websocket:
                 websocket.send_bytes(b"RFB hi")
                 assert websocket.receive_bytes() == b"RFB ok"
+                with pytest.raises(WebSocketDisconnect) as closed:
+                    websocket.receive_bytes()
+                assert closed.value.code == 1000
         server.shutdown()
         worker.join(timeout=5)
     assert seen_headers[0]["x-account-pool-relay-auth"] == expected_token

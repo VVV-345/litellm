@@ -119,9 +119,9 @@ NewAPI 使用卡片 Key 接入 LiteLLM 公共模型入口，配置方法和当�
 验收入口为 `/ui/logs?log_view=settings` 和 `/ui/account-pool?tab=onboarding`。定向回归覆盖完整工具历史的普通与流式恢复、拒绝不完整历史、原生模型边界、日志采样脱敏、配置版本控制与异步运行输出。临时测试容器连接真实 CLIProxyAPI 上游，Sol / Terra 普通与流式请求均返回 200，约 1.3～2.3 秒；该批真实请求未触发签名拒绝，不能替代所有客户端跨站续聊的验证
 
 
-## 上游更新与模块说明
+## 源码维护与模块说明
 
-两类上游的仓库、分支、配置、测试和 PR 边界见 [上游维护说明](docs/upstream-updates.md)。Manager 应用、通道、供应商、共享模块及号池前端各功能目录的 README 记录各自职责和验证入口；部署与浏览器工作器也有独立说明
+LiteLLM 与 CLIProxyAPI 的手工移植、固定源码和适配补丁见[上游维护说明](docs/upstream-updates.md)。Manager 应用、通道、供应商、共享模块及号池前端各功能目录的 README 记录各自职责和验证入口；部署与浏览器工作器也有独立说明
 
 
 ### 续聊故障恢复与额度自动恢复

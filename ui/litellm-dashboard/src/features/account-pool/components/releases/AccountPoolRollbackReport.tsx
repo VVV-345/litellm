@@ -8,7 +8,7 @@ import type { ReleaseConfirmation } from "../../api/AccountPoolReleasesApi";
 type Report = NonNullable<ReleaseConfirmation["rollback"]>;
 const statuses = {
   compatible: {
-    label: "accountPool.upstreamSync.states.passed",
+    label: "accountPool.releaseManagement.checksPassed",
     icon: CircleCheck,
     style:
       "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-100",

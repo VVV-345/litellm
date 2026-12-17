@@ -38,7 +38,6 @@
 | `components/releases/` | 版本、回退检查及确认 |
 | `components/proxy/` | 代理管理 |
 | `components/plugins/` | 卡片插件 |
-| `components/upstream/` | 上游同步 |
 | `components/shared/` | 号池内有多个调用方的展示控件，继续复用原生 UI 基础控件 |
 
 测试跟随对应模块。密钥、日志、路由和运行设置页直接从 `@/features/account-pool/` 引用功能，不再依赖账号池页面目录。通用控件继续复用 `components/ui`，没有新增一套下拉、按钮或弹窗实现
@@ -433,9 +432,9 @@ Windows 上机械迁移应保留原文件换行，避免只改一个导入却出
 服务器验收报告位于 `/opt/litellm-releases/acceptance-27681ca7b1/`，部署前配置含凭据，仅保存在私有目录，不得复制进仓库或对话。浏览器页面在更新前已打开时，需重新加载文档确认使用新资源；仅刷新列表可能仍运行旧前端模块。公网 UI 另有 Basic 登录，网页验收通过已认证 SSH 本地通道完成，未修改公网访问控制
 
 
-## 上游更新与模块说明
+## 源码维护与模块说明
 
-两类上游的仓库、分支、配置、测试和 PR 边界见 [上游维护说明](docs/upstream-updates.md)。Manager 应用、通道、供应商、共享模块及号池前端各功能目录的 README 记录各自职责和验证入口；部署与浏览器工作器也有独立说明
+LiteLLM 与 CLIProxyAPI 的手工移植、固定源码和适配补丁见[上游维护说明](docs/upstream-updates.md)。Manager 应用、通道、供应商、共享模块及号池前端各功能目录的 README 记录各自职责和验证入口；部署与浏览器工作器也有独立说明
 ## 2026-10-20 额度判定与策略中心
 
 本轮先修额度可用性，再把分散的设置有损收口到策略中心。全部改动落在 `CLIProxyAPI分支`，按包提交，便于单独回退。

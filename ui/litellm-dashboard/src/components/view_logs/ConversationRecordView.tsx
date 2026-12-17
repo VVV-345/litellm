@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, Copy, Download, Paperclip, Sparkles, User, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/lib/toast";
@@ -99,8 +99,8 @@ function AssistantAnswer({ message, model }: { message: ConversationMessage; mod
         <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400">
           <Sparkles className="size-3.5" />
         </span>
-        <span className="text-sm font-medium text-foreground">模型回答</span>
-        <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs text-muted-foreground">{model}</span>
+        <span className="text-sm font-medium text-foreground">模型输出</span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground">{model}</span>
       </div>
       <div className="space-y-3 pl-9">
         {visibleBlocks.map((block, index) => (
@@ -139,17 +139,15 @@ function MessageTurn({ message, model }: { message: ConversationMessage; model: 
 export function ConversationRecordView({ log }: { log: FullLogRecord }) {
   const [fullContext, setFullContext] = useState(false);
   const [copied, setCopied] = useState(false);
-  const inputs = conversationInput(log.request);
+  const [showRaw, setShowRaw] = useState(false);
+  const inputs = useMemo(() => conversationInput(log.request), [log.request]);
   const currentInputs = currentConversationInput(inputs);
-  const visibleInputs = fullContext ? inputs : currentInputs;
-  const outputs = conversationOutput(log.response);
-  const systemMessages = inputs.filter((message) => ["system", "developer"].includes(message.role));
-  const hasExtraContext = inputs.length > currentInputs.length;
+  const outputs = useMemo(() => conversationOutput(log.response), [log.response]);
   const isIncomplete = log.incomplete || log.result.http_status >= 400;
 
   const copyDialogue = async () => {
     try {
-      await navigator.clipboard.writeText(formatPlainConversation(visibleInputs, outputs));
+      await navigator.clipboard.writeText(formatPlainConversation(currentInputs, outputs));
       setCopied(true);
       toast.success("已复制问答内容");
       setTimeout(() => setCopied(false), 1800);
@@ -161,7 +159,7 @@ export function ConversationRecordView({ log }: { log: FullLogRecord }) {
   return (
     <div className="mx-auto max-w-3xl min-w-0 space-y-6">
       <div className="space-y-5">
-        {visibleInputs.map((message, index) => (
+        {currentInputs.map((message, index) => (
           <MessageTurn key={`in-${index}`} message={message} model={log.model} />
         ))}
         {outputs.length > 0 ? (
@@ -181,7 +179,7 @@ export function ConversationRecordView({ log }: { log: FullLogRecord }) {
         </p>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span>HTTP {log.result.http_status}</span>
           <span>
@@ -190,15 +188,16 @@ export function ConversationRecordView({ log }: { log: FullLogRecord }) {
           <span>{log.result.cost_usd == null ? "计价未知" : `$${log.result.cost_usd.toFixed(6)}`}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1">
-          {hasExtraContext && (
+          {inputs.length > 0 && (
             <Button
               type="button"
               variant="ghost"
               size="sm"
               className="h-7 rounded-full px-2.5 text-xs"
+              aria-expanded={fullContext}
               onClick={() => setFullContext((current) => !current)}
             >
-              {fullContext ? "仅看本轮" : `完整上下文（${inputs.length} 条）`}
+              {fullContext ? "收起模型输入" : `模型输入（${inputs.length} 条）`}
             </Button>
           )}
           <Button
@@ -214,7 +213,14 @@ export function ConversationRecordView({ log }: { log: FullLogRecord }) {
         </div>
       </div>
 
-      <details className="min-w-0 rounded-2xl border border-border/60 bg-muted/15 px-4 py-3">
+      {fullContext && (
+        <section aria-label="模型输入" className="max-h-96 space-y-2 overflow-auto rounded-xl bg-muted/30 p-3">
+          <h4 className="text-xs font-medium text-muted-foreground">模型输入 · 已保存的上下文</h4>
+          {inputs.map((message, index) => <SecondaryMessage key={index} message={message} />)}
+        </section>
+      )}
+
+      <details className="min-w-0" onToggle={(event) => setShowRaw(event.currentTarget.open)}>
         <summary className="cursor-pointer text-xs font-medium text-muted-foreground select-none hover:text-foreground">
           技术详情与原始记录
         </summary>
@@ -234,17 +240,11 @@ export function ConversationRecordView({ log }: { log: FullLogRecord }) {
               保存 Markdown
             </Button>
           </div>
-          {!fullContext && systemMessages.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-muted-foreground">系统提示词</p>
-              {systemMessages.map((message, index) => (
-                <SecondaryMessage key={index} message={message} />
-              ))}
-            </div>
+          {showRaw && (
+            <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-muted/40 p-3 font-mono text-xs leading-5">
+              {JSON.stringify(log, null, 2)}
+            </pre>
           )}
-          <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-background/80 p-3 font-mono text-xs leading-5">
-            {JSON.stringify(log, null, 2)}
-          </pre>
         </div>
       </details>
     </div>

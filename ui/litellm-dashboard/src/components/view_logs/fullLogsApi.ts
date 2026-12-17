@@ -61,8 +61,8 @@ export const fullLogSessionsQueryOptions = (
   queryFn: ({ signal }: { signal?: AbortSignal }) =>
     listFullLogSessions(accessToken, normalizeFullLogFilters(filters), signal),
 });
-export const getFullLog = (accessToken: string, id: string) =>
-  apiClient.get<FullLogRecord>(`/logs/full/${encodeURIComponent(id)}`, { accessToken, cache: "no-store" });
+export const getFullLog = (accessToken: string, id: string, signal?: AbortSignal) =>
+  apiClient.get<FullLogRecord>(`/logs/full/${encodeURIComponent(id)}`, { accessToken, cache: "no-store", signal });
 export const fullLogStorage = (accessToken: string, signal?: AbortSignal) =>
   apiClient.get<components["schemas"]["FullLogStorageStats"]>("/logs/full/storage", { accessToken, signal });
 export const clearFullLogs = (accessToken: string, days: number | null) =>

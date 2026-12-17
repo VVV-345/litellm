@@ -28,7 +28,7 @@
 | [出站代理与 ISP](modules/proxies.md) | Clash 网关、代理目录、可选前置、订阅和探测 | 把入站路由与出站代理混用 |
 | [设置、策略与插件](modules/settings-plugins.md) | 默认值、命名配置、单卡策略、运行时同步、插件清单 | 用全局保存覆盖单卡独立设置 |
 | [日志与共享反馈](modules/observability-feedback.md) | 请求归属、错误及完整日志、反馈 token 和 revision | 自动执行反馈正文或自动部署、关单 |
-| [两类上游同步](modules/upstream-sync.md) | 分析、审阅、晋升、固定源码及适配补丁 | 直接更换线上每张卡的容器 |
+| [上游源码维护](modules/upstream-sync.md) | 手工移植、固定源码及适配补丁 | 直接更换线上每张卡的容器 |
 | [Dashboard 与 API 集成](modules/dashboard-api.md) | 页面装配、管理鉴权、接口契约与缓存 | 复制一套原生 LiteLLM 鉴权、计价或控件 |
 
 ## 三条链路分开看

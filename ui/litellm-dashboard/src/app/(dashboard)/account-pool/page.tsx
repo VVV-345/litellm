@@ -21,7 +21,6 @@ import {
   loadAccountPoolSettingsOverview,
   loadAccountPoolCredentialsPanel,
   loadAccountPoolOnboardingPanel,
-  loadAccountPoolUpstreamSyncPanel,
   loadAccountPoolPluginsPanel,
   loadProxyManagerPanel,
   ACCOUNT_POOL_MODULE_LOADERS,
@@ -30,7 +29,6 @@ import {
 const AccountPoolSettingsOverview = dynamic(loadAccountPoolSettingsOverview, { loading: ModuleLoading });
 const AccountPoolCredentialsPanel = dynamic(loadAccountPoolCredentialsPanel, { loading: ModuleLoading });
 const AccountPoolOnboardingPanel = dynamic(loadAccountPoolOnboardingPanel, { loading: ModuleLoading });
-const AccountPoolUpstreamSyncPanel = dynamic(loadAccountPoolUpstreamSyncPanel, { loading: ModuleLoading });
 const AccountPoolPluginsPanel = dynamic(loadAccountPoolPluginsPanel, { loading: ModuleLoading });
 const ProxyManagerPanel = dynamic(loadProxyManagerPanel, { loading: ModuleLoading });
 
@@ -87,7 +85,6 @@ const POOL_TABS = [
   "credentials",
   "onboarding",
   "proxy-layer",
-  "upstream-sync",
   "settings-overview",
 ];
 const ACCOUNT_POOL_DATA_TABS = new Set(["dashboard", "providers", "credentials"]);
@@ -467,12 +464,6 @@ export default function AccountPoolPage() {
               {t("accountPool.tabs.proxyLayer")}
             </TabsTrigger>
             <TabsTrigger
-              value="upstream-sync"
-              className="h-auto flex-none rounded-lg border-border bg-background px-4 py-2 data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
-            >
-              {t("accountPool.tabs.upstreamSync")}
-            </TabsTrigger>
-            <TabsTrigger
               value="settings-overview"
               className="h-auto flex-none rounded-lg border-border bg-background px-4 py-2 data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
             >
@@ -641,30 +632,6 @@ export default function AccountPoolPage() {
             )}
           </DeferredTabPanel>
 
-          <DeferredTabPanel
-            value="upstream-sync"
-            className="pt-4"
-            active={activeTab === "upstream-sync"}
-            visited={isTabVisited("upstream-sync")}
-          >
-            {accessToken && (
-              <AccountPoolWorkspace
-                title={t("accountPool.pageSections.upstreamSyncTitle")}
-                items={[
-                  {
-                    value: "cliproxyapi",
-                    label: "CLIProxyAPI",
-                    content: <AccountPoolUpstreamSyncPanel accessToken={accessToken} target="cliproxyapi" />,
-                  },
-                  {
-                    value: "litellm",
-                    label: "LiteLLM",
-                    content: <AccountPoolUpstreamSyncPanel accessToken={accessToken} target="litellm" />,
-                  },
-                ]}
-              />
-            )}
-          </DeferredTabPanel>
           <DeferredTabPanel
             value="settings-overview"
             className="pt-4"

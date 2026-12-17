@@ -43,6 +43,15 @@ def test_release_worker_uses_separate_exec_proxy_without_widening_manager_access
     assert "release-socket" not in services["litellm"]["networks"]
 
 
+@pytest.mark.parametrize(
+    "path", ("account-pool/.env.example", "account-pool/docker-compose.manager.yml", "deploy/docker-compose.yml")
+)
+def test_deployment_does_not_request_retired_upstream_settings(path: str) -> None:
+    template: Final = (Path(__file__).parents[2] / path).read_text(encoding="utf-8")
+    assert "ACCOUNT_POOL_MANAGER_TOKEN" in template
+    assert "UPSTREAM_SYNC_" not in template
+
+
 def test_deploy_compose_grants_litellm_host_gateway_for_clash_proxies() -> None:
     compose = yaml.safe_load((Path(__file__).parents[2] / "deploy/docker-compose.yml").read_text(encoding="utf-8"))
     services = compose["services"]
@@ -106,16 +115,16 @@ def test_persisted_json_contract_changes_block_image_only_rollback(changed: str)
 
 def test_non_persistent_api_contract_changes_do_not_block_image_only_rollback() -> None:
     old: Final = (
-        'Target = Literal["cliproxyapi"]\nclass UpstreamSyncView(BaseModel):\n    target: Target = "cliproxyapi"\n'
+        'Target = Literal["cliproxyapi"]\nclass ImageView(BaseModel):\n    target: Target = "cliproxyapi"\n'
     )
     changed: Final = (
         'Target = Literal["cliproxyapi", "litellm"]\n'
-        "class UpstreamSyncView(BaseModel):\n"
+        "class ImageView(BaseModel):\n"
         '    target: Target = "cliproxyapi"\n'
         '    latest_tag: str = ""\n'
     )
-    assert schema_contract(old, "account_pool/upstream_sync.py") == schema_contract(
-        changed, "account_pool/upstream_sync.py"
+    assert schema_contract(old, "account_pool/management_api.py") == schema_contract(
+        changed, "account_pool/management_api.py"
     )
 
 

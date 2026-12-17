@@ -13,6 +13,7 @@ const push = vi.fn();
 const listAccounts = vi.fn();
 const updateAccount = vi.fn();
 const authorizeAccount = vi.fn();
+const submitCallback = vi.fn();
 const reauthorizeAutomation = vi.fn();
 const automationJobs = vi.fn();
 const searchState = { value: "" };
@@ -41,6 +42,7 @@ vi.mock("@/features/account-pool/api/AccountPoolApi", async (original) => ({
   listAccountPoolEnvironments: (...args: unknown[]) => listAccounts(...args),
   updateAccountPoolEnvironment: (...args: unknown[]) => updateAccount(...args),
   authorizeAccountPoolEnvironment: (...args: unknown[]) => authorizeAccount(...args),
+  submitAccountPoolOAuthCallback: (...args: unknown[]) => submitCallback(...args),
   listAccountPoolProxyGateways: async () => [],
   listAccountPoolProxyProfiles: async () => [],
   measureAccountPoolProxyGatewayDelays: (...args: unknown[]) => measureDelays(...args),
@@ -272,11 +274,22 @@ describe("account card local configuration", () => {
     expect(screen.getByRole("textbox", { name: "单账号资料" })).toHaveValue("");
   });
 
-  it("offers manual authorization when the card has no saved login details", async () => {
+  it("keeps the blank-card shortcut off a bound card awaiting reauthorization", async () => {
+    searchState.value = "tab=oauth";
+    listAccounts.mockResolvedValue([
+      { ...environment, status: "awaiting_authorization", proxy_profile_id: "proxy-test", auth_file_bound: true },
+    ]);
+    renderPage();
+    expect(await screen.findByRole("button", { name: "手动重新授权" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: `自动化授权 ${environment.name}` })).not.toBeInTheDocument();
+  });
+
+  it("offers manual reauthorization on the original bound card when no login details are saved", async () => {
     const user = userEvent.setup();
+    const boundCard = { ...environment, auth_file_bound: true, proxy_profile_id: "proxy-test" };
     listAccounts.mockResolvedValue([
       {
-        ...environment,
+        ...boundCard,
         status: "cooling_down",
         automatic_cooldown: true,
         access_token_fallback: {
@@ -289,9 +302,10 @@ describe("account card local configuration", () => {
         },
       },
     ]);
-    const authorizationUrl = "https://example.test/authorize?state=reauth-test";
+    const authorizationUrl =
+      "https://example.test/authorize?state=reauth-test&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback";
     const authorization = {
-      environment: { ...environment, status: "awaiting_authorization", version: 2 },
+      environment: { ...boundCard, status: "awaiting_authorization", version: 2 },
       flow: "browser_oauth",
       authorization_url: authorizationUrl,
       expires_at: "2090-01-01T00:00:00Z",
@@ -305,11 +319,29 @@ describe("account card local configuration", () => {
     await user.click(await screen.findByRole("button", { name: `重新授权 ${environment.name}` }));
 
     const dialog = await screen.findByRole("dialog", { name: "完成账号授权" });
+    expect(within(dialog).queryByRole("button", { name: "浏览器自动化授权" })).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent(`请使用原账号为「${environment.name}」重新授权，无需新建卡片。`);
     expect(within(dialog).getByRole("textbox", { name: "授权链接" })).toHaveValue(authorizationUrl);
     expect(within(dialog).getByRole("textbox", { name: "回调地址" })).toBeEnabled();
     expect(reauthorizeAutomation).toHaveBeenCalledExactlyOnceWith("token", environment.id);
     expect(authorizeAccount).toHaveBeenCalledExactlyOnceWith("token", environment.id);
     expect(dashboardTab).toHaveAttribute("aria-selected", "true");
+
+    const restoredCard = { ...boundCard, version: 3 };
+    submitCallback.mockImplementationOnce(async () => {
+      listAccounts.mockResolvedValue([restoredCard]);
+      return restoredCard;
+    });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "回调地址" }), {
+      target: { value: "http://localhost:1455/auth/callback?state=reauth-test&code=fixture-code" },
+    });
+    await user.click(within(dialog).getByRole("button", { name: "提交回调" }));
+    expect(submitCallback).toHaveBeenCalledExactlyOnceWith("token", environment.id, {
+      state: "reauth-test",
+      code: "fixture-code",
+    });
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(screen.getByTestId(`account-pool-card-${environment.id}`)).toBeVisible();
   });
 
   it("keeps one-click reauthorization on the card page without asking for login details", async () => {
@@ -420,10 +452,19 @@ describe("account card local configuration", () => {
     client.clear();
   });
 
-  it("does not load card data on a tab that does not consume it, then loads it on return", async () => {
+  it("falls back to the dashboard without the retired upstream sync tab", async () => {
     searchState.value = "tab=upstream-sync";
+    renderPage();
+
+    expect(screen.queryByRole("tab", { name: "上游更新" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "仪表盘", selected: true })).toBeVisible();
+    expect(await screen.findByTestId(`account-pool-card-${environment.id}`)).toBeInTheDocument();
+  });
+
+  it("does not load card data on a tab that does not consume it, then loads it on return", async () => {
+    searchState.value = "tab=onboarding";
     const { rerender } = renderPage();
-    expect(screen.getByRole("tab", { name: "上游更新" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "自动化上号", selected: true })).toBeVisible();
     expect(listAccounts).not.toHaveBeenCalled();
     searchState.value = "tab=dashboard";
     rerender(

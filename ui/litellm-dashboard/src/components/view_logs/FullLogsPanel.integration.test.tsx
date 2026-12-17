@@ -194,7 +194,7 @@ describe("FullLogsPanel", () => {
     expect(clearFullLogs).toHaveBeenCalledWith("admin", 7);
   });
 
-  it("keeps all turns reachable and restores the conversation list", async () => {
+  it("opens the session as a chronological thread without repeating prior turns", async () => {
     vi.mocked(listFullLogs).mockResolvedValue({
       items: [log, { ...log, event_id: "event-two", request_id: "request-two" }],
       has_more: false,
@@ -208,14 +208,85 @@ describe("FullLogsPanel", () => {
         unknown_cost_attempts: 0,
       },
     });
+    vi.mocked(getFullLog).mockImplementation(async (_, id) => id === "event-one" ? log : {
+      ...log, event_id: id, request_id: "request-two",
+      request: {
+        instructions: "system instructions",
+        input: [
+          { role: "user", content: "private question" },
+          { role: "assistant", content: "partial answer" },
+          { role: "user", content: "second question" },
+        ],
+      },
+      response: { output: [{ role: "assistant", content: "second answer" }] },
+    });
     const user = userEvent.setup();
     mount();
     await user.click(await screen.findByRole("button", { name: "测试会话" }));
     expect(await screen.findByText("private question")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "展开本轮" }));
-    expect(getFullLog).toHaveBeenLastCalledWith("admin", "event-two");
+    expect(await screen.findByText("second question")).toBeInTheDocument();
+    expect(screen.getAllByText("private question")).toHaveLength(1);
+    expect(screen.getByText("second answer")).toBeInTheDocument();
+    expect(screen.queryByText("system instructions")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /模型输入.*4 条/ }));
+    expect(screen.getByRole("region", { name: "模型输入" })).toHaveTextContent("system instructions");
+    expect(screen.getAllByText("模型输出")).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "收起模型输入" }));
+    expect(screen.queryByText("system instructions")).not.toBeInTheDocument();
+    expect(listFullLogs).toHaveBeenCalledWith("admin", expect.objectContaining({ limit: 5, offset: 0 }));
     await user.click(screen.getByRole("button", { name: "返回列表" }));
     expect(await screen.findByRole("button", { name: "测试会话" })).toBeInTheDocument();
+  });
+
+  it("shows the last attempt once and loads earlier failures only when requested", async () => {
+    vi.mocked(listFullLogs).mockResolvedValue({
+      items: [log, { ...log, attempt: 2, event_id: "retry" }],
+      has_more: false,
+      totals: { requests: 1, attempts: 2, input_tokens: 0, output_tokens: 0,
+        cache_read_input_tokens: 0, cache_creation_input_tokens: 0, unknown_cost_attempts: 0 },
+    });
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "测试会话" }));
+    await screen.findByText("private question");
+    expect(getFullLog).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(getFullLog).mock.calls[0][1]).toBe("retry");
+    await user.click(screen.getByRole("button", { name: /此前尝试/ }));
+    await waitFor(() => expect(getFullLog).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(getFullLog).mock.calls[1][1]).toBe("event-one");
+  });
+
+  it("retries one failed message without reloading the other messages", async () => {
+    vi.mocked(listFullLogs).mockResolvedValue({
+      items: [log, { ...log, event_id: "event-two", request_id: "request-two" }],
+      has_more: false,
+    });
+    vi.mocked(getFullLog).mockRejectedValueOnce(new Error("unavailable"));
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "测试会话" }));
+    await screen.findByText("partial answer");
+    await user.click(await screen.findByRole("button", { name: "重试本条" }));
+    await waitFor(() => expect(screen.getAllByText("partial answer")).toHaveLength(2));
+    expect(vi.mocked(getFullLog).mock.calls.map((call) => call[1])).toEqual(["event-one", "event-two", "event-one"]);
+  });
+
+  it("cancels pending body requests on return and keeps the list page size independent", async () => {
+    vi.mocked(getFullLog).mockImplementation(() => new Promise(() => {}));
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "测试会话" }));
+    await screen.findByText("正在读取对话内容…");
+    const signal = vi.mocked(getFullLog).mock.calls[0][2];
+    expect(signal?.aborted).toBe(false);
+    await chooseSelectOption(user, screen.getByRole("combobox", { name: "每页行数" }), "10");
+    expect(listFullLogs).toHaveBeenLastCalledWith("admin", expect.objectContaining({ limit: 10, offset: 0 }));
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    await waitFor(() => expect(getFullLog).toHaveBeenCalledTimes(2));
+    const nextSignal = vi.mocked(getFullLog).mock.calls[1][2];
+    await user.click(screen.getByRole("button", { name: "返回列表" }));
+    expect(nextSignal?.aborted).toBe(true);
+    expect(await screen.findByRole("combobox", { name: "每页行数" })).toHaveTextContent("50");
   });
 
   it("removes cached conversation bodies when the detail is closed", async () => {

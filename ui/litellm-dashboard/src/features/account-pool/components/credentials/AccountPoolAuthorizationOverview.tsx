@@ -92,7 +92,7 @@ export const AccountPoolAuthorizationOverview = ({
           const awaitingAuthorization = environment.status === "awaiting_authorization" && environment.enabled;
           const proxyReady = Boolean(environment.proxy_profile_id) && !environment.configuration_pending;
           const codexReady = codexOAuth && awaitingAuthorization;
-          const canAutomate = Boolean(onAutomation) && codexReady && proxyReady;
+          const canAutomate = codexReady && proxyReady && !environment.auth_file_bound;
           return (
             <div
               key={environment.id}

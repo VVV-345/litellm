@@ -38,7 +38,7 @@ const actionTitles: Record<ReleaseAction["action"], string> = {
 };
 const jobLabels = {
   queued: "accountPool.releaseManagement.queued",
-  running: "accountPool.upstreamSync.states.running",
+  running: "accountPool.releaseManagement.running",
   succeeded: "accountPool.managerLogs.states.completed",
   failed: "accountPool.releaseManagement.failed",
   recovered: "accountPool.releaseManagement.switchFailedOriginalVersionRestored",

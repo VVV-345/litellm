@@ -77,11 +77,11 @@ def test_release_tags_wait_for_all_image_builds() -> None:
     assert any("test_proxy_gateways.py" in command for command in pytest_commands)
     assert any("test_proxy_configuration.py" in command for command in pytest_commands)
     assert any("account_pool/test_upstream_sync.py" in command for command in pytest_commands)
-    assert any("test_account_pool_endpoints.py" in command for command in pytest_commands)
     assert any(
-        "AccountPoolUpstreamSyncPanel.test.tsx" in command and "AccountPoolSettingsOverview.test.tsx" in command
+        "test_account_pool_endpoints.py::test_retired_upstream_routes_are_not_exposed" in command
         for command in pytest_commands
     )
+    assert any("AccountPoolSettingsOverview.test.tsx" in command for command in pytest_commands)
     assert any("AccountPoolOnboardingPanel.integration.test.tsx" in command for command in pytest_commands)
     assert any("ProxyManagerPanel.integration.test.tsx" in command for command in pytest_commands)
     assert any("AccountPoolManagementApi.test.ts" in command for command in pytest_commands)

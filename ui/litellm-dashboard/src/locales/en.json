@@ -6850,6 +6850,8 @@
       "restoreApplicationAndDatabaseSnapshots": "Restore application and database snapshots",
       "confirmUpgradeOfSelectedCards": "Confirm upgrade of selected cards",
       "queued": "Queued",
+      "running": "Running",
+      "checksPassed": "Checks passed",
       "failed": "Failed",
       "switchFailedOriginalVersionRestored": "Switch failed; original version restored",
       "taskInterrupted": "Task interrupted",
@@ -7299,6 +7301,7 @@
     "deleting": "Deleting...",
     "create": {
       "authorizationTitle": "Complete account authorization",
+      "reauthorizationDescription": "Use the original account to reauthorize “{{name}}”. You don’t need to create a new card.",
       "authorizationCompleted": "Account authorization completed",
       "title": "Create account pool environment",
       "authorizationDescription": "Browser OAuth: run the SSH tunnel first, then open the authorization link. Device code: open the link and authorize. The page refreshes the environment status automatically after authorization completes.",
@@ -7592,8 +7595,7 @@
       "accounts": "Account management",
       "proxyLayer": "Proxy layer",
       "logs": "Operation and error logs",
-      "plugins": "Plugins",
-      "upstreamSync": "Upstream updates"
+      "plugins": "Plugins"
     },
     "providers": {
       "title": "AI provider families",
@@ -8257,99 +8259,6 @@
         "metadata": "Written to auth or runtime config and read by CLIProxyAPI"
       }
     },
-    "upstreamSync": {
-      "title": "{{target}} upstream updates",
-      "versionStatus": "Version status",
-      "updateAvailable": "Update available",
-      "upToDate": "No release newer than baseline",
-      "currentVersion": "Configured upstream baseline",
-      "latestVersion": "Latest official release",
-      "fixedBranch": "Compatibility branch",
-      "reportState": "Latest result",
-      "checkUpdates": "Check for updates",
-      "analyze": "Test merge compatibility",
-      "codexReview": "Download Codex review task",
-      "authorizationMissing": "Checking public releases works now. Configure a fine-grained GitHub token with Actions write access before running tests or promotion.",
-      "compatibilityReport": "Compatibility report",
-      "waitingForReport": "The workflow is queued or running. This page checks the fixed branch every 10 seconds.",
-      "targetTag": "Target: {{tag}}",
-      "updatedAt": "Updated: {{time}}",
-      "baseCommit": "Base commit: {{sha}}",
-      "candidateCommit": "Candidate commit: {{sha}}",
-      "conflicts": "Conflicting files",
-      "failedSteps": "Failed checks",
-      "openRelease": "Open official release",
-      "openWorkflow": "Open GitHub Actions run",
-      "analysisQueued": "Compatibility analysis queued",
-      "reviewDownloaded": "Codex review task downloaded",
-      "loadFailed": "Unable to check {{target}} upstream updates",
-      "rateLimited": "GitHub rate limit reached while checking {{target}}. Retry later or ask an administrator to configure this module's dedicated GitHub Token.",
-      "states": {
-        "idle": "Not checked",
-        "queued": "Queued",
-        "running": "Running",
-        "conflict": "Merge conflict",
-        "failed": "Checks failed",
-        "passed": "Checks passed",
-        "promoted": "Promoted",
-        "pr_created": "PR created"
-      },
-      "baselineNote": "This is only the configured upstream baseline, not the business commit or running image version. Check deployment state in version management.",
-      "sourceRepository": "Official source",
-      "forkRepository": "Fork repository",
-      "productionBranch": "Business target branch",
-      "workflowRef": "Workflow ref",
-      "openPullRequest": "View update PR",
-      "staleReport": "The business branch changed. Run compatibility checks again.",
-      "issues": {
-        "token_missing": "This module has no GitHub token; public releases remain visible.",
-        "production_branch_missing": "Business branch is missing or inaccessible.",
-        "sync_branch_missing": "Compatibility branch is missing or inaccessible; complete the documented setup.",
-        "workflow_missing": "Workflow is missing on the execution ref or inaccessible.",
-        "workflow_not_registered": "Workflow is unregistered or disabled; check the default branch and Actions settings.",
-        "configuration_unavailable": "Configuration could not be verified; check network, token permissions and GitHub rate limits."
-      },
-      "cliproxyapi": {
-        "description": "Check router-for-me/CLIProxyAPI releases, validate Go and fork adaptations on codex/upstream-sync, then revalidate before promotion to that repository’s main.",
-        "promote": "Merge validated update",
-        "safetyNote": "Analysis updates only the CLIProxyAPI compatibility branch. Promotion updates VVV-345/CLIProxyAPI main and builds cliproxyapi; replacing account containers is separate.",
-        "confirmPromotionTitle": "Merge the validated upstream update?",
-        "confirmPromotionDescription": "This reruns all checks for {{tag}}, updates the fork main branch only if they pass, and starts the CLIProxyAPI image build. It does not update the running server containers.",
-        "confirmPromotion": "Merge and build",
-        "promotionQueued": "Promotion validation queued",
-        "stateDescriptions": {
-          "idle": "No compatibility analysis has been started.",
-          "queued": "The compatibility workflow is waiting to run.",
-          "running": "The compatibility workflow is running.",
-          "conflict": "Upstream conflicts with fork changes; the business branch is unchanged. Repair the compatibility branch using the review task.",
-          "failed": "Checks failed; the business branch is unchanged. Inspect the failed steps.",
-          "passed": "The fixed branch contains the official release and passed the full Go test and build checks.",
-          "promoted": "The validated branch was merged into main and the CLIProxyAPI image build was started. Server deployment is still separate.",
-          "pr_created": "Update PR created; it has not been merged or deployed."
-        }
-      },
-      "litellm": {
-        "description": "Check BerriAI/litellm releases against CLIProxyAPI分支 on codex/litellm-upstream-sync. Validate account-pool compatibility before creating an update PR.",
-        "promote": "Create update PR",
-        "safetyNote": "Analysis and PR creation do not modify the business branch. Merging builds LiteLLM, Manager and Browser Worker images. Deployment depends on server settings and does not update CLIProxyAPI.",
-        "confirmPromotionTitle": "Create a PR for the validated LiteLLM update?",
-        "confirmPromotionDescription": "Revalidate {{tag}} and the business baseline, then create a PR targeting CLIProxyAPI分支 without merging. Published images may be picked up by enabled auto-deployment; check deployment settings first.",
-        "confirmPromotion": "Create PR",
-        "promotionQueued": "Revalidation before PR creation is queued",
-        "stateDescriptions": {
-          "idle": "No compatibility analysis has been started.",
-          "queued": "The compatibility workflow is waiting to run.",
-          "running": "The compatibility workflow is running.",
-          "conflict": "Upstream conflicts with fork changes; the business branch is unchanged. Repair the compatibility branch using the review task.",
-          "failed": "Checks failed; the business branch is unchanged. Inspect the failed steps.",
-          "passed": "Configured Python, account-pool boundary, UI and image build checks passed. Live service and migration acceptance is still required before deployment.",
-          "promoted": "A historical update was promoted. Verify build and deployment state separately.",
-          "pr_created": "Update PR created; it has not been merged or deployed."
-        }
-      },
-      "openActions": "Open GitHub Actions",
-      "stopTracking": "Stop waiting here (does not cancel the run)"
-    },
     "logs": {
       "description": "Management and model request events, including channel, card, actual account, request time, failure reason, and retry chain",
       "card_id": "Card",
@@ -8733,8 +8642,7 @@
       "cpaImport": "CPA file import",
       "sub2apiImport": "Sub2API file import",
       "twoFactorOAuth": "2FA / OAuth authorization",
-      "runtimePlugins": "Runtime plugins",
-      "upstreamSyncTitle": "Upstream sync"
+      "runtimePlugins": "Runtime plugins"
     },
     "managerLogs": {
       "title": "Manager logs",

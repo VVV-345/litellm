@@ -2684,6 +2684,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/account_pool/reference-prices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Reference Prices */
+        get: operations["get_reference_prices_account_pool_reference_prices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/account_pool/reference-prices/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refresh Reference Prices */
+        post: operations["refresh_reference_prices_account_pool_reference_prices_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/account_pool/releases": {
         parameters: {
             query?: never;
@@ -2883,142 +2917,6 @@ export interface paths {
         put?: never;
         /** Rollback Settings */
         post: operations["rollback_settings_account_pool_settings_rollback_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/account_pool/upstream-sync": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Upstream Sync Status */
-        get: operations["upstream_sync_status_account_pool_upstream_sync_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/account_pool/upstream-sync/analyze": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Analyze Upstream */
-        post: operations["analyze_upstream_account_pool_upstream_sync_analyze_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/account_pool/upstream-sync/codex-review": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Codex Review Package */
-        get: operations["codex_review_package_account_pool_upstream_sync_codex_review_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/account_pool/upstream-sync/litellm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Litellm Upstream Sync Status */
-        get: operations["litellm_upstream_sync_status_account_pool_upstream_sync_litellm_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/account_pool/upstream-sync/litellm/analyze": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Analyze Litellm Upstream */
-        post: operations["analyze_litellm_upstream_account_pool_upstream_sync_litellm_analyze_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/account_pool/upstream-sync/litellm/codex-review": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Litellm Codex Review Package */
-        get: operations["litellm_codex_review_package_account_pool_upstream_sync_litellm_codex_review_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/account_pool/upstream-sync/litellm/promote": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Promote Litellm Upstream */
-        post: operations["promote_litellm_upstream_account_pool_upstream_sync_litellm_promote_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/account_pool/upstream-sync/promote": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Promote Upstream */
-        post: operations["promote_upstream_account_pool_upstream_sync_promote_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -25506,7 +25404,7 @@ export interface components {
              * In Flight
              * @default 0
              */
-            in_flight?: number;
+            in_flight: number;
             /** Last Error */
             last_error: string | null;
             /** Manual Cooldown */
@@ -25554,6 +25452,11 @@ export interface components {
             proxy_mode: "default_gateway" | "profile";
             /** Proxy Profile Id */
             proxy_profile_id: string | null;
+            /**
+             * Published Prices
+             * @default []
+             */
+            published_prices: components["schemas"]["AccountPoolPublishedModelPrice"][];
             quota: components["schemas"]["AccountPoolQuotaSnapshot"];
             /**
              * Status
@@ -25570,11 +25473,6 @@ export interface components {
             updated_at: string;
             /** Version */
             version: number;
-            /**
-             * Published Prices
-             * @default []
-             */
-            published_prices: components["schemas"]["AccountPoolPublishedModelPrice"][];
         };
         /** AccountPoolGatewayFrontBinding */
         AccountPoolGatewayFrontBinding: {
@@ -26236,6 +26134,17 @@ export interface components {
             /** Window Minutes */
             window_minutes: number;
         };
+        /** AccountPoolReferencePricesView */
+        AccountPoolReferencePricesView: {
+            /** Fetched At */
+            fetched_at?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+            /** Snapshot */
+            snapshot?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+        };
         /** AccountPoolRefreshCredentialRequest */
         AccountPoolRefreshCredentialRequest: {
             /**
@@ -26617,12 +26526,12 @@ export interface components {
             quota_snapshot_max_age: number;
             /**
              * Quota Switch Preview Model
-             * @default false
+             * @default true
              */
             quota_switch_preview_model: boolean;
             /**
              * Quota Switch Project
-             * @default false
+             * @default true
              */
             quota_switch_project: boolean;
             /**
@@ -28196,7 +28105,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "cancel" | "retry" | "takeover" | "resume" | "reconcile";
+            action: "cancel" | "retry" | "takeover" | "resume" | "reconcile" | "abort";
         };
         /** BindingPoolView */
         BindingPoolView: {
@@ -29928,17 +29837,6 @@ export interface components {
              * @default false
              */
             responses_compact_enabled: boolean;
-        };
-        /** CodexReviewPackage */
-        CodexReviewPackage: {
-            /** Branch */
-            branch: string;
-            /** Content */
-            content: string;
-            /** Filename */
-            filename: string;
-            /** Target Tag */
-            target_tag?: string | null;
         };
         /** CommonSettingsProfile */
         CommonSettingsProfile: {
@@ -40732,12 +40630,12 @@ export interface components {
         QuotaSettingsValues: {
             /**
              * Quota Switch Preview Model
-             * @default false
+             * @default true
              */
             quota_switch_preview_model: boolean;
             /**
              * Quota Switch Project
-             * @default false
+             * @default true
              */
             quota_switch_project: boolean;
         };
@@ -40792,6 +40690,11 @@ export interface components {
         /** RebindingScriptUpdate */
         RebindingScriptUpdate: {
             package: components["schemas"]["LoginScriptPackage"] | null;
+            /**
+             * Publisher Key
+             * Format: password
+             */
+            publisher_key: string;
         };
         /** ReconcilerStatus */
         ReconcilerStatus: {
@@ -41988,7 +41891,7 @@ export interface components {
             backoff_ms: number;
             /**
              * Fallback Enabled
-             * @default false
+             * @default true
              */
             fallback_enabled: boolean;
             /**
@@ -42028,16 +41931,19 @@ export interface components {
             /**
              * Retryable Statuses
              * @default [
+             *       408,
              *       429,
+             *       500,
              *       502,
              *       503,
-             *       504
+             *       504,
+             *       529
              *     ]
              */
             retryable_statuses: number[];
             /**
              * Session Affinity
-             * @default false
+             * @default true
              */
             session_affinity: boolean;
             /**
@@ -45183,130 +45089,6 @@ export interface components {
             user_id?: string | null;
             /** User Role */
             user_role?: ("proxy_admin" | "proxy_admin_viewer" | "internal_user" | "internal_user_viewer") | null;
-        };
-        /** UpstreamSyncDispatch */
-        UpstreamSyncDispatch: {
-            /**
-             * Action
-             * @enum {string}
-             */
-            action: "analyze" | "promote";
-            /**
-             * Request Id
-             * Format: uuid
-             */
-            request_id: string;
-            /**
-             * State
-             * @default queued
-             * @constant
-             */
-            state: "queued";
-            /** Target Tag */
-            target_tag: string;
-        };
-        /** UpstreamSyncReport */
-        UpstreamSyncReport: {
-            /**
-             * Action
-             * @default none
-             * @enum {string}
-             */
-            action: "none" | "analyze" | "promote";
-            /** Base Sha */
-            base_sha?: string | null;
-            /** Candidate Sha */
-            candidate_sha?: string | null;
-            /**
-             * Conflict Files
-             * @default []
-             */
-            conflict_files: string[];
-            /**
-             * Failed Steps
-             * @default []
-             */
-            failed_steps: string[];
-            /**
-             * Message
-             * @default
-             */
-            message: string;
-            /** Pull Request Url */
-            pull_request_url?: string | null;
-            /** Request Id */
-            request_id?: string | null;
-            /**
-             * Schema Version
-             * @default 1
-             * @constant
-             */
-            schema_version: 1;
-            /** Session Id */
-            session_id?: string | null;
-            /**
-             * State
-             * @default idle
-             * @enum {string}
-             */
-            state: "idle" | "queued" | "running" | "conflict" | "failed" | "passed" | "promoted" | "pr_created";
-            /** Target Sha */
-            target_sha?: string | null;
-            /** Target Tag */
-            target_tag?: string | null;
-            /** Updated At */
-            updated_at?: string | null;
-            /** Workflow Url */
-            workflow_url?: string | null;
-        };
-        /** UpstreamSyncView */
-        UpstreamSyncView: {
-            /**
-             * Configuration Issues
-             * @default []
-             */
-            configuration_issues: string[];
-            /** Current Tag */
-            current_tag: string;
-            /** Dispatch Configured */
-            dispatch_configured: boolean;
-            /** Fork Repository */
-            fork_repository: string;
-            /**
-             * Latest Release Url
-             * Format: uri
-             */
-            latest_release_url: string;
-            /** Latest Tag */
-            latest_tag: string;
-            /**
-             * Production Branch
-             * @default main
-             */
-            production_branch: string;
-            report: components["schemas"]["UpstreamSyncReport"];
-            /**
-             * Report Stale
-             * @default false
-             */
-            report_stale: boolean;
-            /** Sync Branch */
-            sync_branch: string;
-            /**
-             * Target
-             * @default cliproxyapi
-             * @enum {string}
-             */
-            target: "cliproxyapi" | "litellm";
-            /** Update Available */
-            update_available: boolean;
-            /** Upstream Repository */
-            upstream_repository: string;
-            /**
-             * Workflow Ref
-             * @default main
-             */
-            workflow_ref: string;
         };
         /** UsageAIChatRequest */
         UsageAIChatRequest: {
@@ -51567,6 +51349,46 @@ export interface operations {
             };
         };
     };
+    get_reference_prices_account_pool_reference_prices_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountPoolReferencePricesView"];
+                };
+            };
+        };
+    };
+    refresh_reference_prices_account_pool_reference_prices_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountPoolReferencePricesView"];
+                };
+            };
+        };
+    };
     view_account_pool_releases_get: {
         parameters: {
             query?: never;
@@ -51911,190 +51733,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    upstream_sync_status_account_pool_upstream_sync_get: {
-        parameters: {
-            query?: {
-                request_id?: string | null;
-                refresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UpstreamSyncView"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    analyze_upstream_account_pool_upstream_sync_analyze_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UpstreamSyncDispatch"];
-                };
-            };
-        };
-    };
-    codex_review_package_account_pool_upstream_sync_codex_review_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CodexReviewPackage"];
-                };
-            };
-        };
-    };
-    litellm_upstream_sync_status_account_pool_upstream_sync_litellm_get: {
-        parameters: {
-            query?: {
-                request_id?: string | null;
-                refresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UpstreamSyncView"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    analyze_litellm_upstream_account_pool_upstream_sync_litellm_analyze_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UpstreamSyncDispatch"];
-                };
-            };
-        };
-    };
-    litellm_codex_review_package_account_pool_upstream_sync_litellm_codex_review_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CodexReviewPackage"];
-                };
-            };
-        };
-    };
-    promote_litellm_upstream_account_pool_upstream_sync_litellm_promote_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UpstreamSyncDispatch"];
-                };
-            };
-        };
-    };
-    promote_upstream_account_pool_upstream_sync_promote_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UpstreamSyncDispatch"];
                 };
             };
         };

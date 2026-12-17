@@ -1,4 +1,4 @@
-/** 本文件展示按会话 ID 索引的完整对话记录，正文只在用户展开时按需加载。 */
+/** 本文件展示按会话 ID 索引的完整对话记录，进入会话后按页读取正文。 */
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -13,7 +13,6 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/lib/toast";
@@ -35,21 +34,77 @@ import { LogAutoRefresh } from "./LogAutoRefresh";
 
 const formatCount = (value: number | null | undefined) => (value == null ? "0" : value.toLocaleString());
 
-function logStatus(log: FullLogSummary): string {
-  if (log.incomplete) return "未完成";
-  return log.truncated ? "已截断" : "已保存";
+function groupAttempts(items: FullLogSummary[]) {
+  const groups = new Map<string, FullLogSummary[]>();
+  for (const item of items) {
+    const group = groups.get(item.request_id);
+    if (group) group.push(item);
+    else groups.set(item.request_id, [item]);
+  }
+  return Array.from(groups.values(), (group) => group.sort((a, b) => a.attempt - b.attempt));
+}
+
+function ConversationTurn({
+  attempts,
+  accessToken,
+  cardName,
+}: {
+  attempts: FullLogSummary[];
+  accessToken: string;
+  cardName: (id: string) => string;
+}) {
+  const [showAttempts, setShowAttempts] = useState(false);
+  const latest = attempts[attempts.length - 1];
+  return (
+    <section className="min-w-0 space-y-4 py-6 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <time dateTime={latest.started_at}>{new Date(latest.started_at).toLocaleString()}</time>
+        <span>{cardName(latest.card_id)}</span>
+        {latest.attempt > 1 && <span>第 {latest.attempt} 次尝试</span>}
+        {attempts.length > 1 && (
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="h-6 px-0 text-xs"
+            aria-expanded={showAttempts}
+            onClick={() => setShowAttempts(!showAttempts)}
+          >
+            {showAttempts ? "收起" : "查看"}此前尝试（{attempts.length - 1}）
+          </Button>
+        )}
+      </div>
+      {showAttempts && attempts.slice(0, -1).map((log) => (
+        <div key={log.event_id} className="space-y-3 border-l-2 pl-4">
+          <p className="text-xs text-muted-foreground">
+            第 {log.attempt} 次尝试 · {cardName(log.card_id)} · HTTP {log.result.http_status}
+          </p>
+          <FullLogContent accessToken={accessToken} eventId={log.event_id} />
+        </div>
+      ))}
+      <FullLogContent accessToken={accessToken} eventId={latest.event_id} />
+    </section>
+  );
 }
 
 export function FullLogContent({ accessToken, eventId }: { accessToken: string; eventId: string }) {
   const query = useQuery({
     queryKey: ["logs", "full-body", accessToken, eventId],
-    queryFn: () => getFullLog(accessToken, eventId),
+    queryFn: ({ signal }) => getFullLog(accessToken, eventId, signal),
+    refetchOnWindowFocus: false,
     gcTime: 0,
     structuralSharing: false,
     retry: false,
   });
   if (query.isPending) return <p role="status" className="py-4 text-sm text-muted-foreground">正在读取对话内容…</p>;
-  if (query.isError) return <p role="alert" className="py-4 text-sm text-destructive">完整日志未保存、已清理或暂时不可用</p>;
+  if (query.isError) {
+    return (
+      <p role="alert" className="py-4 text-sm text-destructive">
+        完整日志未保存、已清理或暂时不可用
+        <Button variant="link" onClick={() => void query.refetch()}>重试本条</Button>
+      </p>
+    );
+  }
   return <ConversationRecordView log={query.data} />;
 }
 
@@ -101,11 +156,11 @@ export function FullLogsPanel({
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<FullLogSession | null>(null);
   const [detailOffset, setDetailOffset] = useState(0);
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const pageSize = filters.limit ?? 50;
+  const [detailSize, setDetailSize] = useState(5);
+  const pageSize = selected ? detailSize : filters.limit ?? 50;
   const offset = selected ? detailOffset : filters.offset ?? 0;
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const refreshPaused = offset > 0 || expanded !== null || selected !== null || Boolean(filters.occurred_to);
+  const refreshPaused = offset > 0 || selected !== null || Boolean(filters.occurred_to);
   const refreshInterval = getLiveTailRefetchInterval(autoRefresh && !refreshPaused, 0);
 
   const cardName = (cardId: string) => environments.find((item) => item.id === cardId)?.name ?? cardId;
@@ -131,7 +186,6 @@ export function FullLogsPanel({
     setResultFilter("all");
     setFrom("");
     setTo("");
-    setExpanded(null);
   };
 
   const detailFilters: FullLogFilters = {
@@ -140,7 +194,7 @@ export function FullLogsPanel({
     session_id: selected?.session_id ?? undefined,
     request_id: selected && !selected.session_id ? selected.request_id : undefined,
     offset: detailOffset,
-    limit: pageSize,
+    limit: detailSize,
   };
 
   const sessionsQuery = useQuery({
@@ -152,6 +206,7 @@ export function FullLogsPanel({
     enabled: selected !== null,
   });
   const query = selected ? recordsQuery : sessionsQuery;
+  const counts = recordsQuery.data?.totals ?? selected;
   const storage = useQuery({
     queryKey: ["logs", "full-log-storage", accessToken],
     queryFn: () => fullLogStorage(accessToken),
@@ -182,19 +237,20 @@ export function FullLogsPanel({
       occurred_to: to ? new Date(to).toISOString() : undefined,
       offset: 0,
     });
-    setExpanded(null);
   };
 
   const openSession = (log: FullLogSession) => {
     setSelected(log);
     setDetailOffset(0);
-    setExpanded(log.event_id);
   };
 
   const changePageSize = (limit: number) => {
-    setDetailOffset(0);
-    setFilters({ ...filters, limit, offset: 0 });
-    setExpanded(null);
+    if (selected) {
+      setDetailOffset(0);
+      setDetailSize(limit);
+    } else {
+      setFilters({ ...filters, limit, offset: 0 });
+    }
   };
 
   const clear = async () => {
@@ -208,7 +264,6 @@ export function FullLogsPanel({
     try {
       const result = await clearFullLogs(accessToken, days === "all" ? null : Number(days));
       toast.success(`已清理 ${result.deleted} 条完整日志`);
-      setExpanded(null);
       setSelected(null);
       setFilters({ ...filters, offset: 0 });
       await Promise.all([sessionsQuery.refetch(), storage.refetch()]);
@@ -230,10 +285,7 @@ export function FullLogsPanel({
               variant="ghost"
               size="sm"
               className="h-8 rounded-full px-3 text-sm"
-              onClick={() => {
-                setSelected(null);
-                setExpanded(null);
-              }}
+              onClick={() => setSelected(null)}
             >
               <ArrowLeft className="size-4" />
               返回列表
@@ -329,19 +381,20 @@ export function FullLogsPanel({
 
       {/* 会话阅读页头 */}
       {selected && (
-        <header className="mx-auto max-w-3xl space-y-2 border-b border-border/70 pb-4">
+        <header className="mx-auto max-w-3xl space-y-2 [overflow-wrap:anywhere]">
           <h3 className="text-lg font-medium text-foreground">
             {selected.session_title || `对话 · ${new Date(selected.started_at).toLocaleString()}`}
           </h3>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 font-mono text-foreground/80">
+            <span className="inline-flex min-w-0 items-center gap-1 font-mono">
               <Hash className="size-3" />
               {selected.session_id ?? selected.request_id}
             </span>
             <span className="rounded-full bg-muted/70 px-2.5 py-0.5">{scopeLabel}</span>
-            <span>
-              {recordsQuery.data?.totals?.requests ?? selected.requests} 轮对话
-            </span>
+            <span>{counts?.requests} 轮对话</span>
+            {counts && counts.attempts > counts.requests && (
+              <span>共 {counts.attempts} 次尝试，按尝试分页</span>
+            )}
           </div>
         </header>
       )}
@@ -375,7 +428,7 @@ export function FullLogsPanel({
             return (
               <article
                 key={log.event_id}
-                className="group relative flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-muted/35"
+                className="group relative flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/35"
               >
                 <div className="min-w-0 flex-1 space-y-2">
                   <button
@@ -387,16 +440,16 @@ export function FullLogsPanel({
                   </button>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <span
-                      className="inline-flex max-w-md items-center gap-1 truncate rounded-full bg-muted px-2.5 py-0.5 font-mono text-[11px] text-foreground/80"
+                      className="inline-flex min-w-0 items-center gap-1 font-mono text-[11px] [overflow-wrap:anywhere]"
                       title={log.session_id ?? log.request_id}
                     >
                       <Hash className="size-3 shrink-0 opacity-70" />
                       {log.session_id ? log.session_id : `单次请求 · ${log.request_id}`}
                     </span>
-                    <span className="rounded-full bg-blue-500/8 px-2.5 py-0.5 text-blue-700 dark:bg-blue-400/15 dark:text-blue-300">
+                    <span className="truncate text-foreground/80">
                       {cardName(log.card_id)}
                     </span>
-                    <span className="rounded-full bg-muted/70 px-2.5 py-0.5">{log.model}</span>
+                    <span className="truncate">{log.model}</span>
                     <span>
                       {log.requests} 轮{log.attempts > log.requests ? ` · ${log.attempts} 次尝试` : ""}
                     </span>
@@ -412,55 +465,16 @@ export function FullLogsPanel({
         </div>
       )}
 
-      {/* 会话内容阅读流（符合人类阅读习惯） */}
       {selected && !!recordsQuery.data?.items.length && (
-        <div className="mx-auto max-w-3xl space-y-4">
-          {recordsQuery.data.items.map((log, index) => {
-            const isOpen = expanded === log.event_id;
-            return (
-              <section
-                key={log.event_id}
-                className="min-w-0 rounded-2xl border border-border/70 bg-card transition-colors"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span className="font-medium text-foreground">第 {offset + index + 1} 轮</span>
-                    <span>·</span>
-                    <span className="rounded-full bg-muted px-2 py-0.5 text-foreground/80">
-                      {cardName(log.card_id)}
-                    </span>
-                    <span>{log.model}</span>
-                    <span>·</span>
-                    <span>{new Date(log.started_at).toLocaleString()}</span>
-                    {log.attempt > 1 && (
-                      <Badge variant="outline" className="h-5 rounded-full px-2 text-[11px]">
-                        重试 #{log.attempt}
-                      </Badge>
-                    )}
-                    {log.incomplete && (
-                      <Badge variant="destructive" className="h-5 rounded-full px-2 text-[11px]">
-                        {logStatus(log)}
-                      </Badge>
-                    )}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 rounded-full px-3 text-xs"
-                    onClick={() => setExpanded(isOpen ? null : log.event_id)}
-                  >
-                    {isOpen ? "收起本轮" : "展开本轮"}
-                  </Button>
-                </div>
-                {isOpen && (
-                  <div className="border-t border-border/60 px-5 py-5">
-                    <FullLogContent accessToken={accessToken} eventId={log.event_id} />
-                  </div>
-                )}
-              </section>
-            );
-          })}
+        <div className="mx-auto max-w-3xl divide-y divide-border/60 border-t border-border/60">
+          {groupAttempts(recordsQuery.data.items).map((attempts) => (
+            <ConversationTurn
+              key={attempts[attempts.length - 1].event_id}
+              attempts={attempts}
+              accessToken={accessToken}
+              cardName={cardName}
+            />
+          ))}
         </div>
       )}
 
@@ -468,13 +482,13 @@ export function FullLogsPanel({
         <DataTablePagination
           page={Math.floor(offset / pageSize)}
           pageSize={pageSize}
-          rowCount={selected ? recordsQuery.data?.totals?.attempts ?? 0 : sessionsQuery.data?.total ?? 0}
+          pageSizeOptions={selected ? [5, 10, 15] : undefined}
+          rowCount={selected ? counts?.attempts ?? 0 : sessionsQuery.data?.total ?? 0}
           showPageJump
           isLoading={query.isPending}
           onPageChange={(page) => {
             if (selected) setDetailOffset(page * pageSize);
             else setFilters({ ...filters, offset: page * pageSize });
-            setExpanded(null);
           }}
           onPageSizeChange={changePageSize}
         />

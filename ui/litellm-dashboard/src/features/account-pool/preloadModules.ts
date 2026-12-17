@@ -15,10 +15,6 @@ export const loadAccountPoolQuotaPanel = () =>
   import("@/features/account-pool/components/dashboard/AccountPoolQuotaPanel").then(
     (module) => module.AccountPoolQuotaPanel,
   );
-export const loadAccountPoolUpstreamSyncPanel = () =>
-  import("@/features/account-pool/components/upstream/AccountPoolUpstreamSyncPanel").then(
-    (module) => module.AccountPoolUpstreamSyncPanel,
-  );
 export const loadAccountPoolPluginsPanel = () =>
   import("@/features/account-pool/components/plugins/AccountPoolPluginsPanel").then(
     (module) => module.AccountPoolPluginsPanel,
@@ -46,7 +42,6 @@ export const ACCOUNT_POOL_MODULE_LOADERS = [
   loadAccountPoolSettingsOverview,
   loadAccountPoolOnboardingPanel,
   loadProxyManagerPanel,
-  loadAccountPoolUpstreamSyncPanel,
   loadAccountPoolPluginsPanel,
   loadAccountPoolCreateDialog,
 ];

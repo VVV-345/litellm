@@ -81,7 +81,6 @@ from account_pool.repository import (
 from account_pool.service import EnvironmentService
 from account_pool.settings import AccountPoolSettings, PostgresAccountPoolSettingsRepository
 from account_pool.shared.secrets import EnvironmentSecretDeriver
-from account_pool.upstream_sync import GitHubUpstreamSyncService
 
 _LOGGER: Final = logging.getLogger(__name__)
 
@@ -107,8 +106,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     log_repository: Final = PostgresErrorLogRepository(resolved.database_url)
     logs: Final = ErrorLogService(log_repository, resolved.log_retention_days, settings_repository)
     manager_logs: Final = ManagerLogs(log_repository, environments)
-    upstream_sync: Final = GitHubUpstreamSyncService(resolved)
-    litellm_upstream_sync: Final = GitHubUpstreamSyncService(resolved, target="litellm")
     secrets: Final = EnvironmentSecretDeriver(resolved.secret_seed)
     proxy_catalog_repository: Final = PostgresProxyCatalogRepository(
         resolved.database_url, ProxyCatalogCipher(secrets)
@@ -356,8 +353,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     continue
             if controller is not None:
                 await controller.aclose()
-            await upstream_sync.close()
-            await litellm_upstream_sync.close()
             await cooldown_client.close()
             await reset_http.aclose()
             await automation_http.aclose()
@@ -406,8 +401,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             plugins=plugin_service,
             sync_settings=sync_global_settings,
             sync_policy=service.sync_policy,
-            upstream_sync=upstream_sync,
-            litellm_upstream_sync=litellm_upstream_sync,
             quota_scheduler=quota_scheduler,
             auth_refresh_scheduler=auth_refresh_scheduler,
             proxy_profiles=profiles,

@@ -17353,6 +17353,20 @@
               "title": "Available Models",
               "type": "array"
             },
+            "catalog_providers": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Catalog Providers"
+            },
             "channel": {
               "default": "cliproxyapi",
               "enum": [
@@ -17448,6 +17462,12 @@
               "title": "Id",
               "type": "string"
             },
+            "in_flight": {
+              "default": 0,
+              "minimum": 0.0,
+              "title": "In Flight",
+              "type": "integer"
+            },
             "last_error": {
               "anyOf": [
                 {
@@ -17470,6 +17490,17 @@
               },
               "title": "Model Cooldowns",
               "type": "array"
+            },
+            "model_prefix": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Prefix"
             },
             "model_quotas": {
               "default": [],
@@ -17533,6 +17564,14 @@
                 }
               ],
               "title": "Proxy Profile Id"
+            },
+            "published_prices": {
+              "default": [],
+              "items": {
+                "$ref": "#/components/schemas/AccountPoolPublishedModelPrice"
+              },
+              "title": "Published Prices",
+              "type": "array"
             },
             "quota": {
               "$ref": "#/components/schemas/AccountPoolQuotaSnapshot"
@@ -17637,6 +17676,55 @@
             "quota"
           ],
           "title": "AccountPoolModelQuotaSnapshot",
+          "type": "object"
+        },
+        "AccountPoolPublishedModelPrice": {
+          "properties": {
+            "cache_read": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cache Read"
+            },
+            "cache_write": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cache Write"
+            },
+            "input": {
+              "minimum": 0.0,
+              "title": "Input",
+              "type": "number"
+            },
+            "model": {
+              "title": "Model",
+              "type": "string"
+            },
+            "output": {
+              "minimum": 0.0,
+              "title": "Output",
+              "type": "number"
+            }
+          },
+          "required": [
+            "model",
+            "input",
+            "output"
+          ],
+          "title": "AccountPoolPublishedModelPrice",
           "type": "object"
         },
         "AccountPoolQuotaBalance": {

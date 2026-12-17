@@ -87,7 +87,6 @@ from account_pool.quota_scheduler import (
 from account_pool.reference_prices import BaseLLMReferencePriceStore, create_reference_prices_router
 from account_pool.service import EnvironmentService, Failure, FailureCode, Result
 from account_pool.settings import AccountPoolSettings, AccountPoolSettingsRepository, AccountPoolSettingsUpdate
-from account_pool.upstream_sync import GitHubUpstreamSyncService
 
 _BEARER: Final = HTTPBearer(auto_error=False)
 _ISP_SUBSCRIPTION_CONFLICT_DETAILS: Final = (
@@ -352,8 +351,6 @@ def create_router(
     plugins: PluginService | None = None,
     sync_settings: Callable[[AccountPoolSettings], Awaitable[tuple[UUID, ...]]] | None = None,
     sync_policy: Callable[[EnvironmentRecord, AccountPolicy], Awaitable[None]] | None = None,
-    upstream_sync: GitHubUpstreamSyncService | None = None,
-    litellm_upstream_sync: GitHubUpstreamSyncService | None = None,
     quota_scheduler: QuotaRefreshScheduler | None = None,
     auth_refresh_scheduler: RefreshScheduler | None = None,
     proxy_profiles: ProxyProfileRepository | None = None,
@@ -1177,8 +1174,6 @@ def create_router(
                 settings,
                 sync_settings,
                 sync_policy,
-                upstream_sync,
-                litellm_upstream_sync,
             )
         )
     if gateway_service is not None:

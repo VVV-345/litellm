@@ -235,12 +235,14 @@ export const AccountPoolCreateDialog = ({
     }
   };
 
+  const codexOAuth = authorization?.flow === "browser_oauth" && authorization.environment.supplier === "openai_codex";
+  const reauthorizingCodex = codexOAuth && authorization.environment.auth_file_bound;
   const dialogTitle = authorization
     ? t("accountPool.create.authorizationTitle")
     : `${t("accountPool.providers.create")} · ${t(`accountPool.supplier.${supplier}`)}`;
-  const dialogDescription = authorization
-    ? t("accountPool.create.authorizationDescription")
-    : t("accountPool.create.description");
+  const dialogDescription = reauthorizingCodex
+    ? t("accountPool.create.reauthorizationDescription", { name: authorization.environment.name })
+    : t(authorization ? "accountPool.create.authorizationDescription" : "accountPool.create.description");
   const renderProxyProfileSelect = () => (
     <div className="grid gap-2">
       <Label htmlFor="account-pool-proxy-profile">{t("accountPool.create.outboundProxy")}</Label>
@@ -273,15 +275,14 @@ export const AccountPoolCreateDialog = ({
       )}
     </div>
   );
-  const codexOAuth = authorization?.flow === "browser_oauth" && authorization.environment.supplier === "openai_codex";
-  const canAutomate =
-    Boolean(onAutomation) && codexOAuth && authorization.environment.status === "awaiting_authorization";
-  const automationEntry = canAutomate && (
+  const blankCodexCard =
+    codexOAuth && !reauthorizingCodex && authorization.environment.status === "awaiting_authorization";
+  const automationEntry = onAutomation && blankCodexCard && (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/40 p-4 dark:border-blue-900 dark:bg-blue-950/20">
       <p className="text-xs leading-5 text-muted-foreground">
         {t("accountPool.create.codexAutomationHint")}
       </p>
-      <Button type="button" size="sm" variant="outline" onClick={() => onAutomation?.(authorization.environment.id)}>
+      <Button type="button" size="sm" variant="outline" onClick={() => onAutomation(authorization.environment.id)}>
         <Bot aria-hidden="true" />
         {t("accountPool.create.browserAutomationAction")}
       </Button>

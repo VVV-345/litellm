@@ -9,7 +9,7 @@ type GeneratedAccountPoolUpdateRequest = components["schemas"]["AccountPoolUpdat
 export type AccountPoolEnvironment = Omit<
   GeneratedAccountPoolEnvironment,
   "oauth_verification_pending" | "version" | "configuration_pending" | "model_cooldowns" | "provider_family"
-  | "published_prices"
+  | "published_prices" | "in_flight"
 > & {
   version: number;
   published_prices?: GeneratedAccountPoolEnvironment["published_prices"];
