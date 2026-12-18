@@ -4847,6 +4847,59 @@ def test_image_history_signature_recovery_preserves_result(image_tool):
     assert any(block.get("image_url") == "data:image/png;base64,"+png for item in captured[-1]["input"] for block in item.get("content", []) if isinstance(block, dict))
 
 
+@pytest.mark.parametrize("code,backups,started,signal", [
+    ("usage_limit_reached", True, False, True),
+    ("auth_unavailable", True, False, True),
+    ("subscription_expired", True, False, True),
+    ("usage_limit_reached", False, False, False),
+    ("usage_limit_reached", True, True, False),
+    ("invalid_request_error", True, False, False),
+    ("server_error", True, False, False),
+])
+def test_websocket_requests_history_only_for_blocked_continuation(code, backups, started, signal):
+    class MissingHistory(FakeUpstreamWebSocket):
+        async def send(self, message):
+            if not json.loads(message).get("previous_response_id"):
+                return await super().send(message)
+            self.sent.append(message)
+            if started:
+                await self.responses.put(json.dumps({"type": "response.output_text.delta", "delta": "started"}))
+            elif signal:
+                await self.responses.put(json.dumps({"type": "response.created", "response": {"id": "failed"}}))
+            await self.responses.put(json.dumps({"type": "error", "error": {"code": code}}))
+
+    dialer = FakeWebSocketDialer()
+    dialer.upstream = MissingHistory()
+    client, control = setup_gateway(lambda _: httpx.Response(500), retry=True, websocket_dialer=dialer)
+    policy = control.resolution.policy.model_copy(update={"transport": TransportPolicy(websocket="enabled")})
+    candidates = tuple(
+        card.model_copy(update={"policy": policy, "websocket_enabled": True})
+        for card in control.resolution.candidates
+    )
+    control.resolution = control.resolution.model_copy(
+        update={"policy": policy, "candidates": candidates if backups else candidates[:1], "websocket_enabled": True}
+    )
+    with client.websocket_connect("/v1/responses?model=public-model", headers={"Authorization": f"Bearer {_KEY}"}) as socket:
+        create = {"type": "response.create", "model": "public-model"}
+        socket.send_json({**create, "input": "Next", "previous_response_id": "resp_missing"})
+        if started:
+            assert socket.receive_json()["delta"] == "started"
+        event = socket.receive_json()
+        assert event["type"] == "error"
+        if signal:
+            assert event["status"] == 400
+            assert event["error"]["code"] == "previous_response_not_found"
+            assert event["error"]["param"] == "previous_response_id"
+            assert len(dialer.upstream.sent) == 1
+            socket.send_json({**create, "input": [{"role": "user", "content": "Full request"}]})
+            assert socket.receive_json()["type"] == "response.completed"
+        else:
+            assert event["error"]["code"] == code
+    assert len(dialer.requests) == 1
+    assert control.finished[0].upstream_code == code
+    assert not control.finished[0].switched_account
+
+
 @pytest.mark.parametrize("previous,already_output", [("resp_cached", False), ("resp_missing", False), ("resp_cached", True)])
 def test_websocket_old_response_id_replays_only_complete_unstarted_turn(previous, already_output):
     class OldIDUpstream(FakeUpstreamWebSocket):

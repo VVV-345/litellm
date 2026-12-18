@@ -6,10 +6,12 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import json
 import math
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeVar, cast
 
@@ -19,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, Valid
 
 from litellm._logging import verbose_proxy_logger
 from litellm.caching.dual_cache import DualCache
+from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.exceptions import MidStreamFallbackError, RateLimitError, ServiceUnavailableError
 from litellm.litellm_core_utils.signature_recovery import (
     image_history_message,
@@ -149,6 +152,30 @@ class _PreviousResponseNotFound(_ConversationError):
         )
 
 
+# 只在本进程短暂保留归属、条数和带密钥的摘要，不能据此恢复正文，也不写 Redis。
+_HISTORY_PROOFS: Final = InMemoryCache(max_size_in_memory=1024, default_ttl=600)
+
+
+@dataclass(frozen=True, slots=True)
+class _HistoryProof:
+    size: int
+    digest: bytes
+    deployment_id: str
+
+
+def _history_digest(
+    key: str, items: tuple[Mapping[str, JsonValue], ...], context: Mapping[str, JsonValue],
+) -> bytes:
+    # 消息的 type=message 可省略；工具 ID、调用参数和结果必须原样匹配。
+    visible: Final = tuple(
+        tuple(sorted((k, v) for k, v in item.items() if not (k == "type" and v == "message"))) for item in items
+    )
+    data: Final = json.dumps(
+        (visible, context.get("instructions"), context.get("tools")), sort_keys=True, separators=(",", ":"),
+    ).encode()
+    return hmac.digest(key.encode(), data, "sha256")
+
+
 class ConversationStore:
     def __init__(self, cache: DualCache, secret: str) -> None:
         self.cache: Final = cache
@@ -159,6 +186,23 @@ class ConversationStore:
             _JSON.validate_python(MappingProxyType({"key": identity.key_hash, "model": model, "response": response_id}))
         )
         return "account-pool-conversation:v1:" + hmac.new(self.secret.encode(), material, hashlib.sha256).hexdigest()
+
+    def verified_input(
+        self, identity: PoolIdentity, model: str, previous: str, request: Mapping[str, JsonValue],
+    ) -> tuple[str, tuple[Mapping[str, JsonValue], ...]] | None:
+        raw: Final = request.get("input")
+        if not isinstance(raw, list):
+            return None
+        key: Final = self.key(identity, model, previous)
+        proof: Final = _HISTORY_PROOFS.get_cache(key)  # pyright: ignore[reportUnknownMemberType]  # Narrow below.
+        if not isinstance(proof, _HistoryProof):
+            return None
+        expanded: Final = compaction_history.expand(identity.key_hash, raw)
+        current: Final = visible_input(expanded if expanded is not None else raw, allow_web_search=True)
+        if not current or len(current) <= proof.size:
+            return None
+        digest: Final = _history_digest(key, current[:proof.size], request)
+        return (proof.deployment_id, current) if hmac.compare_digest(proof.digest, digest) else None
 
     def card_key(self, identity: PoolIdentity, model: str, deployment_id: str) -> str:
         material: Final = _JSON.dump_json(
@@ -497,6 +541,27 @@ class Conversation:
         self.relaxed: Final = identity.card_id is None and _degraded_continuation_enabled()
 
     @classmethod
+    def _verified_conversation(
+        cls,
+        router: Router,
+        identity: PoolIdentity,
+        model: str,
+        store: ConversationStore,
+        request: Mapping[str, JsonValue],
+        previous_id: str | None,
+    ) -> Conversation | None:
+        if previous_id is None or identity.card_id is not None:
+            return None
+        verified: Final = store.verified_input(identity, model, previous_id, request)
+        if verified is None or router.get_deployment(verified[0]) is None:
+            return None
+        deployment, full_input = verified
+        verbose_proxy_logger.info(
+            "Account pool verified client history; request_id=%s phase=load", identity.request_id,
+        )
+        return cls(identity, model, request, full_input, deployment, store, full_input, True, previous_id)
+
+    @classmethod
     async def start(cls, router: Router, payload: Mapping[str, object]) -> Conversation | None:
         # Stateful Responses recovery remains the default; stateless bypass is opt-in.
         if os.getenv("FORCE_STATELESS_MODE", "false").lower() == "true":
@@ -529,6 +594,8 @@ class Conversation:
         store: Final = ConversationStore(router.cache, secret)
         previous: Final = payload.get("previous_response_id")
         previous_id: Final = previous if isinstance(previous, str) else None
+        if (verified_conversation := cls._verified_conversation(router, identity, model, store, request, previous_id)) is not None:
+            return verified_conversation
         lookup: Final = (
             await store.load_with_status(identity, model, previous_id) if previous_id is not None else (None, None)
         )
@@ -601,7 +668,7 @@ class Conversation:
             return "automatic_truncation"
         restored: Final = _JSON.validate_python({**self.request, "input": _INPUT.validate_python(self.history)})
         search: Final = self._search_history()
-        if search and has_server_reference(restored):
+        if has_server_reference(restored):
             return "server_side_reference"
         return signature_recovery_reason(restored, allow_web_search=search)
 
@@ -963,7 +1030,7 @@ class Conversation:
     async def complete(
         self, response: ResponsesAPIResponse, *, fallback_deployment_id: str | None = None
     ) -> None:
-        if self.request.get("store") is False or self.history is None or response.status != "completed":
+        if self.history is None or response.status != "completed":
             return
         if (
             self.request.get("background")
@@ -975,8 +1042,15 @@ class Conversation:
         output: Final = visible_input(response.model_dump(mode="json").get("output"), allow_web_search=True)
         if resolved_deployment_id is None or output is None:
             return
+        items: Final = (*self.history, *output)
+        if items and self.identity.card_id is None:
+            key: Final = self.store.key(self.identity, self.model, response.id)
+            proof: Final = _HistoryProof(len(items), _history_digest(key, items, self.request), resolved_deployment_id)
+            _HISTORY_PROOFS.set_cache(key, proof)  # pyright: ignore[reportUnknownMemberType]  # Opaque local value.
+        if self.request.get("store") is False:
+            return
         record: Final = ConversationRecord(
-            input=(*self.history, *output),
+            input=items,
             deployment_id=resolved_deployment_id,
             expires_at=time.time() + _TTL,
             context=_JSON.validate_python(

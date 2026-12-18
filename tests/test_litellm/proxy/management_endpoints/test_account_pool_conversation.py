@@ -449,7 +449,8 @@ async def test_invalid_prompt_is_not_reclassified_by_depleted_snapshot(pool):
 
 
 @pytest.mark.asyncio
-async def test_stream_completion_is_saved_before_delivery_and_can_migrate(pool):
+@pytest.mark.parametrize("store", [True, False])
+async def test_stream_completion_is_saved_before_delivery_and_can_migrate(pool, store, monkeypatch):
     from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
     from litellm.types.llms.openai import ResponseCompletedEvent
 
@@ -478,7 +479,7 @@ async def test_stream_completion_is_saved_before_delivery_and_can_migrate(pool):
         return response(second)
 
     stream = await router._aresponses_with_streaming_fallbacks(
-        original_function=provider, model="shared", input="Budget 5000", stream=True
+        original_function=provider, model="shared", input="Budget 5000", stream=True, store=store
     )
     assert isinstance(stream, BaseResponsesAPIStreamingIterator)
     assert (await anext(stream)).response.id == completed.id
@@ -488,8 +489,21 @@ async def test_stream_completion_is_saved_before_delivery_and_can_migrate(pool):
             str(second): RoutingSnapshot(quota_switch_project=True),
         }
     )
+    current = "Editing"
+    if not store:
+        from litellm.proxy.management_endpoints.account_pool_conversation import ConversationStore
+
+        async def unexpected_load(*args):
+            pytest.fail("Verified client history should not need a response body lookup")
+
+        monkeypatch.setattr(ConversationStore, "load_with_status", unexpected_load)
+        current = [
+            {"role": "user", "content": "Budget 5000"},
+            {"role": "assistant", "content": "What is the intended use?"},
+            {"role": "user", "content": "Editing"},
+        ]
     result = await router._aresponses_with_streaming_fallbacks(
-        original_function=provider, model="shared", input="Editing", previous_response_id=completed.id
+        original_function=provider, model="shared", input=current, previous_response_id=completed.id, store=store,
     )
     assert ResponsesAPIRequestUtils.get_model_id_from_response_id(result.id) == str(second)
 
@@ -1434,6 +1448,84 @@ def test_single_item_reconnect_overlap_does_not_remove_a_repeated_delta(current,
 
     cached = ({"role": "user", "content": "1"},)
     assert [item["content"] for item in merge_visible_history(cached, tuple(current))] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["missing", "quota", "preempt"])
+async def test_verified_client_history_without_stored_body(degraded, failure):
+    import httpx
+
+    from litellm.exceptions import BadRequestError
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    router, (first, second) = degraded
+    initial = await Conversation.start(router, {"model": "shared", "input": "First", "store": False})
+    parent = response(first, "Answer")
+    await initial.complete(parent)
+    assert await initial.store.load(initial.identity, "shared", parent.id) is None
+    history = [
+        {"role": "user", "content": "First"}, {"role": "assistant", "content": "Answer"},
+        {"role": "user", "content": "Next"},
+    ]
+    attempts = []
+
+    async def provider(**kwargs):
+        card = chosen(kwargs)
+        attempts.append((card, kwargs.get("previous_response_id"), kwargs["input"]))
+        if kwargs.get("previous_response_id"):
+            if failure == "missing":
+                raise BadRequestError(
+                    message="expired", model="shared", llm_provider="openai",
+                    response=httpx.Response(400, json={"error": {"code": "previous_response_not_found"}},
+                                            request=httpx.Request("POST", "http://local/v1/responses")),
+                )
+            raise RateLimitError(message="quota_exhausted", model="shared", llm_provider="openai")
+        return response(card)
+
+    if failure == "preempt":
+        snapshots.replace({
+            str(first): RoutingSnapshot(quota_switch_project=True, quota=RoutingQuota(remaining_percent=0, observed_at=now_utc())),
+            str(second): RoutingSnapshot(quota_switch_project=True),
+        })
+    result = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider, model="shared", input=history, previous_response_id=parent.id, store=False,
+    )
+    assert result.status == "completed"
+    expected = [] if failure == "preempt" else [(str(first), parent.id, history)]
+    assert attempts == [*expected, (str(first if failure == "missing" else second), None, history)]
+    assert await initial.store.load(initial.identity, "shared", result.id) is None
+
+
+@pytest.mark.asyncio
+async def test_verified_client_history_requires_exact_scoped_prefix_and_safe_tools(degraded):
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    router, (first, _) = degraded
+    start = {"model": "shared", "store": False, "input": "Read"}
+    initial = await Conversation.start(router, start)
+    call = {"type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}"}
+    parent = response(first, output=[call])
+    await initial.complete(parent)
+    result = {"type": "function_call_output", "call_id": "c1", "output": "done"}
+    items = [{"role": "user", "content": "Read"}, call, result]
+    payload = {**start, "previous_response_id": parent.id, "input": items}
+    for invalid in (
+        {"input": items[1:]}, {"input": [{**items[0], "content": "Changed"}, call, result]},
+        {"input": [*items[:-1], {**result, "call_id": "unmatched"}]}, {"truncation": "auto"},
+        {"input": [*items, {"type": "item_reference", "id": "remote"}]},
+        {"input": [*items, {"type": "compaction", "encrypted_content": "unknown"}]},
+        {"input": [*items, {"role": "user", "content": "Next", "container_id": "remote"}]},
+        {"previous_response_id": response(first).id}, {"model": "other"},
+    ):
+        assert not (await Conversation.start(router, {**payload, **invalid})).can_replay(router, payload)
+    token = pool_identity.set(PoolIdentity(key_hash="other", request_id=uuid4()))
+    try:
+        assert not (await Conversation.start(router, payload)).can_replay(router, payload)
+    finally:
+        pool_identity.reset(token)
+    verified = await Conversation.start(router, payload)
+    assert verified.can_replay(router, payload)
+    assert list(verified.history) == items
 
 
 @pytest.mark.asyncio

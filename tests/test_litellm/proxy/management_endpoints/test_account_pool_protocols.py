@@ -286,7 +286,10 @@ async def test_websocket_turn_recovery_boundaries(scenario):
                 delta = [{'role': 'user', 'content': [{'type': 'input_file', 'file_id': 'private-file'}]}]
             await send({'previous_response_id': first['response']['id'], 'input': delta, **({'instructions': 'new instructions'} if scenario == 'context_changed' else {})})
             second = await receive()
-            if scenario in ('unknown', 'oversize', 'file_ref'):
+            if scenario == 'oversize':
+                assert second['status'] == 400 and second['error']['code'] == 'previous_response_not_found'
+                assert len(dialer.upstreams) == 1
+            elif scenario in ('unknown', 'file_ref'):
                 assert second['error']['code'] == 'account_pool_history_unavailable'
                 assert len(dialer.upstreams) == 1
             else:

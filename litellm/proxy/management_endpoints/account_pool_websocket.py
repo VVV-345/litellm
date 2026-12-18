@@ -81,6 +81,14 @@ _WS_REQUEST_REJECTED_CODES: Final = REQUEST_CODES | frozenset(
         "content_policy_violation",
     )
 )
+_WS_MIGRATION_REASONS: Final = frozenset((
+    "quota_exhausted", "account_unavailable", "model_unavailable", "subscription_expired",
+))
+_PREVIOUS_RESPONSE_NOT_FOUND_FRAME: Final = (
+    '{"type":"error","status":400,"error":{"type":"invalid_request_error",'
+    '"code":"previous_response_not_found","param":"previous_response_id",'
+    '"message":"请去掉旧 ID 并重发完整的可见历史。"}}'
+)
 _WS_RATE_LIMIT_CODES: Final = frozenset(("rate_limit_exceeded", "rate_limit_error", "too_many_requests"))
 _WS_ACCOUNT_UNAVAILABLE_CODES: Final = frozenset(
     ("auth_unavailable", "auth_not_found", "model_cooldown", "authentication_error", "invalid_api_key")
@@ -142,6 +150,8 @@ def _classify_websocket_error(error: Mapping[str, JsonValue]) -> _WebSocketError
     if codes & _WS_REQUEST_REJECTED_CODES or raw_status in _WS_CLIENT_ERROR_STATUS_NUMBERS:
         status: Final = raw_status if raw_status in _WS_CLIENT_ERROR_STATUS_NUMBERS else 400
         return _WebSocketErrorInfo(status, "request_rejected", upstream_code, False, 0)
+    if "subscription_expired" in codes:
+        return _WebSocketErrorInfo(402, "subscription_expired", upstream_code, True, 60)
     if "model_not_found" in codes:
         return _WebSocketErrorInfo(404, "model_unavailable", upstream_code, True, 60)
     if codes & _WS_ACCOUNT_UNAVAILABLE_CODES or raw_status in _WS_AUTH_STATUS_NUMBERS:
@@ -614,6 +624,8 @@ class _ResponsesRelay:
         self.attempt = attempt
         self.log = log
         self.history: tuple[str, dict[str, JsonValue]] | None = None
+        self.complete_history = False
+        self.request_resend = False
         self.frames: asyncio.Queue[_ClientMessage] = asyncio.Queue(maxsize=16)
         self.cancellations: asyncio.Queue[str | bytes] = asyncio.Queue(maxsize=16)
         self.turn_active = False
@@ -764,10 +776,15 @@ class _ResponsesRelay:
             **{key: value for key, value in params.items() if key not in ("previous_response_id", "type")},
         }
         portable_payload: Final[dict[str, JsonValue]] = {**portable, "input": [dict(item) for item in history]}
-        complete: Final = not previous or bool(cached)
+        # 未知父轮的增量即使在原卡成功，也不能充当下一轮的完整历史。
+        self.complete_history = (
+            (not previous or bool(cached)) and params.get("truncation") != "auto"
+            and not params.get("conversation") and not params.get("background")
+        )
+        self.request_resend = isinstance(previous, str) and bool(previous) and not cached
         self.turn_active = True
         try:
-            recovered: Final = await self._turn(payload, portable_payload, complete)
+            recovered: Final = await self._turn(payload, portable_payload)
         finally:
             self.turn_active = False
             while not self.cancellations.empty():
@@ -846,7 +863,7 @@ class _ResponsesRelay:
         self.upstream_model = model
         return None
 
-    async def _turn(self, original: dict[str, JsonValue], portable: dict[str, JsonValue], complete: bool) -> bool:
+    async def _turn(self, original: dict[str, JsonValue], portable: dict[str, JsonValue]) -> bool:
         if self.on_turn_started is not None:
             self.on_turn_started()
             self.on_turn_started = None
@@ -862,7 +879,8 @@ class _ResponsesRelay:
             :limit
         ]
         recovered: Final = recover_signature_history(portable) or portable
-        safe: Final = complete and not has_server_reference(portable) and failover_rebuildable(recovered)
+        safe: Final = self.complete_history and not has_server_reference(portable) and failover_rebuildable(recovered)
+        self.request_resend = self.request_resend and len(indices) > 1
         for number, index in enumerate(indices, 1):
             if (result := await self._candidate(original, portable, recovered, safe, initial_index, indices, number, index)) is not None:
                 return result
@@ -901,6 +919,9 @@ class _ResponsesRelay:
                 if rejection is not None:
                     self.turn_failure_reasons = (*self.turn_failure_reasons, rejection.reason)
                     self.turn_retry_after_seconds = (*self.turn_retry_after_seconds, rejection.retry_after_seconds)
+                    if self.request_resend and rejection.reason in ("cooldown", "model_cooldown"):
+                        await self._request_full_history(rejection.reason)
+                        return True
                     return None
             except (OSError, TimeoutError, WebSocketException, ConnectionClosed):
                 self.turn_failure_reasons = (*self.turn_failure_reasons, "upstream_connection_error")
@@ -943,7 +964,6 @@ class _ResponsesRelay:
         retry_wire: Final = (
             frame({**recovered, "model": self.upstream_model})
             if not migrated and safe and isinstance(source.get("previous_response_id"), str)
-            and source.get("truncation") != "auto"
             else None
         )
         self.log.observe_websocket(wire, incoming=True)
@@ -974,6 +994,14 @@ class _ResponsesRelay:
             return await self._events(portable, next_account)
         return result is True
 
+    async def _request_full_history(self, reason: str) -> None:
+        # 保留原卡真实失败原因用于结算，只向客户端发送补发信号。
+        self.lifecycle_frames = ()
+        verbose_proxy_logger.info(
+            "Account pool WebSocket requesting full history; request_id=%s reason=%s", self.request_id, reason,
+        )
+        await self.websocket.send_text(_PREVIOUS_RESPONSE_NOT_FOUND_FRAME)
+
     async def _handle_error_event(
         self,
         data: str | bytes,
@@ -983,7 +1011,7 @@ class _ResponsesRelay:
     ) -> bool:
         classified: Final = _classify_websocket_error(error)
         status_allowed: Final = (
-            classified.failure_reason in ("quota_exhausted", "account_unavailable", "model_unavailable")
+            classified.failure_reason in _WS_MIGRATION_REASONS
             or classified.http_status in self.resolution.policy.routing.retryable_statuses
         )
         can_switch: Final = retry and not self.output_visible and classified.retryable and status_allowed
@@ -1009,7 +1037,13 @@ class _ResponsesRelay:
             await _finish_attempt(self.control, self.attempt, self.log)
             return False
         await managed_cleanup(self.attempt.settle(self.control, self.log))
-        await self._emit_frames(data)
+        if (
+            self.request_resend and not self.output_visible and not self.cancelled
+            and classified.failure_reason is not None and classified.failure_reason in _WS_MIGRATION_REASONS
+        ):
+            await self._request_full_history(classified.failure_reason)
+        else:
+            await self._emit_frames(data)
         await _finish_attempt(self.control, self.attempt, self.log)
         return True
 
@@ -1019,6 +1053,27 @@ class _ResponsesRelay:
         for frame in frames:
             await self._send_upstream_event(frame)
         self.output_visible = True
+
+    def _save_completed_history(
+        self, response_fields: Mapping[str, JsonValue], portable: Mapping[str, JsonValue]
+    ) -> None:
+        identifier: Final = response_fields.get("id")
+        output: Final = response_fields.get("output")
+        inputs: Final = portable.get("input")
+        self.history = None
+        if not (self.complete_history and isinstance(identifier, str) and isinstance(output, list) and isinstance(inputs, list)):
+            return
+        items: Final = _history_items((*inputs, *output))
+        record: Final[dict[str, JsonValue]] = {
+            **{
+                key: value
+                for key, value in portable.items()
+                if key not in ("generate", "client_metadata", "stream_options")
+            },
+            "input": [dict(item) for item in items] if items is not None else [],
+        }
+        if items and len(json.dumps(record).encode()) <= _MAX_HISTORY:
+            self.history = (identifier, record)
 
     async def _event(
         self, portable: Mapping[str, JsonValue], next_account: UUID | None, state: EventStream, *, recover_old_id: bool,
@@ -1040,7 +1095,7 @@ class _ResponsesRelay:
         if event_type in ("error", "response.failed", "response.incomplete") and not is_cancelled_incomplete and isinstance(error, Mapping):
             return await self._handle_error_event(data, error, next_account, retry)
         state.observe_payload(event)
-        if (retry or recover_old_id) and not self.output_visible and event_type in _PRE_OUTPUT_EVENTS:
+        if (retry or recover_old_id or self.request_resend) and not self.output_visible and event_type in _PRE_OUTPUT_EVENTS:
             self.lifecycle_frames = (*self.lifecycle_frames, data)
             return None
         if state.error_code in ("empty_upstream_response", "response_id_mismatch") and not (
@@ -1057,22 +1112,7 @@ class _ResponsesRelay:
         await self._settle_terminal(event_type, False)
         await self._emit_frames(data)
         if event_type == "response.completed":
-            identifier: Final = response_fields.get("id")
-            output: Final = response_fields.get("output")
-            inputs: Final = portable.get("input")
-            self.history = None
-            if isinstance(identifier, str) and isinstance(output, list) and isinstance(inputs, list):
-                items: Final = _history_items((*inputs, *output))
-                record: Final[dict[str, JsonValue]] = {
-                    **{
-                        key: value
-                        for key, value in portable.items()
-                        if key not in ("generate", "client_metadata", "stream_options")
-                    },
-                    "input": [dict(item) for item in items] if items is not None else [],
-                }
-                if items and len(json.dumps(record).encode()) <= _MAX_HISTORY:
-                    self.history = (identifier, record)
+            self._save_completed_history(response_fields, portable)
             self.attempt.outcome(200, "WebSocket response completed", stage="response")
             await _finish_attempt(self.control, self.attempt, self.log)
             return True
