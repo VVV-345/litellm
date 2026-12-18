@@ -168,6 +168,7 @@ jobs:
             tests/test_litellm/proxy/management_endpoints/test_account_pool_finish_latency.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_protocols.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_releases.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_storage.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_retired_upstream_routes_are_not_exposed \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_compatible_identity_reaches_gateway_candidate_without_enabling_legacy_cards \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_inactive_compatible_identity_uses_legacy_wire_shape \
@@ -183,6 +184,7 @@ jobs:
             account-pool/tests/account_pool/test_contracts.py \
             account-pool/tests/account_pool/test_oauth_automation.py \
             account-pool/tests/account_pool/test_gateway_service.py \
+            account-pool/tests/account_pool/test_storage_api.py \
             account-pool/tests/account_pool/test_log_persistence_postgres.py \
             account-pool/tests/account_pool/test_upstream_sync.py \
             account-pool/tests/account_pool/test_settings.py \
@@ -221,6 +223,7 @@ jobs:
           npm exec -- vitest run --project component \
             src/components/Settings/RuntimeSettings/RuntimeSettingsSection.test.tsx \
             src/features/account-pool/components/dashboard/AccountPoolDashboard.test.tsx \
+            src/features/account-pool/components/dashboard/AccountPoolStorageCard.test.tsx \
             src/features/account-pool/components/cards/AccountPoolCard.test.tsx \
             src/features/account-pool/components/dashboard/AccountPoolSettingsOverview.test.tsx \
             'src/app/(dashboard)/layout.test.tsx'
@@ -231,6 +234,7 @@ jobs:
             src/components/view_logs/logConversation.test.ts \
             src/components/view_logs/conversationExport.test.ts \
             src/features/account-pool/api/AccountPoolApi.test.ts \
+            src/features/account-pool/api/AccountPoolStorageApi.test.ts \
             src/features/account-pool/utils/AccountPoolFormatters.test.ts
           npm exec -- vitest run --project integration \
             src/features/account-pool/components/onboarding/AccountPoolOnboardingPanel.integration.test.tsx \
