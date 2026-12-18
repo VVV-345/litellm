@@ -28,6 +28,7 @@ from litellm.proxy.management_endpoints.account_pool_compatible_identity import 
     identity_client_headers,
     identity_headers,
 )
+from litellm.proxy.management_endpoints.account_pool_conversation import compaction_history, parent_delta
 from litellm.proxy.management_endpoints.account_pool_failover import (
     ACCOUNT_POOL_QUOTA_CODES,
     CAPACITY_CODES,
@@ -765,8 +766,11 @@ class _ResponsesRelay:
         nested: Final = payload.get("response")
         params: Final = nested if isinstance(nested, dict) else payload
         raw_input: Final = params.get("input", [])
+        # 仅为恢复副本展开同一网关 Key 的快照。首发仍走原帧，不改原卡的增量语义。
+        expanded: Final = compaction_history.expand(str(self.resolution.key_id), raw_input)
         current: Final = _history_items(
-            [{"role": "user", "content": raw_input}] if isinstance(raw_input, str) else raw_input
+            [{"role": "user", "content": raw_input}] if isinstance(raw_input, str)
+            else expanded if expanded is not None else raw_input
         )
         if current is None:
             await self._error("invalid_request_error", "Response input must contain only JSON objects")
@@ -775,7 +779,7 @@ class _ResponsesRelay:
         previous: Final = params.get("previous_response_id")
         record: Final = self.history[1] if self.history is not None and self.history[0] == previous else {}
         cached: Final = _HISTORY_ITEMS.validate_python(record.get("input", []))
-        history: Final = merge_visible_history(cached, current)
+        history: Final = merge_visible_history(cached, parent_delta(cached, current))
         context: Final = {key: value for key, value in record.items() if key != "input"}
         portable: Final = {
             **context,

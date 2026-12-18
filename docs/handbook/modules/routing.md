@@ -28,7 +28,11 @@ Responses 按 Key、模型和响应 ID 加密保存可重放历史。每轮成�
 
 虚拟 Key 的 Responses HTTP 和 SSE 优先复用本轮完整输入。带旧 ID 时，本进程用 Key、模型和响应 ID 隔离的短时指纹核对上轮完整可见历史、指令和工具定义，匹配且有新输入就不必读缓存正文。不匹配时仍查原有加密历史，不根据消息条数或助手消息猜测。指纹只含摘要、条数和原部署，最多 1024 条、10 分钟，不写 Redis；包括 `store:false` 在内均不能通过指纹找回正文。进程重启或指纹过期后，如无历史可查，客户端需去掉旧 ID 并自行补齐历史。
 
-普通缓存未命中不会单独触发换卡。携带 `previous_response_id` 的续聊需要换卡却无法安全重建历史时，返回 `400 previous_response_not_found`，引导支持恢复的客户端移除旧 ID 并补发完整可重放输入；不携带 `previous_response_id` 的请求无法安全重建时仍返回 `503 account_pool_conversation_unavailable`。关闭回退或无可用备卡等策略限制不伪装为旧 ID 失效，也不能假定所有客户端都会自动补发。
+换卡只重建准备发给备卡的输入，不改原卡首发。HTTP、SSE 和原生 WebSocket 查找压缩快照时识别 LiteLLM 附加的部署标记，仍按各自 Key 作用域匹配原始密文。未知或过期的压缩块不能凭空展开。续聊输入开头的 `item_reference` 只有按顺序精确匹配已知父轮末尾且后面有新输入时才可合并，不按裸 ID 跨会话查找。
+
+Responses 可迁移客户端工具搜索、补丁和本地 Shell 的已结束记录。保留调用和结果，核对类型、顺序、唯一的 `call_id` 和完成状态；协议允许省略状态时仍须有配对结果。托管执行、未完成、错配、重复或依赖上游容器的记录不可重放。
+
+普通缓存未命中不会单独触发换卡。携带 `previous_response_id` 的续聊需要换卡却无法安全重建历史时，返回 `400 previous_response_not_found`，引导支持恢复的客户端移除旧 ID 并补发完整可重放输入；不携带 `previous_response_id` 的请求无法安全重建时仍返回 `503 account_pool_conversation_unavailable`。HTTP/SSE 的 `reason=unsupported_input` 日志附带重建输入中首个失败项的 `input_index` 和固定分类 `detail`，不记录正文、密文或任意客户端类型。关闭回退或无可用备卡等策略限制不伪装为旧 ID 失效，也不能假定所有客户端都会自动补发。
 
 原生 Responses WebSocket 使用同连接历史。旧 ID 缺少对应的完整历史、允许换卡且有备选、尚未输出时，原卡额度耗尽、订阅过期、账号或模型不可用、租约冷却会触发 `400 previous_response_not_found` 错误帧，支持的客户端可以补发。不会把一次成功的增量续聊当成完整历史，也不在已输出后重放。
 

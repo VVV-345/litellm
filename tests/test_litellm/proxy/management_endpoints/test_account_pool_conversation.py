@@ -1087,6 +1087,137 @@ async def test_preempt_does_not_switch_with_partial_history(degraded, with_previ
         conversation.preempt(router, payload)
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["compaction", "context_compaction"])
+async def test_codex_recovery_wrapped_snapshot_preempts_without_leaking_state(degraded, kind):
+    from datetime import timedelta
+
+    from starlette.requests import Request
+
+    from litellm.proxy.management_endpoints.account_pool_conversation import compaction_history
+    from litellm.proxy.management_endpoints.account_pool_gateway_forwarder import _remember_compaction_snapshot
+
+    router, (first, second) = degraded
+    snapshots.replace({
+        str(first): RoutingSnapshot(fallback_enabled=True, subscription_active_until=now_utc() - timedelta(seconds=1)),
+        str(second): RoutingSnapshot(fallback_enabled=True),
+    })
+    request = Request({"type": "http", "method": "POST", "path": "/v1/responses/compact", "headers": []})
+    request.state.account_pool_key_hash = "caller"
+    original = [{"role": "user", "content": "Remember"}, {"role": "assistant", "content": "OK"}]
+    cipher = str(uuid4())
+    _remember_compaction_snapshot(request, uuid4(), {"input": original}, {
+        "output": [{"type": kind, "encrypted_content": cipher}],
+    })
+    wrapped = ResponsesAPIRequestUtils._wrap_encrypted_content_with_model_id(cipher, str(first))
+    current = [{"type": kind, "encrypted_content": wrapped}, {"role": "user", "content": "Continue"}]
+    assert compaction_history.expand("different-key", current) is None
+    attempts = []
+
+    async def provider(**kwargs):
+        attempts.append(chosen(kwargs))
+        assert kwargs["input"] == [*original, current[-1]]
+        assert "previous_response_id" not in kwargs
+        return response(second)
+
+    await router._aresponses_with_streaming_fallbacks(original_function=provider, model="shared", input=current)
+    assert attempts == [str(second)]
+    assert current[0]["encrypted_content"] == wrapped
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,call,output", [
+    ({"type": "tool_search", "execution": "client"},
+     {"type": "tool_search_call", "execution": "client", "arguments": {"query": "read"}},
+     {"type": "tool_search_output", "execution": "client", "tools": [{"type": "function", "name": "read"}]}),
+    ({"type": "apply_patch"},
+     {"type": "apply_patch_call", "operation": {"type": "delete_file", "path": "example.txt"}},
+     {"type": "apply_patch_call_output", "output": "done"}),
+    ({"type": "shell", "environment": {"type": "local"}},
+     {"type": "shell_call", "environment": {"type": "local"}, "action": {"commands": ["echo example"]}},
+     {"type": "shell_call_output", "output": [{"stdout": "example", "stderr": "",
+                                             "outcome": {"type": "exit", "exit_code": 0}}]}),
+])
+async def test_codex_recovery_keeps_completed_client_tool_pairs(degraded, tool, call, output):
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    router, (first, second) = degraded
+    snapshots.replace({
+        str(first): RoutingSnapshot(quota_switch_project=True, quota=RoutingQuota(remaining_percent=0, observed_at=now_utc())),
+        str(second): RoutingSnapshot(quota_switch_project=True),
+    })
+    encrypted = ResponsesAPIRequestUtils._wrap_encrypted_content_with_model_id("opaque", str(first))
+    marker = {"type": "reasoning", "encrypted_content": encrypted}
+    user = {"role": "user", "content": "Review"}
+    done = {"call_id": "c1", "status": "completed"}
+    pair = [{**call, **done}, {**output, **done}]
+    payload = {"model": "shared", "input": [user, marker, *pair], "tools": [tool], "store": False}
+    conversation = await Conversation.start(router, payload)
+    rebuilt = conversation.preempt(router, payload)
+    assert rebuilt["input"] == [user, *pair]
+    assert rebuilt["tools"] == [tool]
+    assert rebuilt["store"] is False
+    assert str(first) in rebuilt["_excluded_deployment_ids"]
+    if tool["type"] in ("shell", "tool_search"):
+        optional_status = {**payload, "input": [user, marker, *({**part, "call_id": "c1"} for part in (call, output))]}
+        assert (await Conversation.start(router, optional_status)).can_replay(router, optional_status)
+    for bad in (
+        pair[:1], pair[::-1], [*pair, pair[1]], [{**pair[0], "status": "in_progress"}, pair[1]],
+        [pair[0], {**pair[1], "call_id": "other"}],
+        [pair[0], {"type": "function_call_output", "call_id": "c1", "output": "wrong type"}],
+        [{**pair[0], "execution": "server"}, pair[1]], [{**pair[0], "container_id": "private"}, pair[1]],
+    ):
+        invalid = {**payload, "input": [user, marker, *bad]}
+        assert not (await Conversation.start(router, invalid)).can_replay(router, invalid)
+
+
+@pytest.mark.asyncio
+async def test_codex_recovery_unresolved_input_diagnosis_is_redacted(degraded, monkeypatch):
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation, verbose_proxy_logger
+
+    router, (first, second) = degraded
+    snapshots.replace({
+        str(first): RoutingSnapshot(quota_switch_project=True, quota=RoutingQuota(remaining_percent=0, observed_at=now_utc())),
+        str(second): RoutingSnapshot(quota_switch_project=True),
+    })
+    warnings = []
+    monkeypatch.setattr(verbose_proxy_logger, "warning", lambda fmt, *args: warnings.append(fmt % args))
+    marker = ResponsesAPIRequestUtils._wrap_encrypted_content_with_model_id("private-body", str(first))
+    for kind, detail in (("compaction", "compaction_miss"), ("item_reference", "item_reference"),
+                         ("private_body", "unknown_item")):
+        payload = {"model": "shared", "input": [
+            {"role": "user", "content": "private-body"}, {"type": "reasoning", "encrypted_content": marker},
+            {"type": kind, "id": "private-body", "encrypted_content": marker},
+        ]}
+        conversation = await Conversation.start(router, payload)
+        with pytest.raises(ConversationUnavailableError) as failure:
+            conversation.preempt(router, payload)
+        assert str(failure.value.code) == "503"
+        assert "phase=preempt reason=unsupported_input" in warnings[-1]
+        assert f"input_index=2 detail={detail}" in warnings[-1]
+        assert all(secret not in str(warnings) + str(failure.value) for secret in ("private-body", "private_body", marker))
+
+
+@pytest.mark.asyncio
+async def test_codex_recovery_resolves_only_verified_parent_references(degraded):
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    router, (first, _) = degraded
+    initial = await Conversation.start(router, {"model": "shared", "input": "Hello"})
+    output = {"type": "message", "id": "msg_parent", "role": "assistant", "content": "Hi"}
+    parent = response(first, output=[output])
+    await initial.complete(parent)
+    next_turn = {"role": "user", "content": "Next"}
+    ref = {"type": "item_reference", "id": "msg_parent"}
+    payload = {"model": "shared", "previous_response_id": parent.id, "input": [ref, next_turn]}
+    conversation = await Conversation.start(router, payload)
+    assert conversation.can_replay(router, payload)
+    assert [item["content"] for item in conversation.history] == ["Hello", "Hi", "Next"]
+    for items in ([{**ref, "id": "other"}, next_turn], [next_turn, ref], [ref, ref, next_turn]):
+        invalid = {**payload, "input": items}
+        assert not (await Conversation.start(router, invalid)).can_replay(router, invalid)
+
+
+@pytest.mark.asyncio
 async def test_preempt_switches_known_depleted_stale_snapshot(degraded):
     from datetime import timedelta
 
@@ -1282,7 +1413,9 @@ async def test_old_cache_with_unsupported_item_cannot_migrate_as_complete_histor
 
 
 @pytest.mark.asyncio
-async def test_stream_quota_error_before_output_migrates_complete_history(degraded):
+@pytest.mark.parametrize("wrapped_snapshot", [False, True])
+async def test_stream_quota_error_before_output_migrates_complete_history(degraded, wrapped_snapshot):
+    from litellm.proxy.management_endpoints.account_pool_conversation import compaction_history
     from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
     from litellm.types.llms.openai import OutputTextDeltaEvent
     router, (first, second) = degraded
@@ -1310,7 +1443,15 @@ async def test_stream_quota_error_before_output_migrates_complete_history(degrad
         if card == str(second):
             assert kwargs["input"] == [{"role": "user", "content": "Keep this history"}]
         return Stream(card)
-    stream = await router._aresponses_with_streaming_fallbacks(original_function=provider, model="shared", input="Keep this history", stream=True)
+    items = "Keep this history"
+    if wrapped_snapshot:
+        cipher = str(uuid4())
+        compaction_history.remember("caller", cipher, ({"role": "user", "content": items},))
+        wrapped = ResponsesAPIRequestUtils._wrap_encrypted_content_with_model_id(cipher, str(first))
+        items = [{"type": "compaction", "encrypted_content": wrapped}]
+    stream = await router._aresponses_with_streaming_fallbacks(
+        original_function=provider, model="shared", input=items, stream=True,
+    )
     assert (await anext(stream)).delta == "continued"
     assert attempts == [str(first), str(second)]
 

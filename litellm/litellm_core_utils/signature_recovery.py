@@ -15,8 +15,14 @@ from litellm.llms.anthropic.common_utils import strip_thinking_blocks_from_anthr
 _HISTORY: Final = TypeAdapter(list[dict[str, JsonValue]])
 _TOOLS: Final = TypeAdapter(list[JsonValue])
 _TOOL: Final = TypeAdapter(dict[str, JsonValue])
-_CALLS: Final = frozenset(("function_call", "custom_tool_call", "tool_use"))
-_RESULTS: Final = frozenset(("function_call_output", "custom_tool_call_output", "tool_result"))
+_CODEX_PAIRS: Final = MappingProxyType({
+    "tool_search_call": "tool_search_output",
+    "apply_patch_call": "apply_patch_call_output",
+    "shell_call": "shell_call_output",
+})
+CODEX_CLIENT_ITEMS: Final = frozenset((*_CODEX_PAIRS, *_CODEX_PAIRS.values()))
+_CALLS: Final = frozenset(("function_call", "custom_tool_call", "tool_use", *_CODEX_PAIRS))
+_RESULTS: Final = frozenset(("function_call_output", "custom_tool_call_output", "tool_result", *_CODEX_PAIRS.values()))
 _CONTENT: Final = frozenset(
     (
         "text",
@@ -131,6 +137,56 @@ def client_tool(tool: JsonValue) -> bool:
         return False
     definition: Final = tool.get("custom", tool) if kind == "custom" else tool.get("function", tool)
     return isinstance(definition, dict) and isinstance(definition.get("name"), str) and bool(definition.get("name"))
+
+
+def _codex_client_tool(tool: Mapping[str, JsonValue]) -> bool:
+    if tool.get("execution", "client") != "client":
+        return False
+    environment: Final = tool.get("environment")
+    match tool.get("type"):
+        case "tool_search":
+            return tool.get("execution") == "client"
+        case "shell":
+            return isinstance(environment, dict) and environment.get("type") == "local"
+        case "apply_patch":
+            return True
+        case _:
+            return False
+
+
+def _completed_client_item(item: Mapping[str, JsonValue]) -> bool:
+    # 只复用已完成的客户端记录；不让托管工具、容器状态或待执行操作跨卡。
+    status: Final = item.get("status")
+    if (
+        status not in (None, "completed") or item.get("execution", "client") != "client"
+        or not isinstance(item.get("call_id"), str) or not item.get("call_id")
+    ):
+        return False
+    output: Final = item.get("output")
+    match item.get("type"):
+        case "tool_search_call":
+            return item.get("execution") == "client" and item.get("arguments") is not None
+        case "tool_search_output":
+            tools: Final = item.get("tools")
+            return isinstance(tools, list) and all(client_tool(tool) for tool in tools)
+        case "apply_patch_call":
+            return status == "completed" and isinstance(item.get("operation"), dict)
+        case "apply_patch_call_output":
+            return status == "completed" and (output is None or isinstance(output, str))
+        case "shell_call":
+            environment: Final = item.get("environment")
+            return (
+                isinstance(environment, dict) and environment.get("type") == "local"
+                and isinstance(item.get("action"), dict)
+            )
+        case "shell_call_output":
+            return isinstance(output, list) and bool(output) and all(
+                isinstance(chunk, dict) and isinstance(chunk.get("outcome"), dict)
+                and isinstance(chunk.get("stdout"), str) and isinstance(chunk.get("stderr"), str)
+                for chunk in output
+            )
+        case _:
+            return False
 
 
 def _tool_events(item: Mapping[str, JsonValue]) -> tuple[tuple[str, str], ...] | None:
@@ -286,6 +342,11 @@ def _history_issue(item: JsonValue, path: str, *, allow_web_search: bool = False
         return None if invalid_message is None else f"unsupported_content:{path}.content[{invalid_message}]"
     if item.get("type") == "item_reference":
         return f"server_item_reference:{path}"
+    kind: Final = item.get("type")
+    if isinstance(kind, str) and kind in CODEX_CLIENT_ITEMS:
+        if path.startswith("input") and _completed_client_item(item):
+            return None
+        return f"unsupported_history:{path}:{kind}"
     if item.get("type") in (
         "web_search_call",
         "file_search_call",
@@ -299,12 +360,6 @@ def _history_issue(item: JsonValue, path: str, *, allow_web_search: bool = False
         "mcp_approval_response",
         "local_shell_call",
         "local_shell_call_output",
-        "shell_call",
-        "shell_call_output",
-        "apply_patch_call",
-        "apply_patch_call_output",
-        "tool_search_call",
-        "tool_search_output",
     ):
         return f"unsupported_history:{path}:{item['type']}"
     if _tool_events(item) is not None:
@@ -327,7 +382,6 @@ def _history_issue(item: JsonValue, path: str, *, allow_web_search: bool = False
         )
         if invalid is not None:
             return f"unsupported_content:{path}.content[{invalid}]"
-    kind: Final = item.get("type")
     if isinstance(kind, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", kind):
         return f"unsupported_history:{path}:{kind}"
     return f"unsupported_history:{path}:invalid_item_or_tools"
@@ -343,7 +397,7 @@ def signature_recovery_reason(payload: Mapping[str, JsonValue], *, allow_web_sea
         client_tool(tool)
         or "input" in payload and isinstance(tool, dict)
         and (tool.get("type") in ("image_generation", "web_search", "web_search_preview")
-             or allow_web_search and web_search_tool(tool))
+             or _codex_client_tool(tool) or allow_web_search and web_search_tool(tool))
         for tool in tools
     ):
         return "server_or_unknown_tools"
@@ -376,6 +430,15 @@ def signature_recovery_reason(payload: Mapping[str, JsonValue], *, allow_web_sea
     calls: Final = tuple(identifier for kind, identifier in events if kind == "call")
     results: Final = tuple(identifier for kind, identifier in events if kind == "result")
     if len(set(calls)) != len(calls) or len(set(results)) != len(results) or set(calls) != set(results):
+        return "unpaired_tool_history"
+    # 相同 call_id 的其他工具结果不能证明原操作已结束。
+    codex: Final = tuple(
+        (str(item.get("call_id")), kind) for item in history
+        if isinstance(item, dict) and isinstance(kind := item.get("type"), str) and kind in CODEX_CLIENT_ITEMS
+    )
+    if frozenset((key, _CODEX_PAIRS[kind]) for key, kind in codex if kind in _CODEX_PAIRS) != frozenset(
+        (key, kind) for key, kind in codex if kind not in _CODEX_PAIRS
+    ):
         return "unpaired_tool_history"
     positions: Final = {identifier: index for index, (kind, identifier) in enumerate(events) if kind == "call"}
     if any(positions[identifier] >= index for index, (kind, identifier) in enumerate(events) if kind == "result"):

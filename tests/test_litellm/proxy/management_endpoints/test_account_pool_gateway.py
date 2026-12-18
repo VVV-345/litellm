@@ -4900,6 +4900,40 @@ def test_websocket_requests_history_only_for_blocked_continuation(code, backups,
     assert not control.finished[0].switched_account
 
 
+@pytest.mark.parametrize("same_key", [True, False])
+def test_websocket_codex_recovery_expands_only_same_key_snapshot(same_key):
+    from litellm.proxy.management_endpoints.account_pool_conversation import compaction_history
+
+    class Expired(FakeUpstreamWebSocket):
+        async def send(self, message):
+            if self.sent:
+                return await super().send(message)
+            self.sent.append(message)
+            await self.responses.put(json.dumps({"type": "error", "error": {"code": "quota_exhausted"}}))
+
+    dialer = FakeWebSocketDialer()
+    dialer.upstream = Expired()
+    client, control = setup_gateway(lambda _: httpx.Response(500), retry=True, websocket_dialer=dialer)
+    policy = control.resolution.policy.model_copy(update={"transport": TransportPolicy(websocket="enabled")})
+    candidates = tuple(
+        card.model_copy(update={"policy": policy, "websocket_enabled": True})
+        for card in control.resolution.candidates
+    )
+    control.resolution = control.resolution.model_copy(
+        update={"policy": policy, "candidates": candidates, "websocket_enabled": True}
+    )
+    cipher = str(uuid4())
+    first = {"role": "user", "content": "Remember"}
+    last = {"role": "user", "content": "Continue"}
+    compaction_history.remember(str(control.resolution.key_id if same_key else uuid4()), cipher, (first,))
+    items = [{"type": "compaction", "encrypted_content": cipher}, last]
+    with client.websocket_connect("/v1/responses?model=public-model", headers={"Authorization": f"Bearer {_KEY}"}) as ws:
+        ws.send_json({"type": "response.create", "model": "public-model", "input": items})
+        assert ws.receive_json()["type"] == ("response.completed" if same_key else "error")
+    sent = [json.loads(frame)["input"] for frame in dialer.upstream.sent]
+    assert sent == ([items, [first, last]] if same_key else [items])
+
+
 @pytest.mark.parametrize("previous,already_output", [("resp_cached", False), ("resp_missing", False), ("resp_cached", True)])
 def test_websocket_old_response_id_replays_only_complete_unstarted_turn(previous, already_output):
     class OldIDUpstream(FakeUpstreamWebSocket):

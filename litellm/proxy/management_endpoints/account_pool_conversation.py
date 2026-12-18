@@ -24,6 +24,7 @@ from litellm.caching.dual_cache import DualCache
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.exceptions import MidStreamFallbackError, RateLimitError, ServiceUnavailableError
 from litellm.litellm_core_utils.signature_recovery import (
+    CODEX_CLIENT_ITEMS,
     image_history_message,
     merge_visible_history,
     portable_history_item,
@@ -124,6 +125,10 @@ class ConversationUnavailableError(_ConversationError):
             "invalid_record": "对话历史记录无效",
             "incomplete_history": "对话历史不完整",
             "server_side_reference": "对话包含无法安全恢复的上游引用",
+            "compaction_miss": "未找到该压缩块对应的完整历史",
+            "item_reference": "无法从本会话历史还原引用的消息",
+            "unknown_item": "历史中有无法跨账号还原的输入项",
+            "unsupported_tool": "无法确认历史工具调用已经安全完成",
         }).get(reason or "", "无法安全重建完整对话历史")
         super().__init__(  # pyright: ignore[reportUnknownMemberType]  # The existing ProxyException constructor has an untyped optional field.
             message=f"{origin}，{history}；请重新发送完整历史或开启新会话。",
@@ -290,7 +295,10 @@ class CompactionHistoryCache:
 
     @staticmethod
     def _entry_key(scope: str, encrypted_content: str) -> str:
-        digest: Final = hashlib.sha256(encrypted_content.encode()).hexdigest()
+        # 网关收到的是原始密文，客户端回传时可能附带 LiteLLM 的部署路由标记。
+        unwrap: Final = ResponsesAPIRequestUtils._unwrap_encrypted_content_with_model_id  # pyright: ignore[reportPrivateUsage]  # 复用原生路由标记解码。
+        ciphertext: Final = unwrap(encrypted_content)[1]
+        digest: Final = hashlib.sha256(ciphertext.encode()).hexdigest()
         return hashlib.sha256(f"{scope}:{digest}".encode()).hexdigest()
 
     def remember(
@@ -345,29 +353,66 @@ def _visible_item(item: Mapping[str, JsonValue]) -> Mapping[str, JsonValue] | No
         return item
     if item.get("type") == "agent_message":
         return visible_agent_message(item)
+    kind: Final = item.get("type")
+    keep_status: Final = isinstance(kind, str) and kind in CODEX_CLIENT_ITEMS
     return readable_reasoning(item) if item.get("type") == "reasoning" else MappingProxyType({
         key: content for key, content in item.items()
-        if key not in ("status", "encrypted_content", "signature", "thought_signature", "thoughtSignature", "thinking_blocks")
+        if key not in ("encrypted_content", "signature", "thought_signature", "thoughtSignature", "thinking_blocks")
+        and (key != "status" or keep_status)
         and content is not None
     })
+
+
+def parent_delta(
+    parent: tuple[Mapping[str, JsonValue], ...], items: tuple[Mapping[str, JsonValue], ...],
+) -> tuple[Mapping[str, JsonValue], ...]:
+    # 只合并恰好引用已验证父轮末尾的前缀；未知、错序和夹在新输入里的引用仍须拒绝。
+    if not parent or not items or items[0].get("type") != "item_reference":
+        return items
+    count: Final = next((i for i, item in enumerate(items) if item.get("type") != "item_reference"), len(items))
+    ids: Final = tuple(item.get("id") for item in items[:count])
+    if (
+        count >= len(items) or count > len(parent)
+        or not all(isinstance(value, str) and value for value in ids)
+        or len(frozenset(ids)) != count or ids != tuple(item.get("id") for item in parent[-count:])
+        or any(len(item) != 2 for item in items[:count])
+    ):
+        return items
+    return items[count:]
 
 
 def visible_input(
     value: object, *, lenient: bool = False, allow_web_search: bool = False
 ) -> tuple[Mapping[str, JsonValue], ...] | None:
+    return _parse_input(value, allow_web_search=allow_web_search)[0]
+
+
+def _parse_input(
+    value: object, *, allow_web_search: bool, parent: tuple[Mapping[str, JsonValue], ...] = (),
+) -> tuple[tuple[Mapping[str, JsonValue], ...] | None, tuple[int, str] | None]:
     if isinstance(value, str):
-        return (MappingProxyType({"role": "user", "content": value}),) if value else None
+        return ((MappingProxyType({"role": "user", "content": value}),) if value else None), None
     try:
         items: Final = _INPUT.validate_python(value)
     except ValidationError:
-        return None
+        return None, (-1, "unknown_item")
+    delta: Final = parent_delta(parent, tuple(items)) if parent else items
     normalized: Final = tuple(
-        image_history_message(item) if item.get("type") == "image_generation_call" else item for item in items
+        image_history_message(item) if item.get("type") == "image_generation_call" else item for item in delta
     )
     search: Final = allow_web_search and any(item.get("type") == "web_search_call" for item in items)
-    if any(item is None or not portable_item(item, allow_web_search=search) for item in normalized):
-        return None
-    return tuple(kept for item in normalized if item is not None and (kept := _visible_item(item)) is not None)
+    for index, item in enumerate(normalized, start=len(items) - len(delta)):
+        if item is None or not portable_item(item, allow_web_search=search):
+            # 只记录位置和固定分类，不回显客户端自定义 type、ID、正文或密文。
+            kind: Final = items[index].get("type")
+            if kind in ("compaction", "context_compaction"):
+                return None, (index, "compaction_miss")
+            if kind == "item_reference":
+                return None, (index, "item_reference")
+            if isinstance(kind, str) and kind in CODEX_CLIENT_ITEMS:
+                return None, (index, "unsupported_tool")
+            return None, (index, "unknown_item")
+    return tuple(kept for item in normalized if item is not None and (kept := _visible_item(item)) is not None), None
 
 
 def readable_reasoning(item: Mapping[str, JsonValue]) -> Mapping[str, JsonValue] | None:
@@ -445,6 +490,7 @@ class Conversation:
         complete_history: bool,
         previous_response_id: str | None = None,
         lookup_reason: str | None = None,
+        input_failure: tuple[int, str] | None = None,
     ) -> None:
         self.identity: Final = identity
         self.model: Final = model
@@ -456,6 +502,7 @@ class Conversation:
         self.complete_history: Final = complete_history
         self.previous_response_id: Final = previous_response_id
         self.lookup_reason: Final = lookup_reason
+        self.input_failure: Final = input_failure
         self.relaxed: Final = identity.card_id is None and _degraded_continuation_enabled()
 
     @classmethod
@@ -551,7 +598,9 @@ class Conversation:
             if expanded_compaction is not None
             else raw_input
         )
-        current: Final = visible_input(replay_input, lenient=relaxed, allow_web_search=True)
+        current, input_failure = _parse_input(
+            replay_input, allow_web_search=True, parent=cached if relaxed and cached else (),
+        )
         history: Final = (
             None
             if current is None or record is not None and cached is None
@@ -564,7 +613,7 @@ class Conversation:
         context: Final = {**(record.context if record is not None else {}), **request}
         return cls(
             identity, model, context, history, origin, store, current, record is not None or previous is None,
-            previous_id, lookup_reason,
+            previous_id, lookup_reason, input_failure,
         )
 
     def _search_history(self) -> bool:
@@ -605,11 +654,17 @@ class Conversation:
         return self._history_replayable()
 
     def _migration_blocked_error(
-        self, payload: Mapping[str, object], reason: str | None, *, quota: bool
+        self, payload: Mapping[str, object], reason: str | None, *, phase: str, quota: bool
     ) -> _ConversationError:
+        issue: Final = self.input_failure if reason == "unsupported_input" else None
+        verbose_proxy_logger.warning(
+            "Account pool conversation migration blocked; request_id=%s phase=%s reason=%s%s",
+            self.identity.request_id, phase, reason or "missing_history",
+            f" input_index={issue[0]} detail={issue[1]}" if issue is not None else "",
+        )
         if isinstance(payload.get("previous_response_id"), str):
             return _PreviousResponseNotFound()
-        return ConversationUnavailableError(reason, quota=quota)
+        return ConversationUnavailableError(issue[1] if issue is not None else reason, quota=quota)
 
     def preempt(self, router: Router, payload: Mapping[str, object]) -> Mapping[str, object] | None:
         # 缓存未命中不能判断跨站。只有 ID 明确指向本站未配置的部署，才在选卡前结束。
@@ -644,12 +699,9 @@ class Conversation:
             return None
         replay_reason: Final = self._replay_block_reason()
         if replay_reason is not None or self.history is None:
-            verbose_proxy_logger.warning(
-                "Account pool conversation migration blocked; request_id=%s phase=preempt reason=%s",
-                self.identity.request_id,
-                replay_reason or "missing_history",
+            raise self._migration_blocked_error(
+                payload, replay_reason, phase="preempt", quota=origin_reason == "quota_exhausted",
             )
-            raise self._migration_blocked_error(payload, replay_reason, quota=origin_reason == "quota_exhausted")
         input_items: Final = self.history
         verbose_proxy_logger.info(
             "Account pool preemptive migration; request_id=%s degraded=%s",
@@ -731,13 +783,8 @@ class Conversation:
                 return None
             replay_reason: Final = self._replay_block_reason()
             if replay_reason is not None or self.history is None:
-                verbose_proxy_logger.warning(
-                    "Account pool conversation migration blocked; request_id=%s phase=recovery reason=%s",
-                    self.identity.request_id,
-                    replay_reason or "missing_history",
-                )
                 raise self._migration_blocked_error(
-                    payload, replay_reason, quota=exception_failure(error) == "quota_exhausted"
+                    payload, replay_reason, phase="recovery", quota=exception_failure(error) == "quota_exhausted"
                 ) from error
             if exception_failure(error) == "quota_exhausted":
                 deplete_failed_deployment(error, deployments, self.model)
