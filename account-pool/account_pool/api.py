@@ -87,6 +87,7 @@ from account_pool.quota_scheduler import (
 from account_pool.reference_prices import BaseLLMReferencePriceStore, create_reference_prices_router
 from account_pool.service import EnvironmentService, Failure, FailureCode, Result
 from account_pool.settings import AccountPoolSettings, AccountPoolSettingsRepository, AccountPoolSettingsUpdate
+from account_pool.storage_usage import ManagerStorageCollector, create_storage_router
 
 _BEARER: Final = HTTPBearer(auto_error=False)
 _ISP_SUBSCRIPTION_CONFLICT_DETAILS: Final = (
@@ -367,6 +368,7 @@ def create_router(
     ownership: CredentialOwnership | None = None,
     manager_logs: ManagerLogs | None = None,
     reference_prices: BaseLLMReferencePriceStore | None = None,
+    storage_usage: ManagerStorageCollector | None = None,
 ) -> APIRouter:
     router: Final = APIRouter()
     browser_operations: Final = ownership or CredentialOwnership()
@@ -390,6 +392,8 @@ def create_router(
         router.include_router(create_manager_logs_router(manager_logs, require_manager))
     if reference_prices is not None:
         router.include_router(create_reference_prices_router(reference_prices, require_manager))
+    if storage_usage is not None:
+        router.include_router(create_storage_router(storage_usage, require_manager))
 
     if quota_reset is not None:
         router.include_router(create_quota_reset_router(quota_reset, require_manager))

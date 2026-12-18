@@ -73,4 +73,5 @@ export const accountPoolQueryKeys = {
     [...ACCOUNT_POOL_ROOT, "proxy-gateway-isp-probes", accessToken] as const,
   proxyGatewayISPProbe: (accessToken: string | null, port: number) =>
     [...ACCOUNT_POOL_ROOT, "proxy-gateway-isp-probes", accessToken, port] as const,
+  storageUsage: (accessToken: string | null) => [...ACCOUNT_POOL_ROOT, "storage-usage", accessToken] as const,
 } as const;

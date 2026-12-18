@@ -81,6 +81,7 @@ from account_pool.repository import (
 from account_pool.service import EnvironmentService
 from account_pool.settings import AccountPoolSettings, PostgresAccountPoolSettingsRepository
 from account_pool.shared.secrets import EnvironmentSecretDeriver
+from account_pool.storage_usage import ManagerStorageCollector, read_postgres_database_bytes
 
 _LOGGER: Final = logging.getLogger(__name__)
 
@@ -417,6 +418,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ownership=ownership,
             credential_refresh=CredentialRefreshService(environments, ownership, CodexResetClient(reset_http, secrets)),
             reference_prices=reference_prices,
+            storage_usage=ManagerStorageCollector(
+                resolved.data_root,
+                database_size_reader=lambda: read_postgres_database_bytes(resolved.database_url),
+            ),
         )
     )
     return app

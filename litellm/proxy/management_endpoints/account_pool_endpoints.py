@@ -44,6 +44,7 @@ from litellm.proxy.management_endpoints.account_pool_reconciler import (
     reconciler_status,
 )
 from litellm.proxy.management_endpoints.account_pool_releases import create_release_router
+from litellm.proxy.management_endpoints.account_pool_storage import create_storage_router
 from litellm.proxy.management_endpoints.request_log_endpoints import create_request_log_router
 from litellm.proxy.management_endpoints.runtime_configuration_endpoints import create_runtime_configuration_router
 
@@ -940,7 +941,7 @@ def create_account_pool_router(
 ) -> APIRouter:
     router: Final = APIRouter(prefix="/account_pool", tags=["Account Pool"])
 
-    async def management_request(method: _Method, path: str, body: bytes | None) -> httpx.Response:
+    async def management_request(method: _Method, path: str, body: bytes | None = None) -> httpx.Response:
         return await _manager_request(client_factory, method, path, body)
 
     async def feedback_multipart(
@@ -1846,6 +1847,7 @@ def create_account_pool_router(
     router.include_router(create_automation_router(management_request, _require_proxy_admin))
     router.include_router(create_rebinding_router(management_request, _require_proxy_admin))
     router.include_router(create_release_router(_require_proxy_admin, release_client_factory))
+    router.include_router(create_storage_router(_require_proxy_admin, management_request))
     return router
 
 

@@ -13,6 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 
 import { formatCount, formatDateTime } from "../../utils/AccountPoolFormatters";
 import type { AccountPoolQuotaRefreshStatus, ErrorStats, PolicyView } from "../../api/AccountPoolManagementApi";
+import type { AccountPoolStorageUsage } from "../../api/AccountPoolStorageApi";
+import { AccountPoolStorageCard } from "./AccountPoolStorageCard";
 import type { AccountPoolEnvironment, AccountPoolFamilyKind } from "../../utils/AccountPoolTypes";
 import { AccountPoolSortableCards } from "../cards/AccountPoolSortableCards";
 import dynamic from "next/dynamic";
@@ -46,6 +48,11 @@ interface AccountPoolDashboardProps {
   quotaRefreshStatus: AccountPoolQuotaRefreshStatus | null;
   onRefreshQuotas: () => void;
   refreshingQuotas: boolean;
+  storageUsage?: AccountPoolStorageUsage | null;
+  storageLoading?: boolean;
+  storageRefreshing?: boolean;
+  storageError?: boolean;
+  onRefreshStorage?: () => void;
 }
 
 const formatInteger = (value: number): string => new Intl.NumberFormat("zh-CN").format(value);
@@ -93,6 +100,11 @@ export const AccountPoolDashboard = ({
   quotaRefreshStatus,
   onRefreshQuotas,
   refreshingQuotas,
+  storageUsage,
+  storageLoading = false,
+  storageRefreshing = false,
+  storageError = false,
+  onRefreshStorage,
 }: AccountPoolDashboardProps) => {
   const { t, i18n } = useTranslation();
   const interval = useAccountPoolQuotaInterval(accessToken);
@@ -247,6 +259,16 @@ export const AccountPoolDashboard = ({
           </p>
         </details>
       </div>
+
+      {(storageUsage !== undefined || storageLoading || storageError) && (
+        <AccountPoolStorageCard
+          usage={storageUsage ?? null}
+          loading={storageLoading}
+          refreshing={storageRefreshing}
+          error={storageError}
+          onRefresh={onRefreshStorage}
+        />
+      )}
 
       {environments.length > 0 && (
         <details
