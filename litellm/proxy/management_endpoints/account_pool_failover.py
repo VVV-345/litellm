@@ -244,7 +244,7 @@ def classify_failure(status: int, payload: Mapping[str, object], headers: Mappin
         return Failure("account_unavailable", True)
     if "invalid_request_error" in codes:
         return Failure("request_rejected", False)
-    if status == 429:
+    if status == 429 or (status == 503 and codes & QUOTA_CODES):
         windows: Final = tuple(
             min(86400, math.ceil(number(headers.get(f"x-codex-{window}-reset-after-seconds"))))
             for window in ("primary", "secondary")

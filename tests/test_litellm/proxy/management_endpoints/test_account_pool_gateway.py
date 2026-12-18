@@ -460,8 +460,9 @@ def test_model_cooldown_rejection_returns_429() -> None:
             "/v1/responses", json={"model": "model-a", "input": "hello"}, headers={"Authorization": f"Bearer {_KEY}"}
         )
     assert result.status_code == 429
-    assert result.json()["error"]["code"] == "account_pool_quota_exhausted"
-    assert result.headers["x-account-pool-failure"] == "quota_exhausted"
+    assert result.json()["error"]["code"] == "account_pool_model_cooldown"
+    assert result.headers["x-account-pool-failure"] == "account_unavailable"
+    assert result.headers["retry-after"] == "1"
     assert result.headers["x-account-pool-preflight"] == "rejected"
     assert [item.account_id for item in control.acquisitions] == [
         account.id for account in control.resolution.candidates
@@ -564,7 +565,8 @@ def test_account_pool_quota_rejection_switches_cards() -> None:
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_stateful_quota_failure_requests_conversation_recovery(stream: bool) -> None:
+def test_stateful_quota_failure_requests_conversation_recovery(stream: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "test-only-manager-token-" * 3)
     from litellm.proxy.management_endpoints.account_pool_integration import (
         INTERNAL_PREFIX,
         PoolIdentity,
@@ -1196,6 +1198,26 @@ def test_concurrency_exhaustion_is_typed_without_claiming_upstream_quota() -> No
     assert result.headers["x-account-pool-failure"] == "account_unavailable"
     assert result.json()["error"]["code"] == "account_pool_account_unavailable"
     assert control.finished == []
+    assert result.headers["retry-after"] == "1"
+    assert len(control.acquisitions) == 2 * len(control.resolution.candidates)
+
+
+def test_brief_concurrency_wait_rechecks_admission_without_replaying(monkeypatch) -> None:
+    client, control = setup_gateway(lambda _: httpx.Response(200, json={"output": [{"content": "ok"}]}))
+    control.exhausted = True
+    acquire = control.acquire
+
+    async def release_after_rejection(request):
+        lease = await acquire(request)
+        control.exhausted = False
+        return lease
+
+    monkeypatch.setattr(control, "acquire", release_after_rejection)
+    with client:
+        response = client.post("/v1/responses", json={"model": "model-a"}, headers={"Authorization": f"Bearer {_KEY}"})
+    assert response.status_code == 200
+    assert [item.attempt for item in control.acquisitions] == [1, 1]
+    assert len(control.finished) == 1
 
 
 @pytest.mark.asyncio
@@ -6528,6 +6550,7 @@ def test_single_card_cooldown_fails_fast_without_sleeping(monkeypatch: pytest.Mo
             headers={"Authorization": f"Bearer {_KEY}"},
         )
     assert result.status_code == 429
+    assert result.headers["retry-after"] == "60"
     assert slept == []
 
 

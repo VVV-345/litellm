@@ -129,6 +129,8 @@ def test_model_target_excludes_exhausted_quota_and_active_model_cooldowns():
         }
     )
     assert usable_models(record) == ("available",)
+    review = exhausted.windows[0].model_copy(update={"name": "Code review weekly"})
+    assert usable_models(record.model_copy(update={"quota": QuotaSnapshot(windows=(review,))})) == ("available",)
     assert usable_models(record.model_copy(update={"quota": exhausted})) == ()
 
 

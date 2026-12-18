@@ -633,6 +633,7 @@ async def test_real_router_http_request_enters_pool_before_upstream(
             persist_across_reloads=False,
         )
     fault_recovery = protocol.startswith("responses_conversation_fault")
+    wrapped_quota = protocol.endswith("_quota_503")
     stateless = protocol == "responses_stateless_full_history"
     if stateless:
         monkeypatch.setenv("FORCE_STATELESS_MODE", "true")
@@ -920,7 +921,7 @@ async def test_real_router_http_request_enters_pool_before_upstream(
         {
             str(item.id): RoutingSnapshot(
                 quota=RoutingQuota(remaining_percent=90 - index * 10, observed_at=datetime.now(timezone.utc)),
-                quota_switch_project=not fault_recovery and (
+                quota_switch_project=wrapped_quota or not fault_recovery and (
                     protocol == "quota_failover" or protocol.startswith("responses_conversation")
                 ),
                 fallback_enabled=fault_recovery,
@@ -1058,7 +1059,7 @@ async def test_real_router_http_request_enters_pool_before_upstream(
                 assert migrated_events[-1].response.status == "completed"
             else:
                 assert migrated.status == "completed"
-            expected_calls = 2 if "_preflight" in protocol else 5 if fault_recovery else 3
+            expected_calls = 2 if "_preflight" in protocol else 5 if fault_recovery and not wrapped_quota else 3
             assert len(conversation_requests) == expected_calls
             if "_preflight" not in protocol:
                 assert conversation_requests[0][0] == conversation_requests[1][0]
@@ -1073,7 +1074,7 @@ async def test_real_router_http_request_enters_pool_before_upstream(
                 migrated_id = migrated_events[-1].response.id if streaming else migrated.id
                 await router.aresponses(model="model-a", input="Which GPU?", previous_response_id=migrated_id)
                 assert conversation_requests[-1][0] != conversation_requests[0][0]
-                assert conversation_requests[-1][1]["previous_response_id"] == "resp_5"
+                assert conversation_requests[-1][1]["previous_response_id"] == f"resp_{expected_calls}"
         elif protocol == "responses":
             response = await router.aresponses(model="model-a", input="hello")
             assert response.usage.total_tokens == 7
@@ -1148,6 +1149,8 @@ async def test_real_router_http_request_enters_pool_before_upstream(
         expected_attempts = (
             2
             if "_preflight" in protocol
+            else 4
+            if wrapped_quota
             else 6
             if fault_recovery
             else 3

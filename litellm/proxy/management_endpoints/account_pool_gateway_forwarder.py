@@ -200,6 +200,8 @@ _RESPONSES_TO_CHAT: Final[_ResponsesRequestTransformer] = cast(
 )  # cast-ok: shared transformer returns a legacy dict with the validated fields read here
 _CONFIGURATION_REJECTIONS: Final[frozenset[AcquireRejectionReason]] = frozenset(("configuration", "session"))
 _TOKEN_BUDGET_REJECTIONS: Final[frozenset[AcquireRejectionReason]] = frozenset(("token_budget",))
+_CONCURRENCY_REJECTIONS: Final[frozenset[AcquireRejectionReason]] = frozenset(("concurrency",))
+_ADMISSION_WAIT_SECONDS: Final = 0.15
 _MODEL_COOLDOWN_REJECTIONS: Final[frozenset[AcquireRejectionReason]] = frozenset(("model_cooldown",))
 _EMPTY_HEADERS: Final[Mapping[str, str]] = MappingProxyType({})
 _REBUILD_DISABLED_HEADERS: Final = MappingProxyType({"x-account-pool-rebuild": "disabled"})
@@ -610,7 +612,7 @@ async def forward(
         retry_wait_budget=float(MAX_RETRY_WAIT_SECONDS),
     )
     try:
-        completed, rejections = (
+        completed, rejections, cooldown_seconds = (
             await operation if retry_stream is None
             else await retry_stream.run(operation, heartbeat_interval(resolution.sse_heartbeat_interval_seconds))
         )
@@ -632,14 +634,16 @@ async def forward(
     if completed:
         return
     budget_only: Final = rejections == _TOKEN_BUDGET_REJECTIONS
-    quota_limited: Final = rejections == _MODEL_COOLDOWN_REJECTIONS and not getattr(
-        request.state, "account_pool_standard_accounting", False
+    cooling: Final = rejections == _MODEL_COOLDOWN_REJECTIONS
+    external_cooldown: Final = cooling and not standard_accounting
+    retry_after: Final = (
+        cooldown_seconds if cooling else 1 if rejections == _CONCURRENCY_REJECTIONS else 0
     )
     status: Final = (
         409
         if rejections & _CONFIGURATION_REJECTIONS
         else 429
-        if budget_only or quota_limited
+        if budget_only or external_cooldown
         else 503
     )
     message: Final = (
@@ -647,8 +651,8 @@ async def forward(
         if "configuration" in rejections
         else "The session-bound account is unavailable"
         if "session" in rejections
-        else "No bound account has available quota"
-        if quota_limited
+        else "The requested model is temporarily cooling down"
+        if cooling
         else "No bound account has available local token budget"
         if budget_only
         else "No bound account is currently available"
@@ -657,23 +661,18 @@ async def forward(
     classified: Final[_GatewayErrorDetail] = {
         "message": message,
         "type": "account_pool_error",
-        "code": "account_pool_quota_exhausted" if quota_limited else "account_pool_account_unavailable",
+        "code": "account_pool_model_cooldown" if external_cooldown else "account_pool_account_unavailable",
     }
-    content: Final[_GatewayErrorEnvelope] = {"error": classified if status == 503 or quota_limited else plain}
+    content: Final[_GatewayErrorEnvelope] = {"error": classified if status == 503 or external_cooldown else plain}
     response_headers: Final = MappingProxyType(
         {
             "x-request-id": str(request_id),
-            **(
-                failure_headers("quota_exhausted")
-                if quota_limited
-                else failure_headers("account_unavailable")
-                if status == 503 or budget_only
-                else _EMPTY_HEADERS
-            ),
+            **(failure_headers("account_unavailable") if status in (429, 503) else _EMPTY_HEADERS),
+            **(MappingProxyType({"Retry-After": str(retry_after)}) if retry_after else _EMPTY_HEADERS),
             # 整个请求均未尝试发送上游时，才能承诺执行前拒绝。
-            **({"x-account-pool-preflight": "rejected"} if status in (429, 503) and not getattr(
+            **(MappingProxyType({"x-account-pool-preflight": "rejected"}) if status in (429, 503) and not getattr(
                 request.state, "account_pool_upstream_attempted", False
-            ) else {}),
+            ) else _EMPTY_HEADERS),
         }
     )
     await JSONResponse(
@@ -702,14 +701,16 @@ async def forward_candidate(
     deadline: float = float("inf"),
     failover_ready: bool = False,
     retry_wait_budget: float = float(MAX_RETRY_WAIT_SECONDS),
-) -> tuple[bool, frozenset[AcquireRejectionReason]]:
+    admission_waited: bool = False,
+    cooldown_seconds: int = 0,
+) -> tuple[bool, frozenset[AcquireRejectionReason], int]:
     attempt_limit: Final = min(10, getattr(request.state, "account_pool_attempt_limit", 10))
     if route_index >= len(selected) or attempt_number > attempt_limit:
-        return False, rejection_reasons
-    if attempt_number > 1 and asyncio.get_running_loop().time() >= deadline:
-        return False, rejection_reasons
+        return False, rejection_reasons, cooldown_seconds
+    if (attempt_number > 1 or admission_waited) and asyncio.get_running_loop().time() >= deadline:
+        return False, rejection_reasons, cooldown_seconds
     if await request.is_disconnected():
-        return True, frozenset()
+        return True, frozenset(), 0
     route: Final = selected[route_index]
     seconds: Final = min(
         resolution.policy.transport.request_timeout_seconds, route.account.policy.transport.request_timeout_seconds,
@@ -749,12 +750,26 @@ async def forward_candidate(
     acquisition_timing.report(409 if isinstance(lease, AcquireRejected) else 200)
     if isinstance(lease, AcquireRejected):
         if lease.reason in ("configuration", "session"):
-            return False, rejection_reasons | frozenset((lease.reason,))
+            return False, rejection_reasons | frozenset((lease.reason,)), 0
         rejection: Final = (
             "model_cooldown"
             if lease.reason == "cooldown" and lease.retry_after_seconds > 0
             else lease.reason
         )
+        delay_hint: Final = (
+            min(cooldown_seconds or lease.retry_after_seconds, lease.retry_after_seconds)
+            if rejection == "model_cooldown" and lease.retry_after_seconds else cooldown_seconds
+        )
+        reasons: Final = rejection_reasons | frozenset((rejection,))
+        # 仅在整轮都没有获得租约时短等一次，仍由 Manager 重新检查所有限制。
+        recheck: Final = (
+            route_index + 1 == len(selected) and reasons == _CONCURRENCY_REJECTIONS
+            and attempt_number == 1 and not getattr(request.state, "account_pool_upstream_attempted", False)
+            and not admission_waited
+            and asyncio.get_running_loop().time() + _ADMISSION_WAIT_SECONDS < deadline
+        )
+        if recheck:
+            await asyncio.sleep(_ADMISSION_WAIT_SECONDS)
         return await forward_candidate(
             request,
             payload,
@@ -766,14 +781,16 @@ async def forward_candidate(
             client,
             send,
             request_id,
-            route_index + 1,
+            0 if recheck else route_index + 1,
             attempt_number,
             max_attempts,
-            rejection_reasons | frozenset((rejection,)),
+            frozenset[AcquireRejectionReason]() if recheck else reasons,
             1,
             deadline,
             failover_ready,
             retry_wait_budget,
+            admission_waited=admission_waited or recheck,
+            cooldown_seconds=delay_hint,
         )
     same_card_retry: Final = same_card_attempt < max_attempts
     next_index: Final = route_index if same_card_retry else route_index + 1
@@ -859,7 +876,7 @@ async def forward_candidate(
                     ),
                 },
             )(request.scope, request.receive, attempt.emit)
-            return True, frozenset()
+            return True, frozenset(), 0
         if delay > 0:
             await asyncio.sleep(delay)
         return await forward_candidate(
@@ -882,7 +899,7 @@ async def forward_candidate(
             failover_ready,
             max(0.0, retry_wait_budget - delay),
         )
-    return True, frozenset[AcquireRejectionReason]()
+    return True, frozenset[AcquireRejectionReason](), 0
 
 
 def _normalized_chat_payload(

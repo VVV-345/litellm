@@ -27,6 +27,8 @@ from litellm.proxy.management_endpoints.account_pool_failover import (
         ),
         (429, {"error": {}}, {"x-codex-secondary-used-percent": "99"}, "rate_limit", 0),
         (429, {"error": {"resets_in_seconds": 321}}, {}, "quota_exhausted", 321),
+        (503, {"error": {"code": "usage_limit_reached", "resets_in_seconds": 90}}, {}, "quota_exhausted", 90),
+        (503, {"error": {"message": "usage_limit_reached"}}, {}, "upstream_unavailable", 1),
         (503, {"error": {"code": "server_is_overloaded"}}, {}, "upstream_unavailable", 0),
         (503, {"error": {"code": "context_length_exceeded"}}, {}, "request_rejected", 0),
         (503, {"error": {"code": "cyber_policy"}}, {}, "request_rejected", 0),

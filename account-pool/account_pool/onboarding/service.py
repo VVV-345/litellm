@@ -13,7 +13,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
-from account_pool.application.quota_state import routing_quota_state
+from account_pool.application.quota_state import routing_quota, routing_quota_state
 from account_pool.channels.cliproxyapi.suppliers.registry import SupplierRegistry
 from account_pool.credential_import import (
     expand_import_file,
@@ -133,7 +133,7 @@ def completion_time(item: OnboardingItem) -> datetime | None:
 
 def usable_models(record: EnvironmentRecord) -> tuple[str, ...]:
     now: Final = utc_now()
-    remaining, _ = routing_quota_state(record.quota, now)
+    remaining, _ = routing_quota_state(routing_quota(record), now)
     if remaining is not None and remaining <= 0:
         return ()
     blocked: Final = frozenset(item.model for item in record.model_cooldowns if item.retry_at > now) | frozenset(
