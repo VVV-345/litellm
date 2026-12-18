@@ -82,7 +82,6 @@ _MAX_BYTES: Final = 1024 * 1024
 _TTL: Final = 7 * 24 * 60 * 60
 _COMPACTION_TTL: Final = 3600
 _MAX_FALLBACKS: Final = 5
-_MAX_CARD_RESPONSES: Final = 1024
 _Result = TypeVar("_Result")
 
 
@@ -107,17 +106,6 @@ class ConversationRecord(BaseModel):
     deployment_id: str
     expires_at: float
     context: dict[str, JsonValue] = Field(default_factory=dict)
-
-
-class CardRoutingEntry(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    response_id: str
-    expires_at: float
-
-
-class CardRoutingRecord(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    entries: tuple[CardRoutingEntry, ...] = ()
 
 
 class _ConversationError(ProxyException):
@@ -204,56 +192,6 @@ class ConversationStore:
         digest: Final = _history_digest(key, current[:proof.size], request)
         return (proof.deployment_id, current) if hmac.compare_digest(proof.digest, digest) else None
 
-    def card_key(self, identity: PoolIdentity, model: str, deployment_id: str) -> str:
-        material: Final = _JSON.dump_json(
-            _JSON.validate_python(
-                MappingProxyType({"key": identity.key_hash, "model": model, "deployment": deployment_id})
-            )
-        )
-        return (
-            "account-pool-conversation-card:v1:"
-            + hmac.new(self.secret.encode(), material, hashlib.sha256).hexdigest()
-        )
-
-    async def _load_card_entries(
-        self, identity: PoolIdentity, model: str, deployment_id: str
-    ) -> tuple[CardRoutingEntry, ...]:
-        try:
-            cached: Final = cast(  # cast-ok: Narrow untyped cache values before validation.
-                object,
-                await self.cache.async_get_cache(self.card_key(identity, model, deployment_id)),  # pyright: ignore[reportUnknownMemberType]  # Validate untyped DualCache output below.
-            )
-            if not isinstance(cached, str) or len(cached) > max(_MAX_BYTES, _conversation_max_bytes()) * 2:
-                return ()
-            record: Final = CardRoutingRecord.model_validate_json(
-                decrypt_value(base64.b64decode(cached, validate=True), self.secret)
-            )
-            now: Final = time.time()
-            return tuple(entry for entry in record.entries if entry.expires_at > now)
-        except Exception:  # noqa: BLE001  # Cache or decrypt failure must not block request routing.
-            return ()
-
-    async def _save_card_entries(
-        self,
-        identity: PoolIdentity,
-        model: str,
-        deployment_id: str,
-        entries: tuple[CardRoutingEntry, ...],
-    ) -> None:
-        cache_key: Final = self.card_key(identity, model, deployment_id)
-        try:
-            if not entries:
-                await self.cache.async_delete_cache(cache_key)  # pyright: ignore[reportUnknownMemberType]  # Existing cache accepts typed string keys.
-                return
-            trimmed: Final = CardRoutingRecord(entries=entries[-_MAX_CARD_RESPONSES:])
-            encrypted: Final = base64.b64encode(encrypt_value(trimmed.model_dump_json(), self.secret)).decode()
-            await self.cache.async_set_cache(cache_key, encrypted, ttl=_TTL)  # pyright: ignore[reportUnknownMemberType]  # Existing cache accepts typed string values and TTL.
-        except Exception:  # noqa: BLE001  # Card routing index write is best-effort after response persistence.
-            verbose_proxy_logger.warning("Account pool conversation card routing index write failed")
-
-    async def card_responses(self, identity: PoolIdentity, model: str, deployment_id: str) -> tuple[str, ...]:
-        return tuple(entry.response_id for entry in await self._load_card_entries(identity, model, deployment_id))
-
     async def load_with_status(
         self, identity: PoolIdentity, model: str, response_id: str
     ) -> tuple[ConversationRecord | None, str | None]:
@@ -309,35 +247,15 @@ class ConversationStore:
         except Exception:
             verbose_proxy_logger.warning("Account pool conversation cache write failed; response not retained")
             return False
-        if record.expires_at > time.time():
-            existing: Final = await self._load_card_entries(identity, model, record.deployment_id)
-            updated: Final = (
-                *(entry for entry in existing if entry.response_id != response_id),
-                CardRoutingEntry(response_id=response_id, expires_at=record.expires_at),
-            )
-            await self._save_card_entries(identity, model, record.deployment_id, updated)
         return True
 
-    async def remove(
-        self, identity: PoolIdentity, model: str, response_id: str, deployment_id: str | None = None
-    ) -> None:
-        owner: Final = (
-            deployment_id
-            if deployment_id is not None
-            else existing.deployment_id
-            if (existing := await self.load(identity, model, response_id)) is not None
-            else None
-        )
+    async def remove(self, identity: PoolIdentity, model: str, response_id: str) -> None:
+        key: Final = self.key(identity, model, response_id)
+        _HISTORY_PROOFS.delete_cache(key)  # pyright: ignore[reportUnknownMemberType]  # Drop matching local proof on forward record removal.
         try:
-            await self.cache.async_delete_cache(self.key(identity, model, response_id))  # pyright: ignore[reportUnknownMemberType]  # Existing cache accepts typed string keys.
+            await self.cache.async_delete_cache(key)  # pyright: ignore[reportUnknownMemberType]  # Existing cache accepts typed string keys.
         except Exception:  # noqa: BLE001  # Best-effort cleanup; stale cache entry still expires by TTL.
             verbose_proxy_logger.warning("Account pool conversation cache delete failed")
-        if owner is None:
-            return
-        entries: Final = await self._load_card_entries(identity, model, owner)
-        remaining: Final = tuple(entry for entry in entries if entry.response_id != response_id)
-        if len(remaining) != len(entries):
-            await self._save_card_entries(identity, model, owner, remaining)
 
     async def migrate(
         self,
@@ -351,7 +269,7 @@ class ConversationStore:
     ) -> bool:
         saved: Final = await self.save(identity, model, response_id, record)
         if saved and previous_response_id != response_id and previous_deployment_id != record.deployment_id:
-            await self.remove(identity, model, previous_response_id, previous_deployment_id)
+            await self.remove(identity, model, previous_response_id)
         return saved
 
 

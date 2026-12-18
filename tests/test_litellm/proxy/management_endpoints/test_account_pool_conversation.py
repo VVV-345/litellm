@@ -2300,9 +2300,7 @@ async def test_migration_keeps_previous_history_when_encrypted_entry_does_not_fi
         identity, "shared", previous_response_id="R1", previous_deployment_id="A", response_id="R2", record=large
     )
     assert await store.load(identity, "shared", "R1") == first
-    assert await store.card_responses(identity, "shared", "A") == ("R1",)
     assert await store.load(identity, "shared", "R2") is None
-    assert await store.card_responses(identity, "shared", "B") == ()
 
 
 @pytest.mark.asyncio
@@ -2327,53 +2325,40 @@ async def test_migration_does_not_delete_previous_history_on_silent_shared_cache
     )
     assert await store.load(identity, "shared", "R1") == first
     assert await shared.async_get_cache(store.key(identity, "shared", "R1")) is not None
-    assert await store.card_responses(identity, "shared", "B") == ()
+    assert await shared.async_get_cache(store.key(identity, "shared", "R2")) is None
 
 
 @pytest.mark.asyncio
-async def test_card_routing_index_expiry_does_not_block_response_history_continuation():
+async def test_conversation_cache_only_touches_forward_keys(monkeypatch):
     import time
+    from unittest.mock import AsyncMock
 
     from litellm.caching.dual_cache import DualCache
-    from litellm.proxy.management_endpoints.account_pool_conversation import (
-        ConversationRecord,
-        ConversationStore,
-    )
+    from litellm.proxy.management_endpoints.account_pool_conversation import ConversationRecord, ConversationStore
 
     cache = DualCache()
-    store = ConversationStore(cache, "routing-expiry-unit-test-secret-" * 2)
+    store = ConversationStore(cache, "forward-only-unit-test-secret-" * 2)
     identity = PoolIdentity(key_hash="caller", request_id=uuid4())
-    first = ConversationRecord(
-        input=({"role": "user", "content": "Budget 5000"},),
-        deployment_id="card-a",
-        expires_at=time.time() + 7 * 24 * 60 * 60,
+    record = ConversationRecord(
+        input=({"role": "user", "content": "First"},), deployment_id="A", expires_at=time.time() + 3600,
     )
-    assert await store.save(identity, "shared", "resp-1", first) is True
-
-    # 模拟固定 Key 的辅助索引已到期；响应记录仍按自己的 ID 和到期时间可读取。
-    await cache.async_delete_cache(store.card_key(identity, "shared", "card-a"))
-    assert await store.card_responses(identity, "shared", "card-a") == ()
-    assert await store.load(identity, "shared", "resp-1") == first
-
-    second = ConversationRecord(
-        input=(*first.input, {"role": "assistant", "content": "Remembered"}),
-        deployment_id="card-a",
-        expires_at=time.time() + 7 * 24 * 60 * 60,
-    )
+    for method in ("async_set_cache", "async_get_cache", "async_delete_cache"):
+        monkeypatch.setattr(cache, method, AsyncMock(wraps=getattr(cache, method)))
+    assert await store.save(identity, "shared", "R1", record)
     assert await store.migrate(
-        identity,
-        "shared",
-        previous_response_id="resp-1",
-        previous_deployment_id="card-a",
-        response_id="resp-2",
-        record=second,
-    ) is True
-    assert await store.load(identity, "shared", "resp-2") == second
-    assert await store.card_responses(identity, "shared", "card-a") == ("resp-2",)
+        identity, "shared", previous_response_id="R1", previous_deployment_id="A",
+        response_id="R2", record=record.model_copy(update={"deployment_id": "B"}),
+    )
+    keys = [store.key(identity, "shared", response_id) for response_id in ("R1", "R2")]
+    assert [call.args[0] for call in cache.async_set_cache.await_args_list] == keys
+    assert [call.args[0] for call in cache.async_get_cache.await_args_list] == keys
+    cache.async_delete_cache.assert_awaited_once_with(keys[0])
+    assert await store.load(identity, "shared", "R1") is None
+    assert (await store.load(identity, "shared", "R2")).deployment_id == "B"
 
 
 @pytest.mark.asyncio
-async def test_card_routing_table_tracks_and_transfers_response_ids_across_cards():
+async def test_response_history_is_scoped_and_moves_only_after_successful_save():
     import time
 
     from litellm.caching.dual_cache import DualCache
@@ -2391,11 +2376,8 @@ async def test_card_routing_table_tracks_and_transfers_response_ids_across_cards
         input=({"role": "user", "content": "Budget 5000"},), deployment_id="card-a", expires_at=time.time() + 300
     )
     assert await store.save(identity, "model-a", "resp-a1", record_a) is True
-    raw_index = await cache.async_get_cache(store.card_key(identity, "model-a", "card-a"))
-    assert isinstance(raw_index, str) and "resp-a1" not in raw_index
-    assert await store.card_responses(identity, "model-a", "card-a") == ("resp-a1",)
-    assert await store.card_responses(other_key, "model-a", "card-a") == ()
-    assert await store.card_responses(identity, "model-b", "card-a") == ()
+    assert await store.load(other_key, "model-a", "resp-a1") is None
+    assert await store.load(identity, "model-b", "resp-a1") is None
 
     oversize = record_a.model_copy(
         update={"deployment_id": "card-b", "input": ({"role": "user", "content": "x" * (_MAX_BYTES + 4096)},)}
@@ -2411,11 +2393,7 @@ async def test_card_routing_table_tracks_and_transfers_response_ids_across_cards
         )
         is False
     )
-    assert await store.card_responses(identity, "model-a", "card-a") == ("resp-a1",)
     assert await store.load(identity, "model-a", "resp-a1") == record_a
-
-
-
 
     record_b = ConversationRecord(
         input=({"role": "user", "content": "Budget 5000"}, {"role": "user", "content": "Video editing"}),
@@ -2433,54 +2411,12 @@ async def test_card_routing_table_tracks_and_transfers_response_ids_across_cards
         )
         is True
     )
-    assert await store.card_responses(identity, "model-a", "card-a") == ()
     assert await store.load(identity, "model-a", "resp-a1") is None
-    assert await store.card_responses(identity, "model-a", "card-b") == ("resp-b2",)
     assert await store.load(identity, "model-a", "resp-b2") == record_b
 
 
-
-
-
 @pytest.mark.asyncio
-async def test_card_routing_table_retains_up_to_1024_entries(monkeypatch):
-    import time
-
-    from litellm.caching.dual_cache import DualCache
-    from litellm.proxy.management_endpoints.account_pool_conversation import (
-        _MAX_CARD_RESPONSES,
-        CardRoutingEntry,
-        ConversationRecord,
-        ConversationStore,
-    )
-
-    assert _MAX_CARD_RESPONSES == 1024
-    monkeypatch.setenv("ACCOUNT_POOL_CONVERSATION_MAX_BYTES", "65536")
-    cache = DualCache()
-    store = ConversationStore(cache, "routing-limit-1024-test-secret-" * 2)
-    identity = PoolIdentity(key_hash="key-1024", request_id=uuid4())
-    expires_at = time.time() + 300
-    seed = tuple(
-        CardRoutingEntry(response_id=f"resp-{index:04d}", expires_at=expires_at) for index in range(1024)
-    )
-    await store._save_card_entries(identity, "model-a", "card-a", seed)
-    loaded = await store.card_responses(identity, "model-a", "card-a")
-    assert len(loaded) == 1024
-    assert loaded[0] == "resp-0000"
-    assert loaded[-1] == "resp-1023"
-
-    record = ConversationRecord(
-        input=({"role": "user", "content": "latest turn"},), deployment_id="card-a", expires_at=expires_at
-    )
-    assert await store.save(identity, "model-a", "resp-1024", record) is True
-    trimmed = await store.card_responses(identity, "model-a", "card-a")
-    assert len(trimmed) == 1024
-    assert trimmed[0] == "resp-0001"
-    assert trimmed[-1] == "resp-1024"
-
-
-@pytest.mark.asyncio
-async def test_quota_migration_transfers_routing_table_ownership_and_supports_multihop_tool_history(monkeypatch):
+async def test_quota_migration_transfers_response_ownership_and_supports_multihop_tool_history(monkeypatch):
     from litellm.proxy.management_endpoints.account_pool_conversation import ConversationStore
 
     secret = "test-multihop-routing-secret-" * 2
@@ -2541,8 +2477,7 @@ async def test_quota_migration_transfers_routing_table_ownership_and_supports_mu
             instructions="Be concise",
             tools=tools,
         )
-        assert await store.card_responses(identity, "shared", card_ids[0]) == (turn1.id,)
-        assert await store.card_responses(identity, "shared", card_ids[1]) == ()
+        assert (await store.load(identity, "shared", turn1.id)).deployment_id == card_ids[0]
 
         exhausted.add(card_ids[0])
         turn2 = await router._aresponses_with_streaming_fallbacks(
@@ -2561,9 +2496,8 @@ async def test_quota_migration_transfers_routing_table_ownership_and_supports_mu
         ]
         assert calls[-1][3] == tools
         assert calls[-1][4] == "Be concise"
-        assert await store.card_responses(identity, "shared", card_ids[0]) == ()
         assert await store.load(identity, "shared", turn1.id) is None
-        assert await store.card_responses(identity, "shared", card_ids[1]) == (turn2.id,)
+        assert (await store.load(identity, "shared", turn2.id)).deployment_id == card_ids[1]
 
         turn3 = await router._aresponses_with_streaming_fallbacks(
             original_function=provider,
@@ -2572,7 +2506,8 @@ async def test_quota_migration_transfers_routing_table_ownership_and_supports_mu
             input="Should I clean logs?",
         )
         assert calls[-1][:2] == (card_ids[1], turn2.id)
-        assert await store.card_responses(identity, "shared", card_ids[1]) == (turn2.id, turn3.id)
+        assert (await store.load(identity, "shared", turn2.id)).deployment_id == card_ids[1]
+        assert (await store.load(identity, "shared", turn3.id)).deployment_id == card_ids[1]
 
         exhausted.add(card_ids[1])
         turn4 = await router._aresponses_with_streaming_fallbacks(
@@ -2586,9 +2521,9 @@ async def test_quota_migration_transfers_routing_table_ownership_and_supports_mu
         assert calls[-1][1] is None
         assert calls[-1][2][0] == {"role": "user", "content": "Check disk usage"}
         assert calls[-1][2][-1] == {"role": "user", "content": "Run cleanup plan"}
-        assert await store.card_responses(identity, "shared", card_ids[1]) == (turn2.id,)
+        assert (await store.load(identity, "shared", turn2.id)).deployment_id == card_ids[1]
         assert await store.load(identity, "shared", turn3.id) is None
-        assert await store.card_responses(identity, "shared", card_ids[2]) == (turn4.id,)
+        assert (await store.load(identity, "shared", turn4.id)).deployment_id == card_ids[2]
     finally:
         pool_identity.reset(token)
         snapshots.replace(before)
@@ -2596,7 +2531,7 @@ async def test_quota_migration_transfers_routing_table_ownership_and_supports_mu
 
 
 @pytest.mark.asyncio
-async def test_raw_response_id_routes_via_card_table_and_migrates_without_encoded_marker(pool):
+async def test_raw_response_id_routes_via_history_and_migrates_without_encoded_marker(pool):
     from litellm.proxy.management_endpoints.account_pool_conversation import ConversationStore
 
     router, (first, second) = pool
@@ -2629,7 +2564,7 @@ async def test_raw_response_id_routes_via_card_table_and_migrates_without_encode
         original_function=provider, model="shared", input="Budget 5000"
     )
     assert turn1.id == "resp_raw_1"
-    assert await store.card_responses(identity, "shared", str(first)) == ("resp_raw_1",)
+    assert (await store.load(identity, "shared", "resp_raw_1")).deployment_id == str(first)
 
     exhausted.add(str(first))
     turn2 = await router._aresponses_with_streaming_fallbacks(
@@ -2646,10 +2581,10 @@ async def test_raw_response_id_routes_via_card_table_and_migrates_without_encode
             {"role": "user", "content": "For video editing"},
         ],
     )
-    assert await store.card_responses(identity, "shared", str(first)) == ()
-    assert await store.card_responses(identity, "shared", str(second)) == ("resp_raw_2",)
+    assert await store.load(identity, "shared", "resp_raw_1") is None
+    assert (await store.load(identity, "shared", "resp_raw_2")).deployment_id == str(second)
 
-    # Even after card A recovers quota with higher priority, resp_raw_2 still routes to card B via the table.
+    # Even after card A recovers quota with higher priority, resp_raw_2 still routes to card B via its response record.
     exhausted.clear()
     snapshots.replace(
         {
@@ -2665,7 +2600,7 @@ async def test_raw_response_id_routes_via_card_table_and_migrates_without_encode
 
 
 @pytest.mark.asyncio
-async def test_failed_migration_keeps_original_card_routing_entry_intact(pool):
+async def test_failed_migration_keeps_original_response_owner(pool):
     from litellm.proxy.management_endpoints.account_pool_conversation import ConversationStore
 
     router, (first, second) = pool
@@ -2681,20 +2616,18 @@ async def test_failed_migration_keeps_original_card_routing_entry_intact(pool):
     turn1 = await router._aresponses_with_streaming_fallbacks(
         original_function=provider, model="shared", input="Remember me"
     )
-    assert await store.card_responses(identity, "shared", str(first)) == (turn1.id,)
+    assert (await store.load(identity, "shared", turn1.id)).deployment_id == str(first)
 
     fail_all = True
     with pytest.raises(RateLimitError):
         await router._aresponses_with_streaming_fallbacks(
             original_function=provider, model="shared", input="Still there?", previous_response_id=turn1.id
         )
-    assert await store.card_responses(identity, "shared", str(first)) == (turn1.id,)
-    assert await store.card_responses(identity, "shared", str(second)) == ()
-    assert await store.load(identity, "shared", turn1.id) is not None
+    assert (await store.load(identity, "shared", turn1.id)).deployment_id == str(first)
 
 
 @pytest.mark.asyncio
-async def test_stream_migration_transfers_raw_response_id_in_card_routing_table(pool):
+async def test_stream_migration_transfers_raw_response_ownership(pool):
     from litellm.proxy.management_endpoints.account_pool_conversation import ConversationStore
     from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
     from litellm.types.llms.openai import ResponseCompletedEvent
@@ -2742,7 +2675,7 @@ async def test_stream_migration_transfers_raw_response_id_in_card_routing_table(
     )
     events1 = [event async for event in stream1]
     assert events1[-1].response.id == "resp_stream_1"
-    assert await store.card_responses(identity, "shared", str(first)) == ("resp_stream_1",)
+    assert (await store.load(identity, "shared", "resp_stream_1")).deployment_id == str(first)
 
     exhausted.add(str(first))
     stream2 = await router._aresponses_with_streaming_fallbacks(
@@ -2764,9 +2697,8 @@ async def test_stream_migration_transfers_raw_response_id_in_card_routing_table(
             {"role": "user", "content": "For video editing"},
         ],
     )
-    assert await store.card_responses(identity, "shared", str(first)) == ()
     assert await store.load(identity, "shared", "resp_stream_1") is None
-    assert await store.card_responses(identity, "shared", str(second)) == ("resp_stream_2",)
+    assert (await store.load(identity, "shared", "resp_stream_2")).deployment_id == str(second)
 
     exhausted.clear()
     snapshots.replace(
