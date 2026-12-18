@@ -2923,6 +2923,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/account_pool/storage-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Storage Usage */
+        get: operations["get_storage_usage_account_pool_storage_usage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/account_pool/vertex": {
         parameters: {
             query?: never;
@@ -25424,6 +25441,11 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Oauth Model Check Deferred
+             * @default false
+             */
+            oauth_model_check_deferred: boolean;
+            /**
              * Oauth Verification Pending
              * @default false
              */
@@ -26685,6 +26707,36 @@ export interface components {
             values: components["schemas"]["AccountPoolSettings"];
             /** Version */
             version: number;
+        };
+        /** AccountPoolStorageUsage */
+        AccountPoolStorageUsage: {
+            /**
+             * Cached
+             * @default false
+             */
+            cached: boolean;
+            /** Collected At */
+            collected_at: string;
+            disk: components["schemas"]["StorageDiskSummary"];
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["StorageUsageItem"][];
+            /**
+             * Manager Included
+             * @default false
+             */
+            manager_included: boolean;
+            /** Project Bytes */
+            project_bytes: number;
+            /** Project File Count */
+            project_file_count: number;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
         };
         /** AccountPoolUpdateRequest */
         AccountPoolUpdateRequest: {
@@ -43010,6 +43062,40 @@ export interface components {
              */
             shadow_percentage: number;
         };
+        /** StorageDiskSummary */
+        StorageDiskSummary: {
+            /** Free Bytes */
+            free_bytes: number;
+            /** Project Share Percent */
+            project_share_percent: number;
+            /** Total Bytes */
+            total_bytes: number;
+            /** Used Bytes */
+            used_bytes: number;
+        };
+        /** StorageUsageItem */
+        StorageUsageItem: {
+            /** Bytes */
+            bytes: number;
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "app" | "logs" | "data" | "database";
+            /** File Count */
+            file_count: number;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Share Percent */
+            share_percent: number;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+        };
         /**
          * StreamingRule
          * @description 流式传输规则，将一个规则绑定到若干号池卡片。
@@ -51724,6 +51810,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountPoolSettingsView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_storage_usage_account_pool_storage_usage_get: {
+        parameters: {
+            query?: {
+                refresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountPoolStorageUsage"];
                 };
             };
             /** @description Validation Error */

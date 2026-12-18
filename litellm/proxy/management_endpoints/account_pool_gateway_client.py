@@ -35,6 +35,10 @@ class ControlError(Exception):
         return self.reason not in ("configuration", "circuit_open") and (self.status == 0 or self.status >= 500)
 
 
+class VersionConflict(AcquireRejected):
+    """Manager 明确返回版本冲突，不包括停用、维护或 Key 变更。"""
+
+
 class GatewayControl(Protocol):
     async def resolve(self, request: ResolveRequest) -> Resolution: ...
     async def acquire(self, request: AcquireRequest) -> Lease | AcquireRejected: ...
@@ -68,6 +72,8 @@ class ManagerControl:
         if response.status_code == 409:
             payload: Final = _ERROR_RESPONSE.validate_json(response.content)
             detail: Final = payload.get("detail")
+            if detail in ("Card configuration changed", "Account configuration changed"):
+                return VersionConflict(reason="configuration")
             return AcquireRejected.model_validate(detail) if isinstance(detail, dict) else AcquireRejected(reason="configuration")
         if response.is_error:
             raise ControlError(response.status_code)

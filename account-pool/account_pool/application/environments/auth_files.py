@@ -202,7 +202,8 @@ class EnvironmentAuthFiles:
             return Failure(FailureCode.CONFLICT, "auth file validation is still being reconciled")
         verified: Final = await self._repository.save_if_version(
             persisted.model_copy(update=MappingProxyType({
-                "version": persisted.version + 1, "oauth_verification_pending": False, "updated_at": utc_now(),
+                "version": persisted.version + 1, "oauth_verification_pending": False,
+                "oauth_model_check_deferred": False, "updated_at": utc_now(),
             })), persisted.version,
         ) if persisted.oauth_verification_pending else persisted
         if verified is None:

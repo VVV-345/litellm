@@ -441,13 +441,18 @@ class OpenAICompatibleChannel:
         )
         return GatewayEnvironment(
             id=record.id,
-            routable=record.status is EnvironmentStatus.READY
+            routable=(
+                (record.status is EnvironmentStatus.READY and not record.automatic_cooldown and record.cooldown_until is None)
+                or (
+                    record.status is EnvironmentStatus.COOLING_DOWN and record.automatic_cooldown
+                    and record.cooldown_until is not None and record.cooldown_until <= utc_now()
+                    and bool(record.enabled_models)
+                )
+            )
             and len(configuration.credentials) == 1
             and (self._ownership is None or bool(record.credential_fingerprints))
             and record.enabled
             and not record.manual_cooldown
-            and not record.automatic_cooldown
-            and record.cooldown_until is None
             and not record.configuration_pending
             and record.desired_configuration_version <= record.observed_configuration_version,
             concurrency_limit=record.concurrency_limit,

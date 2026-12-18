@@ -16,7 +16,6 @@ from account_pool.compose_runtime import ComposeRuntime
 from account_pool.config import Settings
 from account_pool.credential_ownership import CredentialOwnership
 from account_pool.domain import (
-    utc_now,
     DirectAPIKeyCredentialRequest,
     EnvironmentConfiguration,
     EnvironmentRecord,
@@ -24,10 +23,11 @@ from account_pool.domain import (
     OAuthCallback,
     SupplierKind,
     configured_proxy_url,
+    utc_now,
 )
 from account_pool.policies import AccountPolicy
-from account_pool.shared.secrets import EnvironmentSecretDeriver, SecretPurpose
 from account_pool.settings import AccountPoolSettings
+from account_pool.shared.secrets import EnvironmentSecretDeriver, SecretPurpose
 
 
 class CLIProxyAPIChannel:
@@ -219,7 +219,11 @@ class CLIProxyAPIChannel:
             id=record.id,
             routable=record.status.value == "ready"
             and record.oauth_automation_operation is None
-            and not record.oauth_verification_pending
+            and (not record.oauth_verification_pending or (
+                record.oauth_model_check_deferred and record.email_rebinding_job_id is None
+                and bool(record.auth_file_name and record.credential_fingerprints)
+                and not record.oauth_staged and not record.auth_file_disabled
+            ))
             and (record.access_token_fallback.failure_source != "refresh" or any(record.access_token_fallback.usable_for(model, utc_now()) for model in record.enabled_models))
             and (self._ownership is None or bool(record.credential_fingerprints))
             and record.enabled

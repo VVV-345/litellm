@@ -30,6 +30,7 @@ class ModelAcceptance(BaseModel):
     chat: bool
     responses: bool
     failure_detail: str | None = None
+    temporary_failure: bool = False
 
 
 def _objects(value: JsonValue | tuple[JsonValue, ...]) -> tuple[dict[str, JsonValue], ...]:
@@ -63,6 +64,8 @@ def complete_text(payload: dict[str, JsonValue], mode: Literal["chat", "response
 
 _INFER_TIMEOUT_SECONDS: Final = 60
 _TRANSIENT_HTTP_STATUSES: Final = frozenset({502, 503})
+_NETWORK_FAILURE: Final = "网络错误或超时，结果未知"
+_TEMPORARY_RESULTS: Final = frozenset(f"HTTP {status}" for status in _TRANSIENT_HTTP_STATUSES) | {_NETWORK_FAILURE}
 _TRANSIENT_ERRORS: Final = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError)
 
 
@@ -170,6 +173,8 @@ class AutomationWorker:
         return ModelAcceptance(
             chat=chat,
             responses=responses,
+            temporary_failure=not (chat and responses) and (chat or chat_detail in _TEMPORARY_RESULTS)
+            and (responses or responses_detail in _TEMPORARY_RESULTS),
             failure_detail=None if chat and responses else f"Chat: {chat_detail}; Responses: {responses_detail}",
         )
 
@@ -227,9 +232,11 @@ class AutomationWorker:
                         if self.retry_delay_seconds > 0:
                             await asyncio.sleep(self.retry_delay_seconds)
                         continue
-                    return False, "网络错误或超时，结果未知"
+                    return False, _NETWORK_FAILURE
+                except httpx.TimeoutException:
+                    return False, _NETWORK_FAILURE
                 except httpx.HTTPError:
-                    return False, "网络错误或超时，结果未知"
+                    return False, "推理请求失败"
                 except ValueError:
                     return False, "响应格式无效"
         raise AssertionError("unreachable model budget state")

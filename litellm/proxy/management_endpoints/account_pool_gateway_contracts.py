@@ -141,6 +141,7 @@ class AcquireRequest(ResolveRequest):
     attempt: int = Field(ge=1, le=10)
     routing_reason: RoutingReason = "automatic"
     allow_session_rebind: bool = False
+    model_test: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Lease(BaseModel):

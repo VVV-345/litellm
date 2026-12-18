@@ -825,6 +825,7 @@ class AutomationRunner:
                 return
             result: Final = checking.model_copy(
                 update={
+                    "model_check_deferred": accepted.temporary_failure and row.email_rebinding_job_id is None,
                     "item": checking.item.model_copy(
                         update={
                             "chat_verified": accepted.chat,
@@ -908,7 +909,7 @@ class AutomationRunner:
         try:
             session: Final = (
                 None
-                if row.item.browser_session_id is None
+                if row.browser_fenced or row.item.browser_session_id is None
                 else await self.browser.sessions.get(row.item.browser_session_id)
             )
             if (
@@ -956,6 +957,12 @@ class AutomationRunner:
                         current.model_copy(update={
                             "version": current.version + 1, "oauth_automation_operation": None, "name": name,
                             "oauth_verification_pending": current.oauth_verification_pending and row.item.stage != "completed",
+                            "oauth_model_check_deferred": (
+                                row.model_check_deferred and row.item.stage == "verification_failed"
+                                and row.item.credentials_saved and current.oauth_verification_pending
+                                and current.email_rebinding_job_id is None and email is not None
+                                and self.registry.identity(email) == row.account_digest
+                            ),
                             "desired_configuration": configuration.model_copy(update={"name": name})
                             if name != current.name and configuration is not None else configuration,
                         }),
@@ -1121,6 +1128,7 @@ class AutomationRunner:
                     "session_ciphertext": None,
                     "login_submitted": False,
                     "verification_started": False,
+                    "model_check_deferred": False,
                     "item": row.item.model_copy(
                         update={
                             "stage": "validating" if verify_only else "queued",

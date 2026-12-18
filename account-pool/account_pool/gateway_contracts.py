@@ -145,6 +145,7 @@ class AcquireRequest(ResolveRequest):
     attempt: int = Field(ge=1, le=10)
     routing_reason: RoutingReason = "automatic"
     allow_session_rebind: bool = False
+    model_test: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Lease(BaseModel):
@@ -158,6 +159,7 @@ class Lease(BaseModel):
     supplier: SupplierKind
     model: str
     started_at: AwareDatetime
+    recovery_version: int | None = None
     reserved_tokens: int = Field(default=0, ge=0)
     budget_enabled: bool = False
     budget_window_seconds: int | None = Field(default=None, ge=60, le=2592000)

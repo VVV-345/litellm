@@ -855,7 +855,11 @@ class OnboardingService:
                     )
                     await persist(row, "awaiting_authorization", message)
                     return
-                if job is not None and job.stage == "verification_failed":
+                if job is not None and job.stage == "verification_failed" and not (
+                    job.credentials_saved and record is not None
+                    and (record.oauth_model_check_deferred or not record.oauth_verification_pending)
+                    and record.status is EnvironmentStatus.READY
+                ):
                     await persist(row, "failed", f"自动上号模型验收失败：{job.message}")
                     return
                 if (
@@ -884,7 +888,7 @@ class OnboardingService:
             and not record.configuration_pending
             and isinstance(result, Success)
         ):
-            if record.oauth_verification_pending:
+            if record.oauth_verification_pending and not record.oauth_model_check_deferred:
                 await persist(row, "failed", "凭据已保存但模型验收未通过，请检查卡片验收状态后重试")
                 return
             gateway: Final = self._service.gateway_environment(record)

@@ -70,6 +70,37 @@ def deletion_registry():
 
 
 @pytest.mark.asyncio
+async def test_history_limit_keeps_live_cleanup_and_recovery_jobs(deletion_registry):
+    service, card = deletion_registry
+    await service.create_profile(ProfileInput(name="history"))
+    request = JobInput(id=uuid4(), environment_id=card.id, credentials=CREDENTIAL)
+    await service.submit(request)
+    await service.cancel(request.id)
+    snapshot = service.repository.snapshot
+    original = snapshot.jobs[0]
+
+    def copy(stage, **fields):
+        return original.model_copy(update={
+            "item": original.item.model_copy(update={"id": uuid4(), "environment_id": uuid4(), "stage": stage}),
+            "credential_ciphertext": "", **fields,
+        })
+
+    protected = (
+        copy("running"), copy("queued"), copy("failed", cleanup_pending=True),
+        copy("verification_failed"), copy("completed", email_rebinding_job_id=uuid4()),
+        copy("failed", credential_ciphertext="only-recovery-copy"),
+    )
+    history = tuple(copy("completed") for _ in range(200 - len(protected)))
+    await service.repository.save(snapshot.model_copy(update={"jobs": protected + history}))
+    fresh = JobInput(id=uuid4(), environment_id=card.id, credentials=CREDENTIAL)
+    assert isinstance(await service.submit(fresh), Success)
+    assert isinstance(await service.submit(fresh), Success)
+    jobs = service.repository.snapshot.jobs
+    assert jobs[:-1] == protected + history[1:]
+    assert jobs[-1].item.id == fresh.id
+
+
+@pytest.mark.asyncio
 async def test_deleted_card_binding_can_be_removed_before_the_same_account_uses_a_new_profile(deletion_registry):
     service, card = deletion_registry
     profile = await service.create_profile(ProfileInput(name="original"))
@@ -567,6 +598,8 @@ async def _execution(registry_data, tmp_path: Path, authorized_email: str, *, us
         import json
         if request.url.path.endswith("/chat/completions"):
             commands.append("chat")
+            if "inference-denied" in commands:
+                return httpx.Response(401)
             while "hold-chat" in commands:
                 await asyncio.sleep(0.02)
             if "inference-down" in commands:
@@ -1094,6 +1127,34 @@ async def test_history_deletion_does_not_forget_verified_login(memory_execution)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["inference-down", "inference-denied"])
+async def test_only_temporary_model_check_failure_is_advisory(memory_execution, failure, tmp_path):
+    from account_pool.channels.cliproxyapi.channel import CLIProxyAPIChannel
+    from test_account_pool import _settings
+    from account_pool.domain import OAuthCallback
+    from account_pool.oauth_automation.models import AutomationSettings
+
+    service, card, manager, runner, _, commands, *_ = memory_execution
+    await service.self_check()
+    await service.save_settings(AutomationSettings(enabled=True), (await service.view()).version)
+    await runner.run_once()
+    pending = await service.environments.get(card.id)
+    await manager.submit_oauth_callback(OAuthCallback(state=pending.oauth_state, code="one-use-test-code"), card.id)
+    commands.append(failure)
+    await runner.run_once()
+    saved = await service.environments.get(card.id)
+    assert saved.oauth_verification_pending
+    assert (await service.view()).jobs[0].stage == "verification_failed"
+    native = CLIProxyAPIChannel(_settings(tmp_path), manager._secrets)
+    try:
+        assert native.gateway(saved).routable is (failure == "inference-down")
+        assert not native.gateway(saved.model_copy(update={"enabled": False})).routable
+        assert not native.gateway(saved.model_copy(update={"manual_cooldown": True})).routable
+    finally:
+        await native.close()
+
+
+@pytest.mark.asyncio
 async def test_saved_credentials_retry_only_inference_and_keep_the_same_fingerprint(execution) -> None:
     from account_pool.domain import OAuthCallback
     from account_pool.oauth_automation.models import AutomationSettings
@@ -1416,6 +1477,11 @@ async def test_cleanup_failure_is_visible_redacted_and_retried_before_next_job(d
     assert caplog.text == before_retry
 
     faults.clear()
+    if failure == "conflict":
+        async def unavailable_session_store(_):
+            raise RuntimeError("old browser has already been removed")
+
+        browser.sessions.get = unavailable_session_store
     assert isinstance(await runner.action(finished.item.id, "cleanup"), Success)
     recovered = (await registry.view()).jobs
     assert recovered[0].stage == "failed" and recovered[0].message == "登录未完成"

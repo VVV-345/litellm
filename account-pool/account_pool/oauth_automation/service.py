@@ -20,6 +20,7 @@ from account_pool.oauth_automation.models import (
     ACTIVE,
     BROWSER_LOCALE_BY_COUNTRY,
     AutomationSettings,
+    AutomationState,
     AutomationView,
     BrowserOS,
     JobInput,
@@ -34,6 +35,28 @@ from account_pool.oauth_automation.repository import PostgresAutomationRepositor
 from account_pool.ports import EnvironmentRepository, ProxyProfileRepository
 from account_pool.shared.result import Failure, FailureCode, Result, Success
 from account_pool.shared.secrets import EnvironmentSecretDeriver, StateCipher
+
+
+def _history_with_slot(state: AutomationState) -> tuple[StoredJob, ...] | None:
+    if len(state.jobs) < 200:
+        return state.jobs
+    # 保留未完成的清理、验收/换绑引用和唯一的恢复资料。任务按入队顺序追加。
+    for row in state.jobs:
+        if (
+            row.item.stage not in {"completed", "failed", "expired", "cancelled"}
+            or row.cleanup_pending or row.session_ciphertext or row.item.draft_pending
+            or row.email_rebinding_job_id is not None
+        ):
+            continue
+        if row.credential_ciphertext and not any(
+            profile.item.id == row.item.profile_id
+            and profile.item.bound_environment_id == row.item.environment_id
+            and profile.account_digest == row.account_digest and profile.login_ciphertext
+            for profile in state.profiles
+        ):
+            continue
+        return tuple(job for job in state.jobs if job.item.id != row.item.id)
+    return None
 
 
 class ProfileWorker(Protocol):
@@ -284,8 +307,9 @@ class AutomationRegistry:
                     )
                     if profile is None or not profile.item.enabled:
                         return Failure(FailureCode.CONFLICT, "没有可用的未绑定指纹，请添加或启用该账号原有指纹")
-                    if len(state.jobs) >= 200:
-                        return Failure(FailureCode.CONFLICT, "任务记录已达到 200 条上限，暂不能继续添加")
+                    history: Final = _history_with_slot(state)
+                    if history is None:
+                        return Failure(FailureCode.CONFLICT, "任务已满，暂无可安全清理的历史记录")
                     if bound is None and profile.item.auto_match_proxy:
                         if (
                             pre_matched is None
@@ -335,7 +359,7 @@ class AutomationRegistry:
                             state.model_copy(
                                 update={
                                     "profiles": tuple(assigned if p.item.id == assigned.item.id else p for p in state.profiles),
-                                    "jobs": (*state.jobs, job),
+                                    "jobs": (*history, job),
                                 }
                             )
                         )
@@ -407,8 +431,9 @@ class AutomationRegistry:
                     return Failure(FailureCode.CONFLICT, "原卡账号无法确认或当前状态暂不支持重新授权，未启动重新授权")
             elif record.status not in (EnvironmentStatus.ERROR, EnvironmentStatus.AWAITING_AUTHORIZATION):
                 return Failure(FailureCode.CONFLICT, "卡片状态不允许重新授权")
-            if len(state.jobs) >= 200:
-                return Failure(FailureCode.CONFLICT, "任务记录已达到 200 条上限，暂不能继续添加")
+            history: Final = _history_with_slot(state)
+            if history is None:
+                return Failure(FailureCode.CONFLICT, "任务已满，暂无可安全清理的历史记录")
             item: Final = JobView(
                 id=uuid4(), environment_id=environment_id, profile_id=profile.item.id,
                 proxy_profile_id=record.proxy_profile_id, configuration_version=record.observed_configuration_version,
@@ -417,7 +442,7 @@ class AutomationRegistry:
             job: Final = StoredJob(
                 item=item, account_digest=profile.account_digest, credential_ciphertext=ciphertext,
             )
-            await tx.save(state.model_copy(update={"jobs": (*state.jobs, job)}))
+            await tx.save(state.model_copy(update={"jobs": (*history, job)}))
             return Success(item)
 
     async def queue_rebound_authorization(
@@ -436,10 +461,13 @@ class AutomationRegistry:
                 or not record.enabled or record.manual_cooldown or record.auth_file_disabled or record.configuration_pending
                 or record.credential_refresh.save_pending or record.proxy_profile_id is None or profile is None or not profile.item.enabled
                 or profile.account_digest not in (self.identity(old_email), self.identity(target_email))
-                or len(state.jobs) >= 200 or not state.settings.enabled or state.checked_image != self.worker.image):
+                or not state.settings.enabled or state.checked_image != self.worker.image):
                 return Failure(FailureCode.CONFLICT, "原卡或指纹已改变；邮箱已绑定，保留进度等待核对")
             if any(j.item.environment_id == environment_id and j.item.stage in ACTIVE | {"queued"} for j in state.jobs):
                 return Failure(FailureCode.CONFLICT, "原卡已有其它授权任务")
+            history: Final = _history_with_slot(state)
+            if history is None:
+                return Failure(FailureCode.CONFLICT, "任务已满，暂无可安全清理的历史记录")
             cipher: Final = StateCipher(self.secrets)
             original: Final = cipher.open(environment_id, original_login_ciphertext)
             if credential_email(original) != old_email.casefold():
@@ -454,7 +482,7 @@ class AutomationRegistry:
                 "version": record.version + 1, "credential_email": target_email,
                 "status": EnvironmentStatus.ERROR, "desired_state": EnvironmentStatus.ERROR,
                 "last_error": "上游认证失效，请重新认证", "oauth_automation_operation": None,
-                "oauth_verification_pending": True,
+                "oauth_verification_pending": True, "oauth_model_check_deferred": False,
                 "credential_refresh": record.credential_refresh.model_copy(update={"schedule_reason": "reauthorization_required"}),
                 "updated_at": now,
             })
@@ -466,7 +494,7 @@ class AutomationRegistry:
             updated_profile: Final = profile.model_copy(update={"account_digest": job.account_digest, "login_ciphertext": credentials})
             await tx.save(state.model_copy(update={
                 "profiles": tuple(updated_profile if p.item.id == profile.item.id else p for p in state.profiles),
-                "jobs": (*state.jobs, job),
+                "jobs": (*history, job),
             }))
             return Success(item)
 

@@ -95,7 +95,7 @@ class EnvironmentAuthorization:
     def _authorization_routable(self, record: EnvironmentRecord) -> bool:
         # 授权落盘可先完成；自动化占用仍由公共网关拦截，等待账号与推理验收。
         return self._gateway_environment(record.model_copy(update={
-            "oauth_automation_operation": None, "oauth_verification_pending": False,
+            "oauth_automation_operation": None, "oauth_verification_pending": False, "oauth_model_check_deferred": False,
         })).routable
 
     async def authorize_environment(
@@ -613,6 +613,7 @@ class EnvironmentAuthorization:
                 "oauth_expected_account": None,
                 "oauth_requested_model": None,
                 "oauth_previous_status": None,
+                "oauth_model_check_deferred": False,
                 "oauth_verification_pending": record.supplier is SupplierKind.OPENAI_CODEX
                 and (record.oauth_automation_operation is not None or recovery_content is not None),
                 "oauth_authorization_url": None,

@@ -7,6 +7,7 @@ import hashlib
 import logging
 import math
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from typing import Final, Literal
 from uuid import UUID
 
@@ -16,7 +17,14 @@ from account_pool.application.effective_policy import effective_policy
 from account_pool.application.quota_state import routing_quota, routing_quota_state
 from account_pool.card_keys import CardKeyService
 from account_pool.credential_ownership import CredentialOwnership
-from account_pool.domain import ChannelKind, EnvironmentRecord, GatewayEnvironment, ModelCooldown, utc_now
+from account_pool.domain import (
+    ChannelKind,
+    EnvironmentRecord,
+    EnvironmentStatus,
+    GatewayEnvironment,
+    ModelCooldown,
+    utc_now,
+)
 from account_pool.error_logs import MODEL_REQUEST_OPERATION, ErrorLogRecord, ErrorLogService
 from account_pool.gateway_contracts import (
     AcquireRejected,
@@ -438,7 +446,11 @@ class GatewayService:
             full_log_state=request.full_log_state,
             spend_sync_state=request.spend_sync_state,
         )
-        cooldown: Final = 300 if request.http_status in (401, 402, 403) and not request_scoped else 0
+        # 仅无明确权限码的偶发 403 缩短等待。认证、计费和明确拒绝保持原冷却。
+        cooldown: Final = (
+            max(request.retry_after_seconds, 60 if request.http_status == 403 and not request.upstream_code else 300)
+            if request.http_status in (401, 402, 403) and not request_scoped else 0
+        )
         budget_input_tokens: Final = (
             input_total
             if request.input_tokens is not None
@@ -488,11 +500,48 @@ class GatewayService:
                 logging.getLogger(__name__).warning("Quota refresh enqueue failed: %s", type(error).__name__)
         await self.logs.repository.append(event)
 
+        if lease.recovery_version is not None and not request_scoped:
+            try:
+                await self._settle_recovery(lease, request, cooldown)
+            except Exception as error:
+                logging.getLogger(__name__).warning("Card recovery persistence failed: %s", type(error).__name__)
         if request.completed_successfully and self.on_api_completed is not None:
             try:
                 await self.on_api_completed(lease, request)
             except Exception as error:
                 logging.getLogger(__name__).warning("Quota call verification persistence failed: %s", type(error).__name__)
+
+    async def _settle_recovery(self, lease: Lease, request: FinishRequest, cooldown: int) -> None:
+        record: Final = await self.environments.get(lease.account_id)
+        if (
+            record is None or record.version != lease.recovery_version or not record.enabled
+            or record.manual_cooldown or record.configuration_pending or record.oauth_automation_operation
+            or record.email_rebinding_job_id or lease.model not in record.enabled_models
+        ):
+            return
+        now: Final = utc_now()
+        if (
+            record.channel is ChannelKind.OPENAI_COMPATIBLE and record.status is EnvironmentStatus.COOLING_DOWN
+            and record.automatic_cooldown and record.cooldown_until is not None and record.cooldown_until <= lease.started_at
+        ):
+            if not request.completed_successfully and request.http_status < 400:
+                return
+            status: Final = EnvironmentStatus.READY if request.completed_successfully else EnvironmentStatus.COOLING_DOWN
+            delay: Final = max(15, cooldown, request.model_cooldown_seconds, request.retry_after_seconds)
+            updated = record.model_copy(update={
+                "status": status, "automatic_cooldown": not request.completed_successfully,
+                "cooldown_until": None if request.completed_successfully else now + timedelta(seconds=delay),
+            })
+        elif (
+            request.completed_successfully and record.status is EnvironmentStatus.READY
+            and record.oauth_verification_pending and record.oauth_model_check_deferred
+        ):
+            updated = record.model_copy(update={"oauth_verification_pending": False, "oauth_model_check_deferred": False})
+        else:
+            return
+        await self.environments.save_if_version(
+            updated.model_copy(update={"version": record.version + 1, "updated_at": now}), record.version
+        )
 
     async def log_status(self, request: LogStatusRequest) -> None:
         if not await self.logs.repository.update_persistence(request):

@@ -4036,6 +4036,25 @@ async def test_reauthorize_preserves_working_access_fallback(tmp_path: Path, exp
 
 
 @pytest.mark.asyncio
+async def test_rename_of_synced_card_does_not_reapply_routing_configuration(tmp_path: Path) -> None:
+    base = _record(status=EnvironmentStatus.READY)
+    card = base.model_copy(update={"desired_configuration": configuration_from_record(base),
+                                   "desired_configuration_version": 2, "observed_configuration_version": 2})
+    repository = MemoryRepository(card)
+    runtime, cli = FakeRuntime(), OrderedFailingCLI(failing_step="models")
+    service = EnvironmentService(_settings(tmp_path), repository, runtime, cli, EmptyProfiles(),
+                                 EnvironmentSecretDeriver("s" * 32), channels=_fake_channels(runtime, cli))
+    request = UpdateEnvironmentRequest(version=card.version, name="Renamed", concurrency_limit=2, enabled=True,
+                                      manual_cooldown=False, proxy_mode=card.proxy_mode, enabled_models=card.enabled_models)
+    result = await service.update_environment(card.id, request)
+    stored = await repository.get(card.id)
+    assert not isinstance(result, Failure) and not stored.configuration_pending
+    assert stored.desired_configuration.name == stored.name == "Renamed"
+    assert stored.desired_configuration_version == stored.observed_configuration_version == 2
+    assert stored.version == card.version + 1 and not cli.events
+
+
+@pytest.mark.asyncio
 async def test_update_operation_id_is_idempotent_and_pending_configuration_retries(tmp_path: Path) -> None:
     record: Final = _record(status=EnvironmentStatus.READY)
     repository: Final = MemoryRepository(record)

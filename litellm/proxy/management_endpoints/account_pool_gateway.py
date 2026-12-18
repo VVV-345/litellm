@@ -376,39 +376,55 @@ class AccountPoolGatewayMiddleware:
                 )
                 if degraded:
                     request.state.account_pool_degraded_continuation = str(degraded)
-                timing: Final = RequestTiming(getattr(request.state, "account_pool_request_id", None) or uuid4())
-                with timing.phase("resolve"):
-                    resolution: Final = await control.resolve(ResolveRequest(card_key=key, session_hash=session))
-                timing.report(200)
-                image_tools: Final = payload.get("tools")
-                has_images: Final = isinstance(image_tools, list) and any(
-                    isinstance(item, dict) and item.get("type") == "image_generation" for item in image_tools
-                )
-                from litellm.proxy.management_endpoints.account_pool_protocols import request_protocol
-
-                if isinstance(control, TrustedControl):
-                    ingress_protocol: Final = control.ticket.identity.protocol
-                    allowed_protocols: Final = resolution.policy.transport.supported_protocols
-                    if ingress_protocol is not None and allowed_protocols is not None and ingress_protocol not in allowed_protocols:
-                        await error_response(403, "This protocol is disabled for this account", "account_pool_protocol_disabled")(scope, receive, send)
-                        return
-                    if resolution.policy.transport.passthrough_enabled and ingress_protocol != request_protocol(path):
-                        await error_response(400, "Protocol passthrough requires the original request protocol", "account_pool_protocol_conversion_disabled")(scope, receive, send)
-                        return
-                stream: Final = payload.get("stream") is True
-                selected: Final = routes(resolution, model, path, headers, has_images, stream)
-                if isinstance(selected, Rejected):
-                    status: Final = (
-                        429
-                        if selected.code == "account_pool_quota_exhausted"
-                        and not isinstance(control, TrustedControl)
-                        else selected.status
+                async def dispatch(admission_deadline: float | None = None) -> None:
+                    timing: Final = RequestTiming(getattr(request.state, "account_pool_request_id", None) or uuid4())
+                    with timing.phase("resolve"):
+                        resolution: Final = await control.resolve(ResolveRequest(card_key=key, session_hash=session))
+                    timing.report(200)
+                    image_tools: Final = payload.get("tools")
+                    has_images: Final = isinstance(image_tools, list) and any(
+                        isinstance(item, dict) and item.get("type") == "image_generation" for item in image_tools
                     )
-                    await error_response(
-                        status, selected.message, selected.code, preflight=True
-                    )(scope, receive, send)
-                    return
-                await forward(request, payload, key, session, resolution, selected, control, clients.direct, send)
+                    from litellm.proxy.management_endpoints.account_pool_protocols import request_protocol
+
+                    if isinstance(control, TrustedControl):
+                        ingress_protocol: Final = control.ticket.identity.protocol
+                        allowed_protocols: Final = resolution.policy.transport.supported_protocols
+                        if ingress_protocol is not None and allowed_protocols is not None and ingress_protocol not in allowed_protocols:
+                            await error_response(403, "This protocol is disabled for this account", "account_pool_protocol_disabled")(scope, receive, send)
+                            return
+                        if resolution.policy.transport.passthrough_enabled and ingress_protocol != request_protocol(path):
+                            await error_response(400, "Protocol passthrough requires the original request protocol", "account_pool_protocol_conversion_disabled")(scope, receive, send)
+                            return
+                    stream: Final = payload.get("stream") is True
+                    selected: Final = routes(resolution, model, path, headers, has_images, stream)
+                    if isinstance(selected, Rejected):
+                        status: Final = (
+                            429
+                            if selected.code == "account_pool_quota_exhausted"
+                            and not isinstance(control, TrustedControl)
+                            else selected.status
+                        )
+                        await error_response(
+                            status, selected.message, selected.code, preflight=True
+                        )(scope, receive, send)
+                        return
+                    deadline: Final = time.time() + resolution.policy.transport.request_timeout_seconds
+                    try:
+                        await forward(
+                            request, payload, key, session, resolution, selected, control, clients.direct, send,
+                            admission_deadline=admission_deadline,
+                        )
+                    except ControlError as error:
+                        if error.reason != "version_conflict":
+                            raise
+                        if admission_deadline is not None or time.time() >= deadline:
+                            await error_response(409, "Account pool configuration changed")(scope, receive, send)
+                            return
+                        # 重新解析权限、协议和候选，绝不在旧快照上重复准入。
+                        await dispatch(deadline)
+
+                await dispatch()
         except ClientDisconnect:
             return
         except ControlError as error:

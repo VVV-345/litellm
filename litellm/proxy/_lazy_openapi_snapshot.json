@@ -17514,6 +17514,11 @@
               "title": "Name",
               "type": "string"
             },
+            "oauth_model_check_deferred": {
+              "default": false,
+              "title": "Oauth Model Check Deferred",
+              "type": "boolean"
+            },
             "oauth_verification_pending": {
               "default": false,
               "title": "Oauth Verification Pending",

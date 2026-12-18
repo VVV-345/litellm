@@ -50,7 +50,7 @@ from litellm.proxy.management_endpoints.account_pool_failover import (
     is_capacity_shed,
     is_cloudflare_bot_block_response,
 )
-from litellm.proxy.management_endpoints.account_pool_gateway_client import ControlError, GatewayControl
+from litellm.proxy.management_endpoints.account_pool_gateway_client import ControlError, GatewayControl, VersionConflict
 from litellm.proxy.management_endpoints.account_pool_gateway_contracts import (
     AcquireRejected,
     AcquireRejectionReason,
@@ -528,6 +528,8 @@ async def forward(
     control: GatewayControl,
     client: httpx.AsyncClient,
     send: Send,
+    *,
+    admission_deadline: float | None = None,
 ) -> None:
     request_timeout: Final = resolution.policy.transport.request_timeout_seconds
     shared_deadline: Final = getattr(request.state, "account_pool_retry_deadline", None)
@@ -540,8 +542,10 @@ async def forward(
         if deadline_explicit or not isinstance(started_at, (int, float))
         else max(shared_deadline, started_at + request_timeout)
     )
-    remaining: Final = (
-        float(request_timeout) if effective_shared is None else min(request_timeout, effective_shared - time.time())
+    remaining: Final = min(
+        float(request_timeout),
+        effective_shared - time.time() if effective_shared is not None else request_timeout,
+        admission_deadline - time.time() if admission_deadline is not None else request_timeout,
     )
     if remaining <= 0:
         exhausted_detail: Final[_GatewayErrorDetail] = {
@@ -742,6 +746,7 @@ async def forward_candidate(
             route, route_index, attempt_number, sticky_unavailable, "token_budget" in rejection_reasons
         ),
         allow_session_rebind=route_index > 0 or sticky_unavailable,
+        model_test=getattr(request.state, "account_pool_model_test", False),
     )
     acquisition_timing: Final = RequestTiming(request_id, attempt_number)
     lease_deadline: Final = asyncio.get_running_loop().time() + seconds
@@ -749,6 +754,11 @@ async def forward_candidate(
         lease: Final = await control.acquire(acquisition)
     acquisition_timing.report(409 if isinstance(lease, AcquireRejected) else 200)
     if isinstance(lease, AcquireRejected):
+        if (
+            isinstance(lease, VersionConflict) and attempt_number == 1
+            and not getattr(request.state, "account_pool_upstream_attempted", False)
+        ):
+            raise ControlError(409, reason="version_conflict")
         if lease.reason in ("configuration", "session"):
             return False, rejection_reasons | frozenset((lease.reason,)), 0
         rejection: Final = (

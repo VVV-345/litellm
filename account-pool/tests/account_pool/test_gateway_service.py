@@ -145,6 +145,7 @@ class MemoryLeases:
             }
         if lease.budget_window_seconds is not None:
             self.settled_tokens[lease.account_id] = self.settled_tokens.get(lease.account_id, 0) + (actual_tokens or 0)
+        self.last_cooldown = cooldown_seconds
         if cooldown_seconds:
             self.cooled = (*self.cooled, lease.account_id)
         if model_cooldown_seconds:
@@ -163,6 +164,9 @@ class FailingLogs(MemoryLogs):
         (403, "upstream_unavailable", "cloudflare_1010", 8, 30, False, 0),
         (403, "account_unavailable", None, 0, 0, True, 55),
         (401, "account_unavailable", None, 0, 0, True, 55),
+        (402, "account_unavailable", None, 0, 0, True, 55),
+        (403, "account_unavailable", "permission_denied", 0, 0, True, 55),
+        (403, "account_unavailable", None, 180, 0, True, 180),
     ],
 )
 async def test_cloudflare_1010_finish_does_not_cool_account_or_model(
@@ -222,6 +226,8 @@ async def test_cloudflare_1010_finish_does_not_cool_account_or_model(
         )
     )
     assert leases.cooled == ((card.id,) if expect_cooled else ())
+    if expect_cooled:
+        assert leases.last_cooldown == (max(60, retry_after_seconds) if status == 403 and not code else 300)
     assert leases.model_cooldowns.get((card.id, "gpt-5"), 0) == expect_model
     assert not leases.leases
 
@@ -1506,6 +1512,41 @@ async def test_completed_api_hook_uses_actual_lease_and_never_replaces_accountin
     await service.finish(request)
     assert calls == ([(card.id, "gpt-5", lease.request_id)] if expected else [])
     assert len(logs.events) == 1 and not leases.leases
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["model_check", "compatible"])
+@pytest.mark.parametrize("outcome", ["success", "incomplete", "stale", "failure"])
+async def test_only_current_completed_requests_confirm_recovery(source, outcome):
+    compatible = source == "compatible"
+    base = _record(status=EnvironmentStatus.COOLING_DOWN if compatible else EnvironmentStatus.READY)
+    card = base.model_copy(update={
+        "channel": ChannelKind.OPENAI_COMPATIBLE if compatible else base.channel,
+        "version": 4, "automatic_cooldown": compatible,
+        "cooldown_until": utc_now() - timedelta(minutes=1) if compatible else None,
+        "oauth_verification_pending": not compatible, "oauth_model_check_deferred": not compatible,
+    })
+    leases = MemoryLeases()
+    service = GatewayService(CardKeyService(MemoryKeys()), MemoryRepository(card), MemoryPolicies(), leases,
+                             ErrorLogService(MemoryLogs()), gateway)
+    lease = Lease(lease_id=uuid4(), card_id=uuid4(), key_id=uuid4(), account_id=card.id, request_id=uuid4(),
+                  channel=card.channel, supplier=card.supplier, model="gpt-5", started_at=utc_now(),
+                  recovery_version=3 if outcome == "stale" else 4)
+    leases.leases[lease.lease_id] = lease
+    failed = outcome == "failure"
+    await service.finish(FinishRequest(
+        lease_id=lease.lease_id, http_status=503 if failed else 200, stage="response", endpoint="/v1/responses",
+        response_completed=outcome != "incomplete", failure_reason="upstream_unavailable" if failed else None,
+        message="test",
+    ))
+    stored = await service.environments.get(card.id)
+    if outcome == "success":
+        assert stored.status is EnvironmentStatus.READY and not stored.automatic_cooldown and stored.cooldown_until is None
+        assert not stored.oauth_verification_pending and not stored.oauth_model_check_deferred
+    elif compatible and failed:
+        assert stored.cooldown_until > utc_now()
+    else:
+        assert stored == card
 
 
 @pytest.mark.asyncio

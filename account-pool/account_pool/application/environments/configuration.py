@@ -43,9 +43,9 @@ from account_pool.ports import (
     EnvironmentRepository,
     ProxyProfileRepository,
 )
+from account_pool.settings import AccountPoolSettings, settings_for_card
 from account_pool.shared.error_safety import safe_error as _safe_error
 from account_pool.shared.result import Failure, FailureCode, Result, Success
-from account_pool.settings import AccountPoolSettings, settings_for_card
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +139,22 @@ class EnvironmentConfigurationOperations:
                 proxy_url=profile_result.value,
                 credential_enabled=credential_enabled,
             )
+            # 名称不下发到数据面。只在已同步快照的路由字段完全相同时走本地保存。
+            if (
+                record.status is EnvironmentStatus.READY and record.name != request.name
+                and record.desired_configuration is not None and settings_profile_baselines == "preserve"
+                and desired_configuration == record.desired_configuration.model_copy(update={"name": request.name})
+                and desired_configuration == configuration_from_record(record, profile_result.value).model_copy(
+                    update={"name": request.name}
+                )
+            ):
+                renamed: Final = await self._repository.save_if_version(record.model_copy(update={
+                    "name": request.name, "version": record.version + 1, "desired_configuration": desired_configuration,
+                    "operation_id": request.operation_id or str(uuid4()), "updated_at": utc_now(),
+                }), record.version)
+                if renamed is None:
+                    return Failure(FailureCode.CONFLICT, "environment was changed by another request")
+                return Success(to_view(renamed))
             updated: Final = record.model_copy(
                 update={
                     "name": request.name,

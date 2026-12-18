@@ -1013,6 +1013,10 @@ async def test_cached_catalog_cannot_release_cooldown_until_live_models_return(
             _settings(tmp_path), MemoryRepository(card), FakeRuntime(), FakeCLIProxy(), EmptyProfiles(), secrets,
             channels=channels,
         )
+        assert channel.gateway(card).routable
+        assert not channel.gateway(card.model_copy(update={"manual_cooldown": True})).routable
+        assert not channel.gateway(card.model_copy(update={"cooldown_until": None})).routable
+        assert not channel.gateway(card.model_copy(update={"cooldown_until": datetime.now(timezone.utc) + timedelta(minutes=1)})).routable
         assert (await channel.read_account(card)).available_models == ("cached", "manual")
         assert (await service._refresh_if_needed(card, refresh_quota=refresh_quota)).status is EnvironmentStatus.COOLING_DOWN
         upstream = httpx.Response(200, json={"data": [{"id": "live"}]})

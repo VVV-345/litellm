@@ -208,7 +208,8 @@ class PostgresLeaseRepository:
                     (candidate.id, request.model),
                 )
                 if await probe.fetchone() is not None:
-                    return AcquireRejected(reason="cooldown", retry_after_seconds=1)
+                    # 已有恢复请求在途，走短暂并发等待，不把这张卡重新判为冷却。
+                    return AcquireRejected(reason="concurrency")
             await connection.execute(
                 "DELETE FROM account_pool_leases WHERE account_id = %s AND expires_at <= now()", (candidate.id,)
             )
@@ -256,6 +257,9 @@ class PostgresLeaseRepository:
                 channel=candidate.channel,
                 supplier=candidate.supplier,
                 started_at=now,
+                recovery_version=current.version if current is not None and not request.model_test and (
+                    current.oauth_model_check_deferred or current.automatic_cooldown
+                ) else None,
                 reserved_tokens=request.estimated_tokens if budget_limit is not None else 0,
                 budget_enabled=budget_limit is not None,
                 budget_window_seconds=budget_window_seconds,

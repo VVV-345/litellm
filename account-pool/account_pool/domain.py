@@ -559,6 +559,7 @@ class EnvironmentRecord(BaseModel):
     oauth_provider_state: str | None = None
     oauth_staged: bool = False
     oauth_verification_pending: bool = False
+    oauth_model_check_deferred: bool = False
     oauth_expected_account: str | None = Field(default=None, repr=False)
     oauth_requested_model: str | None = None
     oauth_previous_status: EnvironmentStatus | None = None
@@ -574,6 +575,7 @@ class EnvironmentView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     oauth_verification_pending: bool = False
+    oauth_model_check_deferred: bool = False
     auth_file_bound: bool = False
     access_token_fallback: AccessTokenFallbackStatus = Field(default_factory=AccessTokenFallbackStatus)
     credential_refresh: CredentialRefreshStatus = Field(default_factory=CredentialRefreshStatus)
@@ -810,6 +812,7 @@ def to_view(record: EnvironmentRecord) -> EnvironmentView:
 
     return EnvironmentView(
         oauth_verification_pending=record.oauth_verification_pending,
+        oauth_model_check_deferred=record.oauth_model_check_deferred,
         auth_file_bound=bool(record.auth_file_name),
         access_token_fallback=record.access_token_fallback,
         credential_refresh=record.credential_refresh,

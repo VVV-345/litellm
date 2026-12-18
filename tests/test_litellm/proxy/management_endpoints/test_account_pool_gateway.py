@@ -1202,6 +1202,37 @@ def test_concurrency_exhaustion_is_typed_without_claiming_upstream_quota() -> No
     assert len(control.acquisitions) == 2 * len(control.resolution.candidates)
 
 
+@pytest.mark.parametrize("detail,status,checks", [
+    ("Card configuration changed", 200, 2),
+    ("Account configuration changed", 200, 2),
+    ({"reason": "session"}, 409, 1),
+    ({"reason": "configuration"}, 409, 1),
+])
+def test_version_conflict_refreshes_only_before_sending(monkeypatch, detail, status, checks) -> None:
+    from litellm.proxy.management_endpoints.account_pool_gateway_client import ManagerControl
+
+    client, control = setup_gateway(lambda _: httpx.Response(200, json={"output": [{"content": "ok"}]}))
+    original = control.acquire
+    seen = []
+
+    async def conflict(request):
+        seen.append(request.card_version)
+        if len(seen) == 1:
+            control.resolution = control.resolution.model_copy(update={"card_version": 2})
+            async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda _: httpx.Response(409, json={"detail": detail})
+            )) as http:
+                return await ManagerControl(http, "https://manager.test", "fixture").acquire(request)
+        return await original(request)
+
+    monkeypatch.setattr(control, "acquire", conflict)
+    with client:
+        response = client.post("/v1/responses", json={"model": "model-a"}, headers={"Authorization": f"Bearer {_KEY}"})
+    assert response.status_code == status
+    assert seen == [1, 2][:checks]
+    assert len(control.finished) == int(status == 200)
+
+
 def test_brief_concurrency_wait_rechecks_admission_without_replaying(monkeypatch) -> None:
     client, control = setup_gateway(lambda _: httpx.Response(200, json={"output": [{"content": "ok"}]}))
     control.exhausted = True
@@ -4805,6 +4836,7 @@ def test_signed_test_and_migration_attempt_limits(monkeypatch, model_test, migra
         result = client.post(INTERNAL_PREFIX + str(control.resolution.card_id) + "/v1/responses", json={"model": "model-a", "input": [{"role": "user", "content": "hello"}]}, headers={"Authorization": "Bearer " + ticket})
     assert result.status_code == 503
     assert len(calls) == expected and len(set(calls)) == 1
+    assert all(item.model_test is model_test for item in control.acquisitions)
     assert result.headers.get("x-account-pool-attempt") == str(expected)
     if migrated:
         assert result.headers["x-account-pool-rebuild"] == "retry-exhausted"
