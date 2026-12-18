@@ -7299,6 +7299,9 @@
     "save": "保存",
     "confirmDelete": "确认删除",
     "deleting": "删除中...",
+    "confirmReauthorizeTitle": "确认重新授权",
+    "confirmReauthorizeDescription": "“{{name}}”当前凭据仍正常。确认后将优先使用该卡已保存的账密与 2FA 启动自动化浏览器重新授权（未保存登录资料时将生成手动授权链接），完成后会替换当前凭据。",
+    "confirmReauthorize": "开始重新授权",
     "create": {
       "authorizationTitle": "完成账号授权",
       "reauthorizationDescription": "请使用原账号为「{{name}}」重新授权，无需新建卡片。",

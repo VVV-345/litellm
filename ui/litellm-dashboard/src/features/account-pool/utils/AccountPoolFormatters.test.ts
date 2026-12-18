@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import i18next from "@/i18n";
+import { isUrgentAuthorization } from "./AccountPoolPermissions";
 
 import {
   canAuthorizeEnvironment,
@@ -100,8 +101,17 @@ describe("account pool lifecycle controls", () => {
     expect(canAuthorizeEnvironment({ ...expired, status: "deleting" })).toBe(false);
     expect(canAuthorizeEnvironment({ ...expired, configuration_pending: true })).toBe(false);
     expect(canAuthorizeEnvironment({ ...expired, authorization_flow: "direct_credential" })).toBe(false);
-    expect(canAuthorizeEnvironment(environment("ready"))).toBe(false);
-    expect(canAuthorizeEnvironment(environment("cooling_down"))).toBe(false);
+    expect(canAuthorizeEnvironment(environment("ready"))).toBe(true);
+    expect(canAuthorizeEnvironment(environment("cooling_down"))).toBe(true);
+    expect(isUrgentAuthorization(environment("ready"))).toBe(false);
+    expect(isUrgentAuthorization(environment("cooling_down"))).toBe(false);
+    expect(isUrgentAuthorization(cooldown)).toBe(true);
+    expect(isUrgentAuthorization(environment("error"))).toBe(true);
+    expect(isUrgentAuthorization(environment("awaiting_authorization"))).toBe(true);
+    expect(canAuthorizeEnvironment({ ...environment("ready"), enabled: false })).toBe(false);
+    expect(canAuthorizeEnvironment({ ...environment("ready"), manual_cooldown: true })).toBe(false);
+    expect(canAuthorizeEnvironment(environment("disabled"))).toBe(false);
+    expect(canAuthorizeEnvironment({ ...environment("ready"), supplier: "kimi" })).toBe(false);
     const refresh = {
       running: false,
       save_pending: false,
@@ -109,6 +119,7 @@ describe("account pool lifecycle controls", () => {
       schedule_reason: "reauthorization_required",
     };
     expect(canAuthorizeEnvironment({ ...environment("ready"), credential_refresh: refresh })).toBe(true);
+    expect(isUrgentAuthorization({ ...environment("ready"), credential_refresh: refresh })).toBe(true);
     expect(canAuthorizeEnvironment({ ...environment("cooling_down"), credential_refresh: refresh })).toBe(true);
     expect(
       canAuthorizeEnvironment({

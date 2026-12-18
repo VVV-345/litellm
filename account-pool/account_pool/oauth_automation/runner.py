@@ -1090,8 +1090,11 @@ class AutomationRunner:
                     return recovered
                 record = recovered.value
             email: Final = record.credential_email if record is not None else None
-            replacing: Final = record is not None and email is not None and self.registry.identity(email) == row.account_digest and saved_login_can_replace(
-                record, email, self.clock(),
+            replacing: Final = (
+                not row.item.callback_consumed
+                and record is not None and email is not None
+                and self.registry.identity(email) == row.account_digest
+                and saved_login_can_replace(record, email, self.clock())
             )
             verify_only: Final = record is not None and (
                 row.item.credentials_saved

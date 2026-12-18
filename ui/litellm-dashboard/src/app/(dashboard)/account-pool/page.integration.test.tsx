@@ -316,7 +316,7 @@ describe("account card local configuration", () => {
     renderPage();
     const dashboardTab = screen.getByRole("tab", { name: "仪表盘", selected: true });
 
-    await user.click(await screen.findByRole("button", { name: `重新授权 ${environment.name}` }));
+    await user.click(within(await screen.findByRole("group", { name: "操作" })).getByRole("button", { name: "重新授权" }));
 
     const dialog = await screen.findByRole("dialog", { name: "完成账号授权" });
     expect(within(dialog).queryByRole("button", { name: "浏览器自动化授权" })).not.toBeInTheDocument();
@@ -361,7 +361,7 @@ describe("account card local configuration", () => {
     renderPage();
     const dashboardTab = screen.getByRole("tab", { name: "仪表盘", selected: true });
 
-    await user.click(await screen.findByRole("button", { name: `重新授权 ${environment.name}` }));
+    await user.click(within(await screen.findByRole("group", { name: "操作" })).getByRole("button", { name: "重新授权" }));
 
     const dialog = await screen.findByRole("dialog", { name: "自动重新授权" });
     expect(await within(dialog).findByText("等待建立新的 OAuth 会话")).toBeVisible();
@@ -377,11 +377,39 @@ describe("account card local configuration", () => {
     reauthorizeAutomation.mockRejectedValue(new ApiError("卡片仍有可用凭据", 409, null));
     renderPage();
 
-    await user.click(await screen.findByRole("button", { name: `重新授权 ${environment.name}` }));
+    const reauthButton = within(await screen.findByRole("group", { name: "操作" })).getByRole("button", { name: "重新授权" });
+    await user.click(reauthButton);
 
     await waitFor(() => expect(reauthorizeAutomation).toHaveBeenCalledExactlyOnceWith("token", environment.id));
-    await waitFor(() => expect(screen.getByRole("button", { name: `重新授权 ${environment.name}` })).toBeEnabled());
+    await waitFor(() => expect(reauthButton).toBeEnabled());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(authorizeAccount).not.toHaveBeenCalled();
+  });
+
+  it("confirms before launching automatic reauthorization on a healthy Codex card", async () => {
+    const user = userEvent.setup();
+    listAccounts.mockResolvedValue([{ ...environment, status: "ready", enabled: true }]);
+    const job = {
+      id: "proactive-reauth-job",
+      environment_id: environment.id,
+      profile_id: "same-profile",
+      stage: "queued",
+      message: "等待建立新的 OAuth 会话",
+      created_at: "2026-11-17T00:00:00Z",
+      updated_at: "2026-11-17T00:00:00Z",
+    };
+    reauthorizeAutomation.mockResolvedValue(job);
+    automationJobs.mockReturnValue([job]);
+    renderPage();
+
+    await user.click(within(await screen.findByRole("group", { name: "操作" })).getByRole("button", { name: "重新授权" }));
+    expect(reauthorizeAutomation).not.toHaveBeenCalled();
+    const confirmDialog = await screen.findByRole("alertdialog", { name: "确认重新授权" });
+    await user.click(within(confirmDialog).getByRole("button", { name: "开始重新授权" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "自动重新授权" });
+    expect(await within(dialog).findByText("等待建立新的 OAuth 会话")).toBeVisible();
+    expect(reauthorizeAutomation).toHaveBeenCalledExactlyOnceWith("token", environment.id);
     expect(authorizeAccount).not.toHaveBeenCalled();
   });
 
@@ -406,7 +434,7 @@ describe("account card local configuration", () => {
       </QueryClientProvider>,
     );
     const modelTest = await screen.findByRole("button", { name: `测试 ${environment.name} 的模型连接` });
-    expect(screen.getByRole("button", { name: `重新授权 ${environment.name}` })).toBeVisible();
+    expect(screen.queryByRole("button", { name: `重新授权 ${environment.name}` })).not.toBeInTheDocument();
     expect(within(screen.getByRole("group", { name: "操作" })).getByRole("button", { name: "重新授权" })).toBeVisible();
     expect(authorizeAccount).not.toHaveBeenCalled();
     await user.click(modelTest);

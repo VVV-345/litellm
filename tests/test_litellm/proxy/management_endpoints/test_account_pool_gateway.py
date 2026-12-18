@@ -563,6 +563,67 @@ def test_account_pool_quota_rejection_switches_cards() -> None:
     assert control.finished[0].switched_account
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_stateful_quota_failure_requests_conversation_recovery(stream: bool) -> None:
+    from litellm.proxy.management_endpoints.account_pool_integration import (
+        INTERNAL_PREFIX,
+        PoolIdentity,
+        conversation_replay,
+        create_ticket,
+    )
+
+    calls: list[str] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if stream:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content='data: {"type":"response.failed","response":{"error":{"code":"usage_limit_reached"}}}\n\n',
+            )
+        return httpx.Response(503, json={"error": {"code": "usage_limit_reached"}})
+
+    _, original = setup_gateway(upstream, retry=True, max_attempts=1)
+
+    class InternalControl(Control):
+        async def resolve(self, request: ResolveRequest) -> Resolution:
+            assert request.trusted_card_id == self.resolution.card_id
+            return self.resolution
+
+    control = InternalControl(original.resolution)
+    app = FastAPI()
+    app.add_middleware(
+        AccountPoolGatewayMiddleware,
+        control_factory=lambda _: control,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+    )
+    replay_token = conversation_replay.set("safe")
+    try:
+        ticket = create_ticket(
+            PoolIdentity(key_hash="caller", request_id=uuid4(), card_id=control.resolution.card_id),
+            control.resolution.card_id,
+        )
+    finally:
+        conversation_replay.reset(replay_token)
+
+    with TestClient(app) as client:
+        result = client.post(
+            INTERNAL_PREFIX + str(control.resolution.card_id) + "/v1/responses",
+            json={
+                "model": "model-a",
+                "previous_response_id": "resp_old",
+                "input": [{"role": "user", "content": "continue"}],
+                **({"stream": True} if stream else {}),
+            },
+            headers={"Authorization": "Bearer " + ticket},
+        )
+
+    assert result.status_code == (429 if stream else 503)
+    assert len(calls) == 1
+    assert result.headers["x-account-pool-rebuild"] == "retry-exhausted"
+
+
 def test_failover_rebuildable_allows_client_tools_without_signed_state() -> None:
     from litellm.proxy.management_endpoints.account_pool_retry import failover_rebuildable
 

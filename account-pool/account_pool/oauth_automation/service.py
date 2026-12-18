@@ -404,7 +404,7 @@ class AutomationRegistry:
                 if email is None or self.identity(email) != profile.account_digest or not saved_login_can_replace(
                     record, email, now,
                 ):
-                    return Failure(FailureCode.CONFLICT, "卡片仍有可用凭据或账号无法确认，未启动重新授权")
+                    return Failure(FailureCode.CONFLICT, "原卡账号无法确认或当前状态暂不支持重新授权，未启动重新授权")
             elif record.status not in (EnvironmentStatus.ERROR, EnvironmentStatus.AWAITING_AUTHORIZATION):
                 return Failure(FailureCode.CONFLICT, "卡片状态不允许重新授权")
             if len(state.jobs) >= 200:

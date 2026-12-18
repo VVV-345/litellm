@@ -7299,6 +7299,9 @@
     "save": "Save",
     "confirmDelete": "Delete environment",
     "deleting": "Deleting...",
+    "confirmReauthorizeTitle": "Reauthorize account?",
+    "confirmReauthorizeDescription": "“{{name}}” currently has working credentials. Continuing will launch automated browser reauthorization with its saved login and 2FA details (or generate a manual OAuth link if none are saved) and replace the current credentials once completed.",
+    "confirmReauthorize": "Start reauthorization",
     "create": {
       "authorizationTitle": "Complete account authorization",
       "reauthorizationDescription": "Use the original account to reauthorize “{{name}}”. You don’t need to create a new card.",

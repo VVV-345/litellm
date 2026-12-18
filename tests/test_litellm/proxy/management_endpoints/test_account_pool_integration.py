@@ -570,6 +570,7 @@ def test_pool_correlation_survives_standard_spend_metadata_filtering():
             "responses_conversation_preflight_stream",
             "responses_conversation_preflight_bound",
             "responses_conversation_fault",
+            "responses_conversation_fault_quota_503",
             "responses_conversation_fault_stream",
             "responses_conversation_fault_encrypted",
             "responses_conversation_fault_connect",
@@ -710,6 +711,8 @@ async def test_real_router_http_request_enters_pool_before_upstream(
                 original.resolution.card_id.hex in request.url.host or protocol.endswith("_backup_error")
             ):
                 if fault_recovery:
+                    if protocol.endswith("_quota_503"):
+                        return httpx.Response(503, json={"error": {"code": "usage_limit_reached"}})
                     if "_signature" in protocol and len(conversation_requests) == 2:
                         return httpx.Response(400, json={"error": {"code": "invalid_encrypted_content"}})
                     if protocol.endswith("_read_timeout"):

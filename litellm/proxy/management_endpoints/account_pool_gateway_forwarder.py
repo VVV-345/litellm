@@ -1158,6 +1158,11 @@ async def execute(
                         failure.reason in ("rate_limit", "upstream_unavailable")
                         and retry_allowed(resolution, public_status)
                     )
+                    conversation_recovery: Final = (
+                        conversation_retry(request)
+                        and resolution.policy.routing.fallback_enabled
+                        and (pre_execution or transient_failover)
+                    )
                     cross_allowed: Final = (
                         not (retry_target is not None and retry_target != route.account.id)
                         or replay_safe(payload)
@@ -1184,6 +1189,7 @@ async def execute(
                                 "model_not_found",
                             )
                             or (failover_ready and (pre_execution or transient_failover))
+                            or conversation_recovery
                         )
                         and cross_allowed
                         and asyncio.get_running_loop().time() < deadline
@@ -1835,6 +1841,11 @@ async def guarded_stream_response(
                 failure.reason in ("rate_limit", "upstream_unavailable")
                 and retry_allowed(resolution, bootstrap.state.error_status)
             )
+            conversation_recovery: Final = (
+                conversation_retry(request)
+                and resolution.policy.routing.fallback_enabled
+                and (pre_execution or transient_failover)
+            )
             cross_allowed: Final = (
                 not (retry_target is not None and retry_target != route.account.id)
                 or replay_safe(payload)
@@ -1860,6 +1871,7 @@ async def guarded_stream_response(
                         "model_not_found",
                     )
                     or (failover_ready and (pre_execution or transient_failover))
+                    or conversation_recovery
                 )
                 and cross_allowed
                 and asyncio.get_running_loop().time() < deadline

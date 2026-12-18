@@ -10,16 +10,8 @@ from account_pool.domain import AuthorizationFlow, EnvironmentRecord, Environmen
 
 
 def saved_login_can_replace(record: EnvironmentRecord, email: str, now: datetime) -> bool:
-    """仅替换刷新失效或认证失效的同账号绑定，允许 RT 失效但 AT 仍可用时主动重授。"""
+    """允许对启用中的同账号 OpenAI Codex 浏览器 OAuth 卡片主动或故障重新授权，保留并发与保存未决守卫。"""
     _ = now
-    refresh_failed: Final = (
-        record.access_token_fallback.failure_source == "refresh"
-        or record.credential_refresh.schedule_reason in ("reauthorization_required", "refresh_outcome_unknown")
-    )
-    auth_invalid: Final = (
-        record.status is not EnvironmentStatus.READY
-        and record.last_error == "上游认证失效，请重新认证"
-    )
     return (
         record.supplier is SupplierKind.OPENAI_CODEX
         and record.authorization_flow is AuthorizationFlow.BROWSER_OAUTH
@@ -28,7 +20,6 @@ def saved_login_can_replace(record: EnvironmentRecord, email: str, now: datetime
         and record.desired_configuration_version == record.observed_configuration_version
         and record.status in (EnvironmentStatus.COOLING_DOWN, EnvironmentStatus.ERROR, EnvironmentStatus.READY)
         and record.credential_email is not None and record.credential_email.casefold() == email.casefold()
-        and (refresh_failed or auth_invalid)
     )
 
 

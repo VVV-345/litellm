@@ -2,10 +2,20 @@
 
 import { ChevronDown, PlugZap, KeyRound, RefreshCw, ScrollText, ShieldCheck, SlidersHorizontal, Trash2, Settings2 } from "lucide-react";
 import Link from "next/link";
-import { memo, useId, useMemo } from "react";
+import { memo, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -17,6 +27,7 @@ import {
   canConfigureEnvironment,
   canDeleteEnvironment,
   canToggleEnvironment,
+  isUrgentAuthorization,
 } from "../../utils/AccountPoolPermissions";
 import {
   displayedQuota,
@@ -166,6 +177,15 @@ const AccountPoolCardComponent = ({
       ? t("accountPool.continueAuthorization")
       : t("accountPool.reauthorize");
   const canAuthorize = canAuthorizeEnvironment(environment);
+  const urgentAuthorize = isUrgentAuthorization(environment);
+  const [confirmReauthorizeOpen, setConfirmReauthorizeOpen] = useState(false);
+  const handleAuthorizeClick = () => {
+    if (urgentAuthorize) {
+      onAuthorize(environment);
+      return;
+    }
+    setConfirmReauthorizeOpen(true);
+  };
   const usableModels = accountPoolUsableModels(environment);
   const visibleModels = accountPoolVisibleModels(environment);
   const hiddenModelCount = accountPoolHiddenModelCount(environment);
@@ -413,22 +433,6 @@ const AccountPoolCardComponent = ({
                 <SlidersHorizontal />
               </Button>
             )}
-            {canAuthorize && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => onAuthorize(environment)}
-                disabled={disabled}
-                aria-label={t("accountPool.continueAuthorizationFor", {
-                  action: authorizationAction,
-                  name: environment.name,
-                })}
-                title={authorizationAction}
-              >
-                <ShieldCheck />
-              </Button>
-            )}
             <Button
               type="button"
               variant="ghost"
@@ -513,9 +517,9 @@ const AccountPoolCardComponent = ({
             <Button
               type="button"
               size="sm"
-              variant="default"
+              variant={urgentAuthorize ? "default" : "outline"}
               disabled={disabled}
-              onClick={() => onAuthorize(environment)}
+              onClick={handleAuthorizeClick}
             >
               <ShieldCheck aria-hidden="true" />
               {authorizationAction}
@@ -712,6 +716,30 @@ const AccountPoolCardComponent = ({
           </div>
         </details>
       </CardContent>
+      {canAuthorize && !urgentAuthorize && (
+        <AlertDialog open={confirmReauthorizeOpen} onOpenChange={setConfirmReauthorizeOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("accountPool.confirmReauthorizeTitle")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {t("accountPool.confirmReauthorizeDescription", { name: environment.name })}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={disabled}>{t("accountPool.cancel")}</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={disabled}
+                onClick={() => {
+                  setConfirmReauthorizeOpen(false);
+                  onAuthorize(environment);
+                }}
+              >
+                {t("accountPool.confirmReauthorize")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
     </Card>
   );
 };

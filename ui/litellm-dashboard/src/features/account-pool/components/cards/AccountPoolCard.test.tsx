@@ -347,7 +347,8 @@ it("groups all Codex recovery and log actions in one row and keeps their handler
   } as PolicyView);
   const row = screen.getByRole("group", { name: "操作" });
   expect(row).toHaveClass("flex", "flex-wrap");
-  expect(within(row).getAllByRole("button")).toHaveLength(4);
+  expect(within(row).getAllByRole("button")).toHaveLength(5);
+  expect(within(row).getByRole("button", { name: "重新授权" })).toBeVisible();
   for (const [label, handler] of [
     ["刷新凭据", actions.onRefreshCredentials],
     ["检查可用性", actions.onVerifyAccess],
@@ -548,6 +549,23 @@ it("shows a prominent bottom reauthorize button on active fallback cards and hid
   });
   const allGroups = screen.getAllByRole("group", { name: "操作" });
   expect(within(allGroups[2]).queryByRole("button", { name: "重新授权" })).not.toBeInTheDocument();
+});
+
+it("asks for confirmation before proactively reauthorizing a healthy Codex card", async () => {
+  await i18n.changeLanguage("zh-CN");
+  const { actions, environment } = renderCard({
+    supplier: "openai_codex",
+    status: "ready",
+    enabled: true,
+    manual_cooldown: false,
+  });
+  const row = screen.getByRole("group", { name: "操作" });
+  fireEvent.click(within(row).getByRole("button", { name: "重新授权" }));
+  expect(actions.onAuthorize).not.toHaveBeenCalled();
+  const dialog = screen.getByRole("alertdialog", { name: "确认重新授权" });
+  expect(dialog).toHaveTextContent(environment.name);
+  fireEvent.click(within(dialog).getByRole("button", { name: "开始重新授权" }));
+  expect(actions.onAuthorize).toHaveBeenCalledExactlyOnceWith(environment);
 });
 
 it.each([false, true])("keeps the Codex policy summary when identity confusion is %s", async (enabled) => {

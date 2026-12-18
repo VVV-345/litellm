@@ -1017,8 +1017,6 @@ async def test_saved_login_can_be_reauthorized_without_resending_credentials(mem
     app.include_router(create_automation_router(runner, lambda: None))
     path = f"/api/oauth-automation/environments/{card.id}/reauthorize"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://manager.test") as client:
-        healthy = await client.post(path)
-        assert healthy.status_code == 409
         ready = await service.environments.get(card.id)
         other = ready.model_copy(update={"id": uuid4()})
         await service.environments.save(other)
@@ -1031,10 +1029,9 @@ async def test_saved_login_can_be_reauthorized_without_resending_credentials(mem
             "credential_refresh": CredentialRefreshStatus(schedule_reason="reauthorization_required"),
         }))
         assert (await client.post(path)).status_code == 409
-        await service.environments.save(ready.model_copy(update={
-            "status": EnvironmentStatus.ERROR,
-            "credential_refresh": CredentialRefreshStatus(schedule_reason="reauthorization_required"),
-        }))
+        await service.environments.save(ready.model_copy(update={"manual_cooldown": True}))
+        assert (await client.post(path)).status_code == 409
+        await service.environments.save(ready)
         response = await client.post(path)
         duplicate = await client.post(path)
         assert response.status_code == duplicate.status_code == 202
@@ -1055,7 +1052,7 @@ async def test_saved_login_can_be_reauthorized_without_resending_credentials(mem
     renewed = (await service.view()).jobs[-1]
     assert renewed.stage == "completed" and renewed.credentials_saved
     assert renewed.chat_verified and renewed.responses_verified
-    print("healthy=409 no_saved=202:null account_mismatch=409 expired=202 duplicate=same_job new_state=true")
+    print("healthy=202 no_saved=202:null account_mismatch=409 cooldown=409 duplicate=same_job new_state=true")
     print("saved_email_password_2fa_reused=true card_id_unchanged=true stage=completed chat=true responses=true")
 
 
@@ -2586,7 +2583,8 @@ def test_saved_login_can_replace_allows_active_at_fallback_and_refresh_failures_
             "auth_index": "idx-1",
         }
     )
-    assert not saved_login_can_replace(base, "user@example.test", now)
+    assert saved_login_can_replace(base, "USER@example.test", now)
+    assert not saved_login_can_replace(base, "other@example.test", now)
 
     active_fallback: Final = AccessTokenFallbackStatus(
         enabled=True,

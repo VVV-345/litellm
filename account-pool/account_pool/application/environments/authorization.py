@@ -125,7 +125,7 @@ class EnvironmentAuthorization:
                 or operation_id is None or record.oauth_automation_operation != operation_id
                 or not saved_login_can_replace(record, reauthorize_email, utc_now())
             ):
-                return Failure(FailureCode.CONFLICT, "卡片已有凭据，仅允许同账号的失效凭据重新授权")
+                return Failure(FailureCode.CONFLICT, "卡片已有凭据，仅允许同账号重新授权")
             if record.authorization_flow is AuthorizationFlow.DIRECT_CREDENTIAL:
                 return Failure(FailureCode.INVALID, "direct credential cards do not use OAuth authorization")
             if record.credential_refresh.save_pending:
