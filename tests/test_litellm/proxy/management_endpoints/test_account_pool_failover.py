@@ -133,3 +133,23 @@ def test_headers_are_case_insensitive_and_naive_retry_after_date_is_safe():
 
     assert exception_header(DictHeaderError(), "x-account-pool-failure") == "quota_exhausted"
     assert retry_after({"retry-after": "Wed, 21 Oct 2015 07:28:00"}) == 0
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["subscription_expired", "account_pool_subscription_expired"],
+)
+def test_subscription_expired_classifies_for_immediate_failover(code):
+    failure = classify_failure(402, {"error": {"code": code}}, {})
+    assert failure == Failure("subscription_expired", True, same_account=False, cooldown_seconds=60)
+
+
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (400, {"error": {"code": "previous_response_not_found"}}),
+        (503, {"error": {"message": "previous_response_id is not available for this user"}}),
+    ],
+)
+def test_previous_response_missing_is_never_retryable(status, body):
+    assert classify_failure(status, body, {}) == Failure("request_rejected", False)

@@ -39,6 +39,9 @@ from litellm.proxy.management_endpoints.account_pool_compatible_identity import 
 )
 from litellm.proxy.management_endpoints.account_pool_conversation import compaction_history, visible_input
 from litellm.proxy.management_endpoints.account_pool_failover import (
+    IMMEDIATE_FAILOVER_REASONS,
+    MAX_RETRY_WAIT_SECONDS,
+    UPSTREAM_CONNECT_TIMEOUT_SECONDS,
     Failure,
     capacity_request_scoped_retry_after,
     classify_failure,
@@ -604,6 +607,7 @@ async def forward(
         same_card_attempt=1,
         deadline=asyncio.get_running_loop().time() + remaining,
         failover_ready=failover_ready,
+        retry_wait_budget=float(MAX_RETRY_WAIT_SECONDS),
     )
     try:
         completed, rejections = (
@@ -697,6 +701,7 @@ async def forward_candidate(
     same_card_attempt: int = 1,
     deadline: float = float("inf"),
     failover_ready: bool = False,
+    retry_wait_budget: float = float(MAX_RETRY_WAIT_SECONDS),
 ) -> tuple[bool, frozenset[AcquireRejectionReason]]:
     attempt_limit: Final = min(10, getattr(request.state, "account_pool_attempt_limit", 10))
     if route_index >= len(selected) or attempt_number > attempt_limit:
@@ -745,35 +750,6 @@ async def forward_candidate(
     if isinstance(lease, AcquireRejected):
         if lease.reason in ("configuration", "session"):
             return False, rejection_reasons | frozenset((lease.reason,))
-        wait: Final = lease.retry_after_seconds
-        # 内部转发路径由外层 Router 负责多卡切换，不能在单卡冷却上死等 119 秒。
-        if (
-            lease.reason == "cooldown"
-            and wait > 0
-            and not getattr(request.state, "account_pool_standard_accounting", False)
-            and route_index + 1 >= len(selected)
-            and asyncio.get_running_loop().time() + wait < deadline
-        ):
-            await asyncio.sleep(wait)
-            return await forward_candidate(
-                request,
-                payload,
-                key,
-                session,
-                resolution,
-                selected,
-                control,
-                client,
-                send,
-                request_id,
-                route_index,
-                attempt_number,
-                max_attempts,
-                rejection_reasons,
-                same_card_attempt,
-                deadline,
-                failover_ready,
-            )
         rejection: Final = (
             "model_cooldown"
             if lease.reason == "cooldown" and lease.retry_after_seconds > 0
@@ -797,6 +773,7 @@ async def forward_candidate(
             1,
             deadline,
             failover_ready,
+            retry_wait_budget,
         )
     same_card_retry: Final = same_card_attempt < max_attempts
     next_index: Final = route_index if same_card_retry else route_index + 1
@@ -841,7 +818,7 @@ async def forward_candidate(
             )
         switch_unavailable: Final = (
             not completed
-            and attempt.result.failure_reason in ("quota_exhausted", "model_unavailable", "account_unavailable")
+            and attempt.result.failure_reason in IMMEDIATE_FAILOVER_REASONS
             and route_index + 1 < len(selected)
         )
         actual_next_index: Final = route_index + 1 if switch_unavailable else next_index
@@ -866,7 +843,10 @@ async def forward_candidate(
                 attempt.result.model_cooldown_seconds,
             )
         )
-        if asyncio.get_running_loop().time() + delay >= deadline:
+        if (
+            delay > retry_wait_budget
+            or asyncio.get_running_loop().time() + delay >= deadline
+        ):
             deadline_reason: Final = attempt.result.failure_reason or "upstream_unavailable"
             await JSONResponse(
                 {"error": {"message": "Retry deadline exhausted", "code": "retry_deadline_exceeded"}},
@@ -880,7 +860,8 @@ async def forward_candidate(
                 },
             )(request.scope, request.receive, attempt.emit)
             return True, frozenset()
-        await asyncio.sleep(delay)
+        if delay > 0:
+            await asyncio.sleep(delay)
         return await forward_candidate(
             request,
             payload,
@@ -899,6 +880,7 @@ async def forward_candidate(
             same_card_attempt + 1 if actual_next_index == route_index else 1,
             deadline,
             failover_ready,
+            max(0.0, retry_wait_budget - delay),
         )
     return True, frozenset[AcquireRejectionReason]()
 
@@ -1123,7 +1105,12 @@ async def execute(
                 content=json.dumps(
                     identity_body(route.account, request.url.path, body), separators=(",", ":"), ensure_ascii=False
                 ).encode(),
-                timeout=httpx.Timeout(seconds, read=read_seconds),
+                timeout=httpx.Timeout(
+                    seconds,
+                    connect=min(seconds, UPSTREAM_CONNECT_TIMEOUT_SECONDS),
+                    read=read_seconds,
+                    pool=min(seconds, UPSTREAM_CONNECT_TIMEOUT_SECONDS),
+                ),
             )
             with attempt.timing.phase("upstream_headers"):
                 if asyncio.get_running_loop().time() >= expires_at:
@@ -1166,11 +1153,7 @@ async def execute(
                     public_status: Final = response.status_code if response.status_code >= 400 else 502
                     failure: Final = classify_failure(public_status, error_payload, response.headers)
                     retry_target: Final = next_id if failure.same_account else alternate_id
-                    pre_execution: Final = failure.reason in (
-                        "quota_exhausted",
-                        "account_unavailable",
-                        "model_unavailable",
-                    )
+                    pre_execution: Final = failure.reason in IMMEDIATE_FAILOVER_REASONS
                     transient_failover: Final = (
                         failure.reason in ("rate_limit", "upstream_unavailable")
                         and retry_allowed(resolution, public_status)
@@ -1185,7 +1168,7 @@ async def execute(
                         and failure.retryable
                         and (
                             retry_allowed(resolution, public_status)
-                            or failure.reason in ("model_unavailable", "account_unavailable")
+                            or failure.reason in IMMEDIATE_FAILOVER_REASONS
                         )
                         and (
                             replay_safe(payload)
@@ -1847,11 +1830,7 @@ async def guarded_stream_response(
                 response.headers,
             )
             retry_target: Final = next_id if failure.same_account else alternate_id
-            pre_execution: Final = failure.reason in (
-                "quota_exhausted",
-                "account_unavailable",
-                "model_unavailable",
-            )
+            pre_execution: Final = failure.reason in IMMEDIATE_FAILOVER_REASONS
             transient_failover: Final = (
                 failure.reason in ("rate_limit", "upstream_unavailable")
                 and retry_allowed(resolution, bootstrap.state.error_status)
@@ -1865,7 +1844,7 @@ async def guarded_stream_response(
                 failure.retryable
                 and (
                     retry_allowed(resolution, bootstrap.state.error_status)
-                    or failure.reason in ("model_unavailable", "account_unavailable")
+                    or failure.reason in IMMEDIATE_FAILOVER_REASONS
                 )
                 and (
                     replay_safe(payload)

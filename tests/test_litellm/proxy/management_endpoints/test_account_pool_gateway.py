@@ -6373,3 +6373,92 @@ def test_claude_signature_lineage_remembers_and_precleans_rejected_thinking_bloc
     assert third_body["thinking"] == {"type": "enabled", "budget_tokens": 512}
     assert third_body["messages"][1]["content"] == [{"type": "tool_use", "id": "tu_1", "name": "bash", "input": {"command": "pwd"}}]
     assert third_body["messages"][3]["content"][0]["signature"] == "sig_good_2"
+
+
+def test_subscription_expired_switches_immediately_without_sleeping(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        slept.append(delay)
+
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.asyncio.sleep",
+        fake_sleep,
+    )
+    calls: list[str] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        calls.append(request.headers["authorization"])
+        if len(calls) == 1:
+            return httpx.Response(402, json={"error": {"code": "subscription_expired", "message": "expired"}})
+        return httpx.Response(200, json={"id": "resp_ok", "output": [{"content": "ok"}]})
+
+    client, control = setup_gateway(upstream, retry=True, max_attempts=3)
+    with client:
+        result = client.post(
+            "/v1/responses",
+            json={"model": "model-a", "input": "hello"},
+            headers={"Authorization": f"Bearer {_KEY}"},
+        )
+    assert result.status_code == 200
+    assert len(calls) == 2
+    assert len(control.acquisitions) == 2
+    assert control.acquisitions[0].account_id != control.acquisitions[1].account_id
+    assert slept == []
+    assert control.finished[0].failure_reason == "subscription_expired"
+    assert control.finished[0].switched_account is True
+
+
+def test_single_card_cooldown_fails_fast_without_sleeping(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        slept.append(delay)
+
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.asyncio.sleep",
+        fake_sleep,
+    )
+    client, control = setup_gateway(lambda _: pytest.fail("cooldown must not call upstream"))
+    control.resolution = control.resolution.model_copy(update={"candidates": control.resolution.candidates[:1]})
+
+    async def cooling_acquire(_: AcquireRequest) -> AcquireRejected:
+        return AcquireRejected(reason="cooldown", retry_after_seconds=60)
+
+    control.acquire = cooling_acquire  # type: ignore[method-assign]
+    with client:
+        result = client.post(
+            "/v1/responses",
+            json={"model": "model-a", "input": "hello"},
+            headers={"Authorization": f"Bearer {_KEY}"},
+        )
+    assert result.status_code == 429
+    assert slept == []
+
+
+def test_retry_wait_budget_caps_cumulative_same_card_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        slept.append(delay)
+
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.asyncio.sleep",
+        fake_sleep,
+    )
+    client, control = setup_gateway(
+        lambda _: httpx.Response(429, json={"error": {"code": "rate_limit_exceeded"}}, headers={"retry-after": "8"}),
+        retry=True,
+        max_attempts=4,
+    )
+    control.resolution = control.resolution.model_copy(update={"candidates": control.resolution.candidates[:1]})
+    with client:
+        result = client.post(
+            "/v1/responses",
+            json={"model": "model-a", "input": "hello"},
+            headers={"Authorization": f"Bearer {_KEY}"},
+        )
+    assert result.status_code == 503
+    assert result.json()["error"]["code"] == "retry_deadline_exceeded"
+    assert slept == [8]
+    assert len(control.acquisitions) == 2

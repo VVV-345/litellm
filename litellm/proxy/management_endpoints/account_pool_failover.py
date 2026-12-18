@@ -37,6 +37,10 @@ FailureReason: TypeAlias = Literal[
 ]
 QUOTA_CODES: Final = frozenset(("insufficient_quota", "quota_exceeded", "usage_limit_reached", "quota_exhausted"))
 ACCOUNT_POOL_QUOTA_CODES: Final = frozenset(("account_pool_quota_exhausted",))
+SUBSCRIPTION_EXPIRED_CODES: Final = frozenset(("subscription_expired", "account_pool_subscription_expired"))
+IMMEDIATE_FAILOVER_REASONS: Final[frozenset[FailureReason]] = frozenset(
+    ("quota_exhausted", "subscription_expired", "model_unavailable", "account_unavailable")
+)
 REQUEST_CODES: Final = frozenset(
     (
         "context_length_exceeded",
@@ -63,6 +67,8 @@ FAILURE_REASONS: Final = frozenset(
     )
 )
 MAX_RETRY_DELAY_SECONDS: Final = 8
+MAX_RETRY_WAIT_SECONDS: Final = 12
+UPSTREAM_CONNECT_TIMEOUT_SECONDS: Final = 10
 RETRY_WINDOW_SECONDS: Final = 120
 
 
@@ -224,8 +230,12 @@ def classify_failure(status: int, payload: Mapping[str, object], headers: Mappin
         else payload
     )
     codes: Final = frozenset(str(error.get(key, "")) for key in ("code", "type"))
+    if previous_response_missing(payload):
+        return Failure("request_rejected", False)
     if codes & ACCOUNT_POOL_QUOTA_CODES:
         return Failure("quota_exhausted", True, cooldown_seconds=60)
+    if codes & SUBSCRIPTION_EXPIRED_CODES:
+        return Failure("subscription_expired", True, cooldown_seconds=60)
     if codes & (REQUEST_CODES - frozenset(("invalid_request_error",))):
         return Failure("request_rejected", False)
     if "model_not_found" in codes:
@@ -322,7 +332,7 @@ def exception_failure(error: BaseException, depth: int = 0) -> FailureReason | N
     except (ValidationError, httpx.ResponseNotRead):
         return None
     failure: Final = classify_failure(error.status_code, payload, error.response.headers)
-    return failure.reason if failure.reason == "quota_exhausted" else None
+    return failure.reason if failure.reason in ("quota_exhausted", "subscription_expired") else None
 
 
 def exception_header(error: BaseException, name: str, depth: int = 0) -> str | None:

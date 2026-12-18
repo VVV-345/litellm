@@ -33,6 +33,8 @@ from litellm.proxy.management_endpoints.account_pool_failover import (
     CAPACITY_CODES,
     QUOTA_CODES,
     REQUEST_CODES,
+    SUBSCRIPTION_EXPIRED_CODES,
+    UPSTREAM_CONNECT_TIMEOUT_SECONDS,
     FailureReason,
     previous_response_missing,
 )
@@ -145,12 +147,14 @@ def _classify_websocket_error(error: Mapping[str, JsonValue]) -> _WebSocketError
     upstream_code: Final = raw_codes[0] if raw_codes else None
     raw_status: Final = _ws_raw_status(error)
     retry_after: Final = _ws_retry_after(error)
+    if previous_response_missing(error):
+        return _WebSocketErrorInfo(400, "request_rejected", upstream_code or "previous_response_not_found", False, 0)
     if codes & (QUOTA_CODES | ACCOUNT_POOL_QUOTA_CODES):
         return _WebSocketErrorInfo(429, "quota_exhausted", upstream_code, True, max(60, retry_after), retry_after)
     if codes & _WS_REQUEST_REJECTED_CODES or raw_status in _WS_CLIENT_ERROR_STATUS_NUMBERS:
         status: Final = raw_status if raw_status in _WS_CLIENT_ERROR_STATUS_NUMBERS else 400
         return _WebSocketErrorInfo(status, "request_rejected", upstream_code, False, 0)
-    if "subscription_expired" in codes:
+    if codes & SUBSCRIPTION_EXPIRED_CODES:
         return _WebSocketErrorInfo(402, "subscription_expired", upstream_code, True, 60)
     if "model_not_found" in codes:
         return _WebSocketErrorInfo(404, "model_unavailable", upstream_code, True, 60)
@@ -242,7 +246,7 @@ class DefaultWebSocketDialer:
             request.url,
             additional_headers=request.headers,
             subprotocols=request.subprotocols or None,
-            open_timeout=request.timeout_seconds,
+            open_timeout=min(request.timeout_seconds, UPSTREAM_CONNECT_TIMEOUT_SECONDS),
             close_timeout=min(request.timeout_seconds, 10),
             max_size=_MAX_MESSAGE,
             max_queue=16,
@@ -397,6 +401,8 @@ async def _forward_candidate(
     deadline: Final = asyncio.get_running_loop().time() + seconds
     lease: Final = await control.acquire(acquisition)
     if isinstance(lease, AcquireRejected):
+        if lease.reason in ("configuration", "session"):
+            return False, rejection_reasons | frozenset((lease.reason,))
         return await _forward_candidate(
             websocket,
             key,

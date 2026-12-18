@@ -7263,7 +7263,7 @@ class Router:
             "input" not in kwargs
             and not mid_stream_output
             and failure_kind
-            in ("quota_exhausted", "account_unavailable", "model_unavailable", "rate_limit", "upstream_unavailable")
+            in ("quota_exhausted", "subscription_expired", "account_unavailable", "model_unavailable", "rate_limit", "upstream_unavailable")
             and exception_header(e, "x-account-pool-rebuild") != "disabled"
         )
         signed_history: Final = has_signed_history(kwargs)
@@ -7728,11 +7728,22 @@ class Router:
         except Exception as e:
             current_attempt = None
             original_exception = e
+            from litellm.proxy.management_endpoints.account_pool_failover import (
+                IMMEDIATE_FAILOVER_REASONS,
+                exception_failure,
+                exception_header,
+                exception_previous_response_missing,
+            )
             from litellm.proxy.management_endpoints.account_pool_native_routing import exhausted_snapshot
             from litellm.proxy.management_endpoints.account_pool_session import AccountPoolSessionUnavailableError
 
-            if exhausted_snapshot(e, self.get_model_list(model_name=model_group) or [], model_group) is not None:
-                # 不在已确认额度耗尽的卡片上消耗同卡重试预算。
+            if (
+                exhausted_snapshot(e, self.get_model_list(model_name=model_group) or (), model_group) is not None
+                or exception_failure(e) in IMMEDIATE_FAILOVER_REASONS
+                or exception_previous_response_missing(e)
+                or exception_header(e, "x-account-pool-rebuild") == "disabled"
+            ):
+                # 不在已确认额度耗尽、订阅过期、旧响应失效或不可用卡片上消耗同卡重试预算。
                 raise
             if _metadata.get("account_pool_attempt") or isinstance(e, AccountPoolSessionUnavailableError):
                 raise
@@ -7828,7 +7839,12 @@ class Router:
                     # Always track the latest error so we raise the most
                     # recent exception instead of the first one.
                     original_exception = e
-                    if exhausted_snapshot(e, self.get_model_list(model_name=model_group) or [], model_group) is not None:
+                    if (
+                        exhausted_snapshot(e, self.get_model_list(model_name=model_group) or (), model_group) is not None
+                        or exception_failure(e) in IMMEDIATE_FAILOVER_REASONS
+                        or exception_previous_response_missing(e)
+                        or exception_header(e, "x-account-pool-rebuild") == "disabled"
+                    ):
                         raise
 
                     ## LOGGING
@@ -7863,14 +7879,15 @@ class Router:
                         except Exception:
                             raise e
 
-                    _timeout = self._time_to_sleep_before_retry(
-                        e=e,
-                        remaining_retries=remaining_retries,
-                        num_retries=num_retries,
-                        healthy_deployments=_healthy_deployments,
-                        all_deployments=_all_deployments,
-                    )
-                    await asyncio.sleep(_timeout)
+                    if remaining_retries > 0:
+                        _timeout = self._time_to_sleep_before_retry(
+                            e=e,
+                            remaining_retries=remaining_retries,
+                            num_retries=num_retries,
+                            healthy_deployments=_healthy_deployments,
+                            all_deployments=_all_deployments,
+                        )
+                        await asyncio.sleep(_timeout)
 
             if type(original_exception) in litellm.LITELLM_EXCEPTION_TYPES:
                 setattr(original_exception, "max_retries", num_retries)
@@ -8075,6 +8092,26 @@ class Router:
                 max_retries=num_retries,
                 min_timeout=self.retry_after,
             )
+
+        from litellm.proxy.management_endpoints.account_pool_failover import (
+            IMMEDIATE_FAILOVER_REASONS,
+            MAX_RETRY_DELAY_SECONDS,
+            exception_failure,
+            exception_header,
+            exception_previous_response_missing,
+        )
+        from litellm.proxy.management_endpoints.account_pool_integration import pool_identity
+
+        pool_failure: Final = exception_failure(e)
+        if (
+            pool_failure in IMMEDIATE_FAILOVER_REASONS
+            or exception_previous_response_missing(e)
+            or exception_header(e, "x-account-pool-preflight") == "rejected"
+            or exception_header(e, "x-account-pool-rebuild") == "retry-exhausted"
+        ):
+            return 0
+        if pool_failure is not None or pool_identity.get() is not None:
+            return min(timeout, MAX_RETRY_DELAY_SECONDS)
 
         return timeout
 

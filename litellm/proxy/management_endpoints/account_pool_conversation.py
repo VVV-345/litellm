@@ -907,25 +907,54 @@ class Conversation:
         if missing and self.history is not None:
             deployments: Final = _DEPLOYMENTS.validate_python(router.get_model_list(model_name=self.model) or ())
             eligible: Final = next((item for item in deployments if deployment_id(item) == failed), None)
+            eligible_snapshot: Final = snapshot_for(eligible, quota_snapshots.values) if eligible is not None else None
+            origin_unavailable: Final = (
+                eligible is None
+                or eligible_snapshot is None
+                or deployment_blocked(eligible)
+                or unavailable_reason(eligible_snapshot, self.model, now_utc()) is not None
+            )
             if (
-                not isinstance(failed, str) or eligible is None
-                or snapshot_for(eligible, quota_snapshots.values) is None
+                not isinstance(failed, str)
                 or isinstance(excluded_before, (tuple, list)) and failed in excluded_before
-                or self._search_history() and not _accepts_search_history(eligible)
+                or (not origin_unavailable and self._search_history() and not _accepts_search_history(eligible))
             ):
                 raise error
-            excluded: Final = tuple(
-                identifier for item in deployments if (identifier := deployment_id(item)) is not None
-                and identifier != failed
-            )
-            token_once: Final = pool_identity.set(self.identity.model_copy(update={"attempt_limit": 1}))
+            if not origin_unavailable:
+                excluded: Final = tuple(
+                    identifier for item in deployments if (identifier := deployment_id(item)) is not None
+                    and identifier != failed
+                )
+                target_payload: Final = self._rebuilt(payload, self.history, excluded)
+                next_attempt_limit: Final = 1
+                next_migrated: Final = False
+                next_fallback_remaining: Final = fallback_budget
+                reraise_missing: Final = True
+            else:
+                if eligible is None or eligible_snapshot is None:
+                    raise error
+                fallback_excluded: Final = self._excluded(payload, deployments, failed)
+                if not any(deployment_id(item) not in fallback_excluded for item in deployments) or fallback_budget <= 0:
+                    raise error
+                target_payload = self._rebuilt(payload, self.history, fallback_excluded)
+                next_attempt_limit = budget
+                next_migrated = True
+                next_fallback_remaining = fallback_budget - 1
+                reraise_missing = False
+            token_once: Final = pool_identity.set(self.identity.model_copy(update={"attempt_limit": next_attempt_limit}))
             try:
-                return await invoke(self._rebuilt(payload, self.history, excluded))
+                return await invoke(target_payload)
             except Exception as next_error:
-                if exception_previous_response_missing(next_error):
+                if reraise_missing and exception_previous_response_missing(next_error):
                     raise
                 return await self.recover(
-                    router, payload, next_error, invoke, remaining=budget, fallback_remaining=fallback_budget,
+                    router,
+                    payload,
+                    next_error,
+                    invoke,
+                    remaining=budget,
+                    migrated=next_migrated,
+                    fallback_remaining=next_fallback_remaining,
                 )
             finally:
                 pool_identity.reset(token_once)

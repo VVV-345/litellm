@@ -2717,3 +2717,59 @@ async def test_stream_migration_transfers_raw_response_ownership(pool):
     events3 = [event async for event in stream3]
     assert events3[-1].response.id == "resp_stream_3"
     assert calls[-1] == (str(second), "resp_stream_2", "Which GPU?")
+
+
+@pytest.mark.asyncio
+async def test_previous_response_missing_on_expired_origin_switches_immediately(pool, legacy_conversation_mode):
+    from datetime import datetime, timedelta, timezone
+
+    import httpx
+
+    from litellm.exceptions import BadRequestError
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+    from litellm.proxy.management_endpoints.account_pool_native_routing import RoutingSnapshot, snapshots
+
+    router, (first, second) = pool
+    seed = response(first, "Remembered A")
+    completed = response(second, "Recovered B")
+    conv1 = await Conversation.start(router, {"model": "shared", "input": "Hello"})
+    assert conv1 is not None
+    await conv1.complete(seed, fallback_deployment_id=str(first))
+
+    before = snapshots.values
+    expired_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    snapshots.replace(
+        {
+            **before,
+            str(first): RoutingSnapshot(
+                fallback_enabled=True, quota_switch_project=True, subscription_active_until=expired_at
+            ),
+        }
+    )
+    try:
+        payload = {"model": "shared", "input": "Continue", "previous_response_id": seed.id}
+        conv2 = await Conversation.start(router, payload)
+        assert conv2 is not None
+        error = BadRequestError(
+            message="previous_response_id is not available for this user",
+            model="shared",
+            llm_provider="openai",
+            response=httpx.Response(
+                400,
+                json={"error": {"code": "previous_response_not_found"}},
+                request=httpx.Request("POST", "http://local/v1/responses"),
+            ),
+        )
+        error.failed_deployment_id = str(first)
+        seen_excluded: list[tuple[str, ...]] = []
+
+        async def invoke(value):
+            seen_excluded.append(tuple(value.get("_excluded_deployment_ids", ())))
+            return completed
+
+        result = await conv2.recover(router, payload, error, invoke)
+        assert result.id == completed.id
+        assert len(seen_excluded) == 1
+        assert str(first) in seen_excluded[0]
+    finally:
+        snapshots.replace(before)

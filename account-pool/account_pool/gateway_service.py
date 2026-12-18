@@ -478,7 +478,7 @@ class GatewayService:
             ),
             model_succeeded=not failed,
             timeout_failure=request.http_status == 504,
-            clear_sessions=request.failure_reason in ("quota_exhausted", "account_unavailable"),
+            clear_sessions=request.failure_reason in ("quota_exhausted", "account_unavailable", "subscription_expired"),
             failure_reason=request.failure_reason or ("rate_limit" if request.http_status == 429 else None),
         )
         if request.failure_reason == "quota_exhausted" and self.on_quota_exhausted is not None:
