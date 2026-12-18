@@ -26,7 +26,7 @@ OpenAI 的 `gpt-6-astra/luna/sol`、`gpt-6.1-sol/terra`、`gpt-5.6-sol/terra/lun
 
 Responses 按 Key、模型和响应 ID 加密保存可重放历史。每轮成功保存的新响应有独立的 7 天有效期，不刷新旧 ID；读取不会续期。容量淘汰、超限、写入失败或 `store:false` 都可能使历史不可用。卡片反向索引仅辅助查询，索引到期不代表对应的响应正文已过期。跨卡迁移时先确认新记录可读，再清理旧记录。压缩前历史使用独立的 1 小时短期缓存，`store:false` 不写入。
 
-普通缓存未命中不会单独触发换卡。需要换卡却无法安全重建时，返回 `503 account_pool_conversation_unavailable`，不将额度不足或临时故障当作旧 ID 失效。只有明确无法使用旧 ID 时才返回 `400 previous_response_not_found`。支持恢复的客户端可移除旧 ID 并补发完整可重放输入，不能假定所有客户端都会自动补发。
+普通缓存未命中不会单独触发换卡。携带 `previous_response_id` 的续聊需要换卡却无法安全重建历史时，返回 `400 previous_response_not_found`，引导支持恢复的客户端移除旧 ID 并补发完整可重放输入；不携带 `previous_response_id` 的请求无法安全重建时仍返回 `503 account_pool_conversation_unavailable`。关闭回退或无可用备卡等策略限制不伪装为旧 ID 失效，也不能假定所有客户端都会自动补发。
 
 Responses 收到明确的旧响应 ID 失效错误时，只有完整、可重放历史可用且本轮尚未输出，才去掉旧 ID 在同一部署重试一次。已完成、可读的原生网页搜索记录可随完整历史转给同模型的 Codex CPA 备卡，缺搜索声明时按请求结构补齐；未完成搜索、外站引用和其他不支持的服务端工具不放行。不为 `store:false` 写入持久历史
 

@@ -363,7 +363,7 @@ async def test_preflight_rejection_does_not_switch_missing_server_history(monkey
     import httpx
 
     from litellm.exceptions import ServiceUnavailableError
-    from litellm.proxy.management_endpoints.account_pool_conversation import ConversationUnavailableError
+    from litellm.proxy.management_endpoints.account_pool_conversation import _PreviousResponseNotFound
 
     monkeypatch.setenv("ACCOUNT_POOL_MANAGER_TOKEN", "test-only-manager-token-" * 3)
     first, second = uuid4(), uuid4()
@@ -390,7 +390,7 @@ async def test_preflight_rejection_does_not_switch_missing_server_history(monkey
         raise error
 
     try:
-        with pytest.raises(ConversationUnavailableError):
+        with pytest.raises(_PreviousResponseNotFound):
             await router._aresponses_with_streaming_fallbacks(
                 original_function=provider,
                 model="shared",

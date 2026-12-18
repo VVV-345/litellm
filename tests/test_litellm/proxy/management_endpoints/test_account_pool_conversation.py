@@ -15,7 +15,7 @@ async def test_missing_history_has_actionable_error_only_when_migration_is_neede
     import httpx
 
     from litellm.exceptions import BadRequestError, ServiceUnavailableError
-    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation, _PreviousResponseNotFound
 
     router, (first, second) = pool
     payload = {"model": "shared", "input": "Continue", "previous_response_id": response(first).id}
@@ -30,11 +30,10 @@ async def test_missing_history_has_actionable_error_only_when_migration_is_neede
                                 request=httpx.Request("POST", "http://local/v1/responses")),
     )
     error.failed_deployment_id = str(first)
-    with pytest.raises(ConversationUnavailableError) as failure:
+    with pytest.raises(_PreviousResponseNotFound) as failure:
         await conversation.recover(router, payload, error, invoke)
-    assert failure.value.openai_code == "account_pool_conversation_unavailable"
-    assert "完整对话历史" in str(failure.value)
-    assert "未找到" in str(failure.value) and "额度" in str(failure.value)
+    assert failure.value.openai_code == "previous_response_not_found"
+    assert "重发完整" in str(failure.value)
     from unittest.mock import AsyncMock
 
     from starlette.requests import Request
@@ -52,8 +51,8 @@ async def test_missing_history_has_actionable_error_only_when_migration_is_neede
     request = Request({"type": "http", "method": "POST", "path": "/v1/responses", "headers": []})
     result = await openai_exception_handler(request, public.value)
     import json
-    assert result.status_code == 503
-    assert json.loads(result.body)["error"]["code"] == "account_pool_conversation_unavailable"
+    assert result.status_code == 400
+    assert json.loads(result.body)["error"]["code"] == "previous_response_not_found"
     assert calls == []
     invalid = BadRequestError(message="invalid parameter", model="shared", llm_provider="openai")
     with pytest.raises(BadRequestError) as unchanged:
@@ -775,7 +774,7 @@ async def test_full_history_replays_without_encrypted_reasoning(degraded):
 
 @pytest.mark.asyncio
 async def test_partial_history_does_not_replay_only_the_visible_turn(degraded):
-    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation, _PreviousResponseNotFound
     from litellm.router_utils.pre_call_checks.encrypted_content_affinity_check import (
         EncryptedContentOriginUnavailableError,
     )
@@ -789,7 +788,7 @@ async def test_partial_history_does_not_replay_only_the_visible_turn(degraded):
     async def invoke(value):
         calls.append(value)
 
-    with pytest.raises(ConversationUnavailableError):
+    with pytest.raises(_PreviousResponseNotFound):
         await conversation.recover(router, payload, EncryptedContentOriginUnavailableError(message="gone", model="shared", llm_provider="openai"), invoke)
     assert calls == []
 
@@ -1054,7 +1053,7 @@ async def test_preempt_switches_fresh_depleted_origin_with_full_history(degraded
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_previous_id", [True, False])
 async def test_preempt_does_not_switch_with_partial_history(degraded, with_previous_id):
-    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation, _PreviousResponseNotFound
 
     router, (first, second) = degraded
     snapshots.replace(
@@ -1070,7 +1069,7 @@ async def test_preempt_does_not_switch_with_partial_history(degraded, with_previ
         payload = {"model": "shared", "input": [{"type": "compaction", "encrypted_content": encrypted}]}
     conversation = await Conversation.start(router, payload)
     assert conversation is not None
-    with pytest.raises(ConversationUnavailableError):
+    with pytest.raises(_PreviousResponseNotFound if with_previous_id else ConversationUnavailableError):
         conversation.preempt(router, payload)
 
 @pytest.mark.asyncio

@@ -619,6 +619,13 @@ class Conversation:
             return False
         return self._history_replayable()
 
+    def _migration_blocked_error(
+        self, payload: Mapping[str, object], reason: str | None, *, quota: bool
+    ) -> _ConversationError:
+        if isinstance(payload.get("previous_response_id"), str):
+            return _PreviousResponseNotFound()
+        return ConversationUnavailableError(reason, quota=quota)
+
     def preempt(self, router: Router, payload: Mapping[str, object]) -> Mapping[str, object] | None:
         # 缓存未命中不能判断跨站。只有 ID 明确指向本站未配置的部署，才在选卡前结束。
         if (
@@ -657,7 +664,7 @@ class Conversation:
                 self.identity.request_id,
                 replay_reason or "missing_history",
             )
-            raise ConversationUnavailableError(replay_reason, quota=origin_reason == "quota_exhausted")
+            raise self._migration_blocked_error(payload, replay_reason, quota=origin_reason == "quota_exhausted")
         input_items: Final = self.history
         verbose_proxy_logger.info(
             "Account pool preemptive migration; request_id=%s degraded=%s",
@@ -744,8 +751,8 @@ class Conversation:
                     self.identity.request_id,
                     replay_reason or "missing_history",
                 )
-                raise ConversationUnavailableError(
-                    replay_reason, quota=exception_failure(error) == "quota_exhausted"
+                raise self._migration_blocked_error(
+                    payload, replay_reason, quota=exception_failure(error) == "quota_exhausted"
                 ) from error
             if exception_failure(error) == "quota_exhausted":
                 deplete_failed_deployment(error, deployments, self.model)
@@ -787,13 +794,11 @@ class Conversation:
                 self._replay_block_reason() or "policy_or_attempt_limit",
             )
             if (
-                payload.get("previous_response_id")
+                isinstance(payload.get("previous_response_id"), str)
                 and not payload.get("disable_fallbacks")
                 and payload.get("max_fallbacks", router.max_fallbacks) != 0
             ):
-                raise ConversationUnavailableError(
-                    self._replay_block_reason(), quota=quota_migration or exception_failure(error) == "quota_exhausted"
-                ) from error
+                raise _PreviousResponseNotFound() from error
             return None
         history: Final = self.history if self._history_replayable() else ()
         if not history:
