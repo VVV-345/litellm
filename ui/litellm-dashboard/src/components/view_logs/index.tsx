@@ -167,11 +167,11 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
   return (
     <div className="box-border min-w-0 w-full p-4 lg:p-6">
       {canManageLogs && ["request logs", "operations", "full"].includes(activeTab) && (
-        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3">
-          <label htmlFor="logs-account">账号筛选</label>
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+          <label htmlFor="logs-account">{activeTab === "operations" ? "入口卡片" : "账号筛选"}</label>
           <select
             id="logs-account"
-            className="rounded-md border bg-background py-2 pl-3 pr-9 text-sm"
+            className="max-w-full rounded-md border bg-background py-1.5 pl-3 pr-9 text-sm"
             value={account_id ?? ""}
             onChange={(event) => void setLogParams({ account_id: event.target.value || null })}
           >

@@ -120,6 +120,7 @@ describe("OperationLogsPanel", () => {
       </QueryClientProvider>,
     );
     const row = await screen.findByRole("row", { name: /Request completed/ });
+    expect(screen.queryByRole("combobox", { name: "入口卡片" })).not.toBeInTheDocument();
     const header = screen.getByRole("columnheader", { name: "使用模型" });
     const columnIndex = screen.getAllByRole("columnheader").indexOf(header);
     expect(within(row).getAllByRole("cell")[columnIndex]).toHaveTextContent(log.model);
@@ -298,16 +299,18 @@ describe("OperationLogsPanel", () => {
     );
     await screen.findByRole("row", { name: /Request completed/ });
     await user.click(screen.getByRole("button", { name: "高级筛选" }));
-    await user.click(screen.getByRole("combobox", { name: "请求结果" }));
-    await user.click(screen.getByRole("option", { name: "失败" }));
+    await chooseSelectOption(user, screen.getByRole("combobox", { name: "请求结果" }), "失败");
     fireEvent.change(screen.getByLabelText("HTTP 状态码"), { target: { value: "429" } });
     fireEvent.change(screen.getByLabelText("会话 ID"), { target: { value: "pool-session" } });
     await user.click(screen.getByRole("button", { name: "查询" }));
     const expected = { card_id: card.id, final_status: "failed", http_status: 429, session_id: "pool-session" };
     await waitFor(() => expect(listLogs).toHaveBeenLastCalledWith("token", expect.objectContaining(expected)));
     expect(getStats).toHaveBeenLastCalledWith("token", expect.objectContaining(expected));
-    await user.click(screen.getByRole("button", { name: "导出日志" }));
-    expect(exportLogs).toHaveBeenLastCalledWith("token", expect.objectContaining(expected));
+    expect(screen.queryByLabelText("入口卡片")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "导出当前页" }));
+    expect(exportLogs).toHaveBeenLastCalledWith("token", expect.objectContaining({ ...expected, offset: 0, limit: 50 }));
+    await user.click(screen.getByRole("button", { name: "导出筛选结果（前 200 条）" }));
+    expect(exportLogs).toHaveBeenLastCalledWith("token", expect.objectContaining({ ...expected, offset: 0, limit: 200 }));
     await user.click(screen.getByRole("button", { name: "重置筛选" }));
     expect(screen.getByLabelText("HTTP 状态码")).toHaveValue(null);
     expect(screen.getByLabelText("会话 ID")).toHaveValue("");

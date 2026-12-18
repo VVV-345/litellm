@@ -300,7 +300,9 @@ const AccountPoolCardComponent = ({
               </p>
               {environment.oauth_verification_pending && (
                 <p className="mt-1.5 text-xs text-amber-700 dark:text-amber-400" role="status">
-                  {t("accountPool.oauthVerificationPending")}
+                  {environment.oauth_model_check_deferred
+                    ? t("accountPool.oauthModelCheckDeferred")
+                    : t("accountPool.oauthVerificationPending")}
                 </p>
               )}
               {environment.configuration_pending && (

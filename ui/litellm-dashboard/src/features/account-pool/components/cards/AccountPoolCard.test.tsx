@@ -633,6 +633,13 @@ it("keeps a failed plan snapshot visible with an explicit stale label", async ()
 });
 
 
+it("distinguishes a temporary model check from an unverified authorization", async () => {
+  await i18n.changeLanguage("zh-CN");
+  renderCard({ supplier: "openai_codex", oauth_verification_pending: true, oauth_model_check_deferred: true, auth_file_bound: true });
+  expect(screen.getByText(/自动验收未通过，已允许正常接单，首次请求成功后自动清除/)).toBeVisible();
+  expect(screen.queryByText(/等待授权验收，暂不接单/)).not.toBeInTheDocument();
+});
+
 it("shows saved-but-unverified OAuth credentials instead of silently looking routable", () => {
   renderCard({ supplier: "openai_codex", oauth_verification_pending: true, auth_file_bound: true });
   expect(screen.getByText(/凭据已保存，等待授权验收，暂不接单/)).toBeVisible();

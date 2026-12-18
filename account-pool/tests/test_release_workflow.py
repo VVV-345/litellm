@@ -89,6 +89,9 @@ def test_release_tags_wait_for_all_image_builds() -> None:
         "test_account_pool_stream.py", "test_account_pool_gateway.py", "test_account_pool_conversation.py",
         "test_account_pool_full_logs.py", "test_release_policy_upgrade.py", "test_cliproxy_runtime_image.py",
         "logConversation.test.ts", "conversationExport.test.ts", "FullLogsPanel.integration.test.tsx",
+        "view_logs/OperationLogsPanel.test.tsx", "view_logs/index.test.tsx", "AccountPoolAutomationPanel.integration.test.tsx",
+        "onboarding/test_onboarding_service.py", "account_pool/test_quota.py", "test_openai_compatible.py",
+        "account_pool/test_email_rebinding.py",
         "RequestDiagnostics.integration.test.tsx", "AccountPoolAuthorizationPanel.integration.test.tsx",
     ):
         assert any(target in command for command in pytest_commands), target
