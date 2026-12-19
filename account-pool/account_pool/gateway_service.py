@@ -498,8 +498,21 @@ class GatewayService:
                 self.on_quota_exhausted(lease.account_id)
             except Exception as error:
                 logging.getLogger(__name__).warning("Quota refresh enqueue failed: %s", type(error).__name__)
-        await self.logs.repository.append(event)
+        # 日志写入失败不能阻断卡片状态恢复和成功完成回调；日志异常在业务恢复后再抛出。
+        try:
+            await self.logs.repository.append(event)
+        except Exception:
+            await self._settle_post_release(lease, request, cooldown, request_scoped)
+            raise
+        await self._settle_post_release(lease, request, cooldown, request_scoped)
 
+    async def _settle_post_release(
+        self,
+        lease: Lease,
+        request: FinishRequest,
+        cooldown: int,
+        request_scoped: bool,
+    ) -> None:
         if lease.recovery_version is not None and not request_scoped:
             try:
                 await self._settle_recovery(lease, request, cooldown)

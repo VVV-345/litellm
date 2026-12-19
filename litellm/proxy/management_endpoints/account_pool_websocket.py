@@ -64,6 +64,8 @@ from litellm.proxy.management_endpoints.account_pool_routing import Route, upstr
 from litellm.proxy.management_endpoints.account_pool_stream import EventStream
 
 _MAX_CROSS_CARD_ATTEMPTS: Final = 10
+_CONCURRENCY_REJECTIONS: Final[frozenset[AcquireRejectionReason]] = frozenset(("concurrency",))
+_ADMISSION_WAIT_SECONDS: Final = 0.15
 
 _FRAME: Final = TypeAdapter(dict[str, JsonValue])
 _SUBPROTOCOLS: Final = TypeAdapter(tuple[str, ...])
@@ -364,6 +366,8 @@ async def _forward_candidate(
     route_index: int,
     attempt_number: int,
     rejection_reasons: frozenset[AcquireRejectionReason],
+    admission_waited: bool = False,
+    admission_deadline: float | None = None,
 ) -> tuple[bool, frozenset[AcquireRejectionReason]]:
     if route_index >= len(selected):
         return False, rejection_reasons
@@ -399,11 +403,24 @@ async def _forward_candidate(
     debug_detail: Final = (
         _safe_debug_detail(websocket, route) if resolution.policy.transport.debug_log_enabled else None
     )
-    deadline: Final = asyncio.get_running_loop().time() + seconds
+    now_monotonic: Final = asyncio.get_running_loop().time()
+    deadline: Final = now_monotonic + seconds
+    effective_admission_deadline: Final = deadline if admission_deadline is None else admission_deadline
     lease: Final = await control.acquire(acquisition)
     if isinstance(lease, AcquireRejected):
         if lease.reason in ("configuration", "session"):
             return False, rejection_reasons | frozenset((lease.reason,))
+        reasons: Final = rejection_reasons | frozenset((lease.reason,))
+        # 建连尚未发往上游且整轮仅因并发满被拒时，与 HTTP 保持一致短等一次再重新准入。
+        recheck: Final = (
+            route_index + 1 == len(selected)
+            and reasons == _CONCURRENCY_REJECTIONS
+            and attempt_number == 1
+            and not admission_waited
+            and asyncio.get_running_loop().time() + _ADMISSION_WAIT_SECONDS < effective_admission_deadline
+        )
+        if recheck:
+            await asyncio.sleep(_ADMISSION_WAIT_SECONDS)
         return await _forward_candidate(
             websocket,
             key,
@@ -414,9 +431,11 @@ async def _forward_candidate(
             control,
             dialer,
             request_id,
-            route_index + 1,
+            0 if recheck else route_index + 1,
             attempt_number,
-            rejection_reasons | frozenset((lease.reason,)),
+            frozenset[AcquireRejectionReason]() if recheck else reasons,
+            admission_waited=admission_waited or recheck,
+            admission_deadline=effective_admission_deadline,
         )
     log: Final = RequestLog(
         lease,
@@ -891,9 +910,25 @@ class _ResponsesRelay:
         recovered: Final = recover_signature_history(portable) or portable
         safe: Final = self.complete_history and not has_server_reference(portable) and failover_rebuildable(recovered)
         self.request_resend = self.request_resend and len(indices) > 1
-        for number, index in enumerate(indices, 1):
-            if (result := await self._candidate(original, portable, recovered, safe, initial_index, indices, number, index)) is not None:
-                return result
+        for admission_pass in range(2):
+            self.turn_failure_reasons = ()
+            self.turn_retry_after_seconds = ()
+            for number, index in enumerate(indices, 1):
+                if (
+                    result := await self._candidate(
+                        original, portable, recovered, safe, initial_index, indices, number, index
+                    )
+                ) is not None:
+                    return result
+            # 本轮尚未向任何上游发送请求且整轮仅因并发满被拒时，短等一次再重新准入。
+            if (
+                admission_pass == 0
+                and self.attempt.finished
+                and frozenset(self.turn_failure_reasons) == _CONCURRENCY_REJECTIONS
+            ):
+                await asyncio.sleep(_ADMISSION_WAIT_SECONDS)
+                continue
+            break
         reasons: Final = tuple(dict.fromkeys(self.turn_failure_reasons))
         if reasons == ("quota_exhausted",):
             await self._error(

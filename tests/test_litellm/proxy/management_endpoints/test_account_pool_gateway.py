@@ -6612,3 +6612,137 @@ def test_retry_wait_budget_caps_cumulative_same_card_sleep(monkeypatch: pytest.M
     assert result.json()["error"]["code"] == "retry_deadline_exceeded"
     assert slept == [8]
     assert len(control.acquisitions) == 2
+
+
+def test_http_preflight_rejections_emit_reason_and_card_quota_exhaustion_returns_429(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import datetime, timezone
+
+    from litellm.proxy.management_endpoints.account_pool_gateway_contracts import (
+        CandidateModelQuota,
+        CandidateQuotaWindow,
+    )
+
+    slept: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        slept.append(delay)
+
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.asyncio.sleep",
+        fake_sleep,
+    )
+    client, control = setup_gateway(lambda _: pytest.fail("preflight rejection must not call upstream"))
+    control.resolution = control.resolution.model_copy(update={"candidates": control.resolution.candidates[:1]})
+
+    async def busy_acquire(_: AcquireRequest) -> AcquireRejected:
+        return AcquireRejected(reason="concurrency")
+
+    control.acquire = busy_acquire  # pyright: ignore[reportAttributeAccessIssue]  # 测试替身覆盖并发满准入
+    with client:
+        busy = client.post(
+            "/v1/responses",
+            json={"model": "model-a", "input": "hello"},
+            headers={"Authorization": f"Bearer {_KEY}"},
+        )
+    assert busy.status_code == 503
+    assert busy.headers["retry-after"] == "1"
+    assert busy.headers["x-account-pool-preflight"] == "rejected"
+    assert busy.headers["x-account-pool-preflight-reason"] == "concurrency"
+    assert slept == [0.15]
+
+    now: Final = datetime.now(timezone.utc)
+    exhausted_card = control.resolution.candidates[0].model_copy(
+        update={
+            "remaining_percent": 0,
+            "quota_observed_at": now,
+            "quota_windows": (CandidateQuotaWindow(name="5 hour", remaining_percent=0, window_minutes=300),),
+            "model_quotas": (
+                CandidateModelQuota(
+                    model="model-a",
+                    remaining_percent=80,
+                    observed_at=now,
+                    windows=(CandidateQuotaWindow(name="5 hour", remaining_percent=80, window_minutes=300),),
+                ),
+            ),
+        }
+    )
+    control.resolution = control.resolution.model_copy(update={"candidates": (exhausted_card,)})
+    with client:
+        depleted = client.post(
+            "/v1/responses",
+            json={"model": "model-a", "input": "hello"},
+            headers={"Authorization": f"Bearer {_KEY}"},
+        )
+    assert depleted.status_code == 429
+    assert depleted.json()["error"]["code"] == "account_pool_quota_exhausted"
+
+
+def test_websocket_briefly_waits_once_on_transient_concurrency_before_closing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from starlette.websockets import WebSocketDisconnect
+
+    slept: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        slept.append(delay)
+
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_websocket.asyncio.sleep",
+        fake_sleep,
+    )
+    dialer: Final = FakeWebSocketDialer()
+    client, control = setup_gateway(lambda _: httpx.Response(500), websocket_dialer=dialer)
+    enabled_policy: Final = control.resolution.policy.model_copy(
+        update={"transport": TransportPolicy(websocket="enabled")}
+    )
+    enabled_candidate: Final = control.resolution.candidates[0].model_copy(
+        update={
+            "policy": control.resolution.candidates[0].policy.model_copy(
+                update={"transport": TransportPolicy(websocket="enabled")}
+            ),
+            "websocket_enabled": True,
+        }
+    )
+    control.resolution = control.resolution.model_copy(
+        update={"policy": enabled_policy, "candidates": (enabled_candidate,), "websocket_enabled": True}
+    )
+    original_acquire = control.acquire
+    attempts = {"count": 0}
+
+    async def transient_concurrency(request: AcquireRequest):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return AcquireRejected(reason="concurrency")
+        return await original_acquire(request)
+
+    control.acquire = transient_concurrency  # pyright: ignore[reportAttributeAccessIssue]  # 测试替身模拟瞬时并发满
+    with client.websocket_connect(
+        "/v1/responses?model=public-model",
+        headers={"Authorization": f"Bearer {_KEY}"},
+    ) as socket:
+        socket.send_json({"type": "response.create", "model": "public-model", "input": "hello"})
+        response = socket.receive_json()
+    assert response["response"]["model"] == "public-model"
+    assert attempts["count"] == 2
+    assert slept == [0.15]
+
+    always_busy_attempts = {"count": 0}
+
+    async def always_busy(_: AcquireRequest) -> AcquireRejected:
+        always_busy_attempts["count"] += 1
+        return AcquireRejected(reason="concurrency")
+
+    slept.clear()
+    control.acquire = always_busy  # pyright: ignore[reportAttributeAccessIssue]  # 测试替身模拟持续并发满
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect(
+            "/v1/responses?model=public-model",
+            headers={"Authorization": f"Bearer {_KEY}"},
+        ):
+            pass
+    assert closed.value.code == 1013
+    assert always_busy_attempts["count"] == 2
+    assert slept == [0.15]

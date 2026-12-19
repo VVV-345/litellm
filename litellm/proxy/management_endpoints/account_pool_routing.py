@@ -86,55 +86,47 @@ def quota_snapshot(account: Candidate, policy: AccountPolicy, model: str) -> Rou
         RoutingSnapshot,
     )
 
-    model_quota: Final = next((quota for quota in account.model_quotas if quota.model == model), None)
-    windows: Final = model_quota.windows if model_quota is not None else account.quota_windows
-    remaining, observed = quota_state(account, model)
+    card_quota: Final = RoutingQuota(
+        remaining_percent=account.remaining_percent,
+        observed_at=account.quota_observed_at,
+        refresh_status=account.quota_refresh_status,
+        extra_usage_enabled=account.extra_usage_enabled,
+        windows=tuple(RoutingQuotaWindow.model_validate(window.model_dump()) for window in account.quota_windows),
+    )
     return RoutingSnapshot(
-        quota=RoutingQuota(
-            remaining_percent=remaining, observed_at=observed,
-            refresh_status=model_quota.refresh_status if model_quota is not None else account.quota_refresh_status,
-            extra_usage_enabled=model_quota.extra_usage_enabled if model_quota is not None else account.extra_usage_enabled,
-            windows=tuple(RoutingQuotaWindow.model_validate(window.model_dump()) for window in windows),
-        ),
+        quota=card_quota,
+        model_quotas={  # mutable-ok: RoutingSnapshot.model_quotas 字段声明为 dict[str, RoutingQuota]
+            item.model: RoutingQuota(
+                remaining_percent=item.remaining_percent,
+                observed_at=item.observed_at,
+                refresh_status=item.refresh_status,
+                extra_usage_enabled=item.extra_usage_enabled,
+                windows=tuple(RoutingQuotaWindow.model_validate(window.model_dump()) for window in item.windows),
+            )
+            for item in account.model_quotas
+            if item.model == model
+        },
         quota_reserve_percent=max(policy.routing.quota_reserve_percent, account.policy.routing.quota_reserve_percent),
         quota_reserve_5h_percent=max(
             item.quota_reserve_5h_percent if item.quota_reserve_5h_percent is not None else item.quota_reserve_percent
             for item in (policy.routing, account.policy.routing)
         ),
         quota_reserve_weekly_percent=max(
-            item.quota_reserve_weekly_percent if item.quota_reserve_weekly_percent is not None else item.quota_reserve_percent
+            item.quota_reserve_weekly_percent
+            if item.quota_reserve_weekly_percent is not None
+            else item.quota_reserve_percent
             for item in (policy.routing, account.policy.routing)
         ),
-        quota_snapshot_max_age=min(policy.routing.quota_snapshot_max_age, account.policy.routing.quota_snapshot_max_age),
+        quota_snapshot_max_age=min(
+            policy.routing.quota_snapshot_max_age, account.policy.routing.quota_snapshot_max_age
+        ),
     )
 
 
 def quota_available(account: Candidate, policy: AccountPolicy, model: str) -> bool:
-    from litellm.proxy.management_endpoints.account_pool_native_routing import (
-        RoutingQuota,
-        RoutingQuotaWindow,
-        available,
-    )
+    from litellm.proxy.management_endpoints.account_pool_native_routing import available
 
-    now: Final = datetime.now(timezone.utc)
-    snapshot: Final = quota_snapshot(account, policy, model)
-    if not available(snapshot, model, now):
-        return False
-    model_quota: Final = next((quota for quota in account.model_quotas if quota.model == model), None)
-    if model_quota is None:
-        return True
-    card_snapshot: Final = snapshot.model_copy(
-        update={
-            "quota": RoutingQuota(
-                remaining_percent=account.remaining_percent,
-                observed_at=account.quota_observed_at,
-                refresh_status=account.quota_refresh_status,
-                extra_usage_enabled=account.extra_usage_enabled,
-                windows=tuple(RoutingQuotaWindow.model_validate(window.model_dump()) for window in account.quota_windows),
-            )
-        }
-    )
-    return available(card_snapshot, model, now)
+    return available(quota_snapshot(account, policy, model), model, datetime.now(timezone.utc))
 
 
 def plan_rank(account: Candidate) -> int | None:

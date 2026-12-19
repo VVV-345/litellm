@@ -21,13 +21,7 @@ def _is_feature_only_window(family: str, name: str, *, extra_usage_enabled: bool
     return False
 
 
-def routing_quota(record: EnvironmentRecord) -> QuotaSnapshot:
-    family: Final = provider_family_kind(record)
-    quota: Final = (
-        record.display_quota
-        if family in ("glm", "opencode") and record.display_quota is not None
-        else record.quota
-    )
+def filter_routing_quota(family: str, quota: QuotaSnapshot) -> QuotaSnapshot:
     filtered: Final = tuple(
         w
         for w in quota.windows
@@ -36,6 +30,16 @@ def routing_quota(record: EnvironmentRecord) -> QuotaSnapshot:
     if len(filtered) == len(quota.windows):
         return quota
     return quota.model_copy(update={"windows": filtered})
+
+
+def routing_quota(record: EnvironmentRecord) -> QuotaSnapshot:
+    family: Final = provider_family_kind(record)
+    quota: Final = (
+        record.display_quota
+        if family in ("glm", "opencode") and record.display_quota is not None
+        else record.quota
+    )
+    return filter_routing_quota(family, quota)
 
 
 def routing_quota_state(quota: QuotaSnapshot, now: datetime) -> tuple[float | None, datetime | None]:

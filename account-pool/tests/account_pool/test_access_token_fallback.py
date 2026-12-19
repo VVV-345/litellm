@@ -525,3 +525,69 @@ async def test_fallback_blocked_during_automation_or_rebinding_and_allows_defaul
     )
     result = await service.verify(record.id, "model-a")
     assert result.passed and result.restored
+
+
+@pytest.mark.asyncio
+async def test_fallback_ignores_exhausted_code_review_window_for_normal_model() -> None:
+    from account_pool.access_token_fallback import AccessTokenFallbackService
+
+    now = utc_now()
+    base = _record().model_copy(
+        update={
+            "auth_file_name": "fixture.json",
+            "auth_index": "fixture",
+            "credential_fingerprints": ("fixture",),
+        }
+    )
+    code_review_empty = base.model_copy(
+        update={
+            "quota": QuotaSnapshot(
+                observed_at=now,
+                source="provider_api",
+                windows=(
+                    QuotaWindow(name="5 hour", used_percent=20, remaining_percent=80, window_minutes=300),
+                    QuotaWindow(name="7 day", used_percent=30, remaining_percent=70, window_minutes=10080),
+                    QuotaWindow(
+                        name="Code review 7 day",
+                        used_percent=100,
+                        remaining_percent=0,
+                        window_minutes=10080,
+                        resets_at=now + timedelta(days=2),
+                    ),
+                ),
+            )
+        }
+    )
+    upstream = FallbackUpstream()
+    service = AccessTokenFallbackService(
+        FallbackEnvironments(code_review_empty), FallbackPolicies(), upstream, FallbackOwnership(), FallbackLeases()
+    )
+    allowed = await service.verify(code_review_empty.id, "model-a")
+    assert allowed.passed and allowed.restored and upstream.calls == ["verify", "status"]
+
+    primary_empty = base.model_copy(
+        update={
+            "quota": QuotaSnapshot(
+                observed_at=now,
+                source="provider_api",
+                windows=(
+                    QuotaWindow(
+                        name="5 hour",
+                        used_percent=100,
+                        remaining_percent=0,
+                        window_minutes=300,
+                        resets_at=now + timedelta(hours=1),
+                    ),
+                    QuotaWindow(name="7 day", used_percent=30, remaining_percent=70, window_minutes=10080),
+                    QuotaWindow(name="Code review 7 day", used_percent=10, remaining_percent=90, window_minutes=10080),
+                ),
+            )
+        }
+    )
+    upstream_blocked = FallbackUpstream()
+    service_blocked = AccessTokenFallbackService(
+        FallbackEnvironments(primary_empty), FallbackPolicies(), upstream_blocked, FallbackOwnership(), FallbackLeases()
+    )
+    rejected = await service_blocked.verify(primary_empty.id, "model-a")
+    assert not rejected.passed and not rejected.restored and rejected.reason == "quota_not_available"
+    assert upstream_blocked.calls == []

@@ -668,15 +668,34 @@ async def forward(
         "code": "account_pool_model_cooldown" if external_cooldown else "account_pool_account_unavailable",
     }
     content: Final[_GatewayErrorEnvelope] = {"error": classified if status == 503 or external_cooldown else plain}
+    preflight_rejected_admission: Final = status in (429, 503) and not getattr(
+        request.state, "account_pool_upstream_attempted", False
+    )
+    preflight_reason: Final = (
+        "concurrency"
+        if rejections == _CONCURRENCY_REJECTIONS
+        else "model_cooldown"
+        if cooling
+        else "token_budget"
+        if budget_only
+        else None
+    )
     response_headers: Final = MappingProxyType(
         {
             "x-request-id": str(request_id),
             **(failure_headers("account_unavailable") if status in (429, 503) else _EMPTY_HEADERS),
             **(MappingProxyType({"Retry-After": str(retry_after)}) if retry_after else _EMPTY_HEADERS),
             # 整个请求均未尝试发送上游时，才能承诺执行前拒绝。
-            **(MappingProxyType({"x-account-pool-preflight": "rejected"}) if status in (429, 503) and not getattr(
-                request.state, "account_pool_upstream_attempted", False
-            ) else _EMPTY_HEADERS),
+            **(
+                MappingProxyType({"x-account-pool-preflight": "rejected"})
+                if preflight_rejected_admission
+                else _EMPTY_HEADERS
+            ),
+            **(
+                MappingProxyType({"x-account-pool-preflight-reason": preflight_reason})
+                if preflight_rejected_admission and preflight_reason is not None
+                else _EMPTY_HEADERS
+            ),
         }
     )
     await JSONResponse(

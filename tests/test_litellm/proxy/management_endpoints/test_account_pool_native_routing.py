@@ -1241,3 +1241,250 @@ def test_quota_depleted_blocks_when_card_or_model_quota_is_exhausted() -> None:
         policy=AccountPolicy(),
     )
     assert quota_available(candidate, AccountPolicy(), "gpt-5") is False
+
+
+@pytest.mark.asyncio
+async def test_preflight_concurrency_and_model_cooldown_are_not_amplified_to_60s() -> None:
+    import httpx
+
+    from litellm.exceptions import ServiceUnavailableError
+    from litellm.proxy.management_endpoints.account_pool_native_routing import (
+        available,
+        cooldown_failed_deployment,
+        now_utc,
+        unavailable_reason,
+    )
+
+    first, second = uuid4(), uuid4()
+    router = Router(model_list=[deployment(first), deployment(second, 1)], num_retries=0, max_fallbacks=2)
+    previous = snapshots.values
+    reset = pool_identity.set(PoolIdentity(key_hash="caller", request_id=uuid4()))
+    try:
+        now: Final = now_utc()
+        deployments: Final = router.get_model_list(model_name="shared")
+        base_snapshots: Final = {
+            str(first): RoutingSnapshot(quota=RoutingQuota(remaining_percent=80, observed_at=now)),
+            str(second): RoutingSnapshot(quota=RoutingQuota(remaining_percent=80, observed_at=now)),
+        }
+        snapshots.replace(base_snapshots)
+
+        # 1. 短暂并发满不应写入 60s 冷却；随后即使 B 卡耗尽，A 卡仍立即可用。
+        concurrency_error = ServiceUnavailableError(
+            message="busy",
+            model="shared",
+            llm_provider="openai",
+            response=httpx.Response(
+                503,
+                headers={
+                    "x-account-pool-failure": "account_unavailable",
+                    "x-account-pool-preflight": "rejected",
+                    "x-account-pool-preflight-reason": "concurrency",
+                    "retry-after": "1",
+                },
+                request=httpx.Request("POST", "http://local"),
+            ),
+        )
+        concurrency_error.failed_deployment_id = str(first)
+        assert cooldown_failed_deployment(concurrency_error, deployments, "shared") is False
+        assert "shared" not in snapshots.values[str(first)].model_cooldowns
+
+        # 2. 网关预检模型冷却（1s / 20s）应精确遵循 Retry-After，不放大成 60s。
+        for hint_seconds in (1, 20):
+            snapshots.replace(base_snapshots)
+            cooling_error = ServiceUnavailableError(
+                message="cooling",
+                model="shared",
+                llm_provider="openai",
+                response=httpx.Response(
+                    503,
+                    headers={
+                        "x-account-pool-failure": "account_unavailable",
+                        "x-account-pool-preflight": "rejected",
+                        "x-account-pool-preflight-reason": "model_cooldown",
+                        "retry-after": str(hint_seconds),
+                    },
+                    request=httpx.Request("POST", "http://local"),
+                ),
+            )
+            cooling_error.failed_deployment_id = str(first)
+            before_call = now_utc()
+            assert cooldown_failed_deployment(cooling_error, deployments, "shared") is True
+            until = snapshots.values[str(first)].model_cooldowns["shared"]
+            delta = (until - before_call).total_seconds()
+            assert hint_seconds - 1 <= delta <= hint_seconds + 3
+            assert unavailable_reason(snapshots.values[str(first)], "shared", before_call) == "model_cooldown"
+            assert available(snapshots.values[str(first)], "shared", until + timedelta(seconds=1)) is True
+
+        # 3. 真正的非预检账号故障（无 preflight）仍保持 60s 保底冷却。
+        snapshots.replace(base_snapshots)
+        account_fault = ServiceUnavailableError(
+            message="upstream auth error",
+            model="shared",
+            llm_provider="openai",
+            response=httpx.Response(
+                401,
+                headers={"x-account-pool-failure": "account_unavailable"},
+                request=httpx.Request("POST", "http://local"),
+            ),
+        )
+        account_fault.failed_deployment_id = str(first)
+        before_fault = now_utc()
+        assert cooldown_failed_deployment(account_fault, deployments, "shared") is True
+        fault_delta = (snapshots.values[str(first)].model_cooldowns["shared"] - before_fault).total_seconds()
+        assert fault_delta >= 59
+
+        # 4. 真实 Router 双卡模拟：A 卡短暂并发满先切 B 卡，随后 B 卡耗尽，A 卡无需等 60s 立即可接单。
+        snapshots.replace({})
+        snapshots.replace(base_snapshots)
+        calls: list[str] = []
+        first_busy = {"active": True}
+
+        async def provider(**kwargs):
+            chosen = await router.async_get_available_deployment(model=kwargs["model"], request_kwargs=kwargs)
+            card = chosen["model_info"]["id"]
+            calls.append(card)
+            if card == str(first) and first_busy["active"]:
+                first_busy["active"] = False
+                err = ServiceUnavailableError(
+                    message="busy",
+                    model="shared",
+                    llm_provider="openai",
+                    response=httpx.Response(
+                        503,
+                        headers={
+                            "x-account-pool-failure": "account_unavailable",
+                            "x-account-pool-preflight": "rejected",
+                            "x-account-pool-preflight-reason": "concurrency",
+                            "retry-after": "1",
+                        },
+                        request=httpx.Request("POST", "http://local"),
+                    ),
+                )
+                err.failed_deployment_id = str(first)
+                raise err
+            return {"ok": True, "card": card}
+
+        first_res = await router.async_function_with_fallbacks(
+            model="shared",
+            original_function=provider,
+            messages=[{"role": "user", "content": "hi"}],
+            metadata={},
+        )
+        assert first_res["ok"] is True and first_res["card"] == str(second)
+        assert calls == [str(first), str(second)]
+
+        snapshots.sync(
+            {
+                str(first): RoutingSnapshot(quota=RoutingQuota(remaining_percent=80, observed_at=now_utc())),
+                str(second): RoutingSnapshot(quota=RoutingQuota(remaining_percent=0, observed_at=now_utc())),
+            },
+            now_utc(),
+        )
+        second_res = await router.async_function_with_fallbacks(
+            model="shared",
+            original_function=provider,
+            messages=[{"role": "user", "content": "hi again"}],
+            metadata={},
+        )
+        assert second_res["ok"] is True and second_res["card"] == str(first)
+        assert calls[-1] == str(first)
+    finally:
+        pool_identity.reset(reset)
+        snapshots.replace(previous)
+        router.discard()
+
+
+def test_card_quota_exhausted_with_model_balance_reports_quota_exhausted_and_tripped_window() -> None:
+    from starlette.datastructures import Headers
+
+    from litellm.proxy.management_endpoints.account_pool_gateway_contracts import (
+        Candidate,
+        CandidateModelQuota,
+        CandidateQuotaWindow,
+        Resolution,
+    )
+    from litellm.proxy.management_endpoints.account_pool_management_models import AccountPolicy
+    from litellm.proxy.management_endpoints.account_pool_native_routing import explain
+    from litellm.proxy.management_endpoints.account_pool_routing import Rejected, routes
+
+    now: Final = datetime.now(timezone.utc)
+
+    def make_candidate(card_remaining: float, model_remaining: float | None) -> Candidate:
+        return Candidate(
+            id=uuid4(),
+            channel="openai_compatible",
+            supplier="openai_compatible",
+            environment_version=1,
+            policy_version=1,
+            enabled_models=("gpt-5",),
+            api_base="https://api.example/v1",
+            api_key="fixture",
+            concurrency_limit=1,
+            remaining_percent=card_remaining,
+            quota_observed_at=now,
+            quota_windows=(CandidateQuotaWindow(name="5 hour", remaining_percent=card_remaining, window_minutes=300),),
+            model_quotas=(
+                (
+                    CandidateModelQuota(
+                        model="gpt-5",
+                        remaining_percent=model_remaining,
+                        observed_at=now,
+                        windows=(
+                            CandidateQuotaWindow(name="5 hour", remaining_percent=model_remaining, window_minutes=300),
+                        ),
+                    ),
+                )
+                if model_remaining is not None
+                else ()
+            ),
+            policy=AccountPolicy(),
+        )
+
+    def resolve_candidates(*items: Candidate) -> Resolution:
+        return Resolution(
+            card_id=items[0].id,
+            key_id=uuid4(),
+            card_version=1,
+            policy_version=1,
+            policy=AccountPolicy(),
+            candidates=items,
+            enabled_models=("gpt-5",),
+        )
+
+    card_zero_model_80 = routes(resolve_candidates(make_candidate(0, 80)), "gpt-5", "/v1/responses", Headers())
+    assert isinstance(card_zero_model_80, Rejected)
+    assert card_zero_model_80.code == "account_pool_quota_exhausted"
+
+    both_exhausted = routes(
+        resolve_candidates(make_candidate(0, 80), make_candidate(0, None)), "gpt-5", "/v1/responses", Headers()
+    )
+    assert isinstance(both_exhausted, Rejected)
+    assert both_exhausted.code == "account_pool_quota_exhausted"
+
+    switched = routes(
+        resolve_candidates(make_candidate(0, 80), make_candidate(80, 80)), "gpt-5", "/v1/responses", Headers()
+    )
+    assert not isinstance(switched, Rejected)
+    assert len(switched) == 1
+
+    card_exhausted_snapshot = RoutingSnapshot(
+        quota=RoutingQuota(
+            remaining_percent=0,
+            observed_at=now,
+            windows=(RoutingQuotaWindow(name="5 hour", window_minutes=300, remaining_percent=0),),
+        ),
+        model_quotas={
+            "gpt-5": RoutingQuota(
+                remaining_percent=80,
+                observed_at=now,
+                windows=(RoutingQuotaWindow(name="5 hour", window_minutes=300, remaining_percent=80),),
+            )
+        },
+    )
+    status = explain(uuid4(), card_exhausted_snapshot, "gpt-5", now)
+    assert status.eligible is False
+    assert status.reason == "quota_exhausted"
+    assert any(window.tripped and window.remaining_percent == 0 for window in status.windows)
+    quota_gate = next(gate for gate in status.gates if gate.gate == "quota")
+    assert quota_gate.passed is False
+    assert quota_gate.detail == "card quota exhausted"

@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 import httpx
 
-from account_pool.application.quota_state import routing_quota
+from account_pool.application.quota_state import filter_routing_quota, routing_quota
 from account_pool.credential_ownership import CredentialOwnership
 from account_pool.domain import (
     ChannelKind,
@@ -142,7 +142,8 @@ class QuotaResetService:
         if not models:
             return True
         observation = await self.upstream.observe(record)
-        if not observation.quota.windows or any(w.remaining_percent <= 0 for w in observation.quota.windows):
+        observed_quota: Final = filter_routing_quota(provider_family_kind(record), observation.quota)
+        if not observed_quota.windows or any(w.remaining_percent <= 0 for w in observed_quota.windows):
             return False
         succeeded = True
         for model in models:
@@ -195,7 +196,7 @@ class QuotaResetService:
         except (ValueError, httpx.HTTPError, TimeoutError):
             return ResetVerification(passed=True, restored=False, reason="quota_check_failed")
         fresh_model_windows: Final = _model_windows(observation.model_quotas, model)
-        quota_windows: Final = tuple(w for w in observation.quota.windows if provider_family_kind(record) != "glm" or w.name != "MCP Monthly")
+        quota_windows: Final = filter_routing_quota(provider_family_kind(record), observation.quota).windows
         if any(window.remaining_percent <= 0 for window in (*quota_windows, *fresh_model_windows)):
             return ResetVerification(passed=True, restored=False, reason="quota_not_recovered")
         now: Final = utc_now()

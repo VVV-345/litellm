@@ -48,6 +48,35 @@ from account_pool.shared.error_safety import safe_error as _safe_error
 from account_pool.shared.result import Failure, FailureCode, Result, Success
 
 
+def _can_preserve_synced_service(
+    previous: EnvironmentRecord,
+    desired: EnvironmentConfiguration,
+) -> bool:
+    """仅当旧配置已完整同步且新配置未停用、未改代理、未收紧模型范围时，允许失败后保留原配置继续服务。"""
+    synced: Final = previous.desired_configuration
+    if (
+        previous.status is not EnvironmentStatus.READY
+        or previous.configuration_pending
+        or previous.desired_configuration_version != previous.observed_configuration_version
+        or synced is None
+        or not previous.enabled
+        or previous.manual_cooldown
+        or not synced.credential_enabled
+    ):
+        return False
+    return (
+        desired.enabled
+        and not desired.manual_cooldown
+        and desired.credential_enabled
+        and desired.proxy_mode is synced.proxy_mode
+        and desired.proxy_profile_id == synced.proxy_profile_id
+        and desired.proxy_url == synced.proxy_url
+        and desired.oauth_excluded_models == synced.oauth_excluded_models
+        and frozenset(synced.enabled_models).issubset(desired.enabled_models)
+        and frozenset(previous.enabled_models).issubset(desired.enabled_models)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class EnvironmentConfigurationOperations:
     _account_pool_settings: Callable[[], Awaitable[AccountPoolSettings]]
@@ -139,22 +168,32 @@ class EnvironmentConfigurationOperations:
                 proxy_url=profile_result.value,
                 credential_enabled=credential_enabled,
             )
-            # 名称不下发到数据面。只在已同步快照的路由字段完全相同时走本地保存。
+            # 名称和并发上限仅在控制面生效，不下发到数据面；只在已同步快照的数据面路由字段完全相同时走本地保存。
+            local_only_updates: Final = {
+                "name": request.name,
+                "concurrency_limit": request.concurrency_limit,
+            }
             if (
-                record.status is EnvironmentStatus.READY and record.name != request.name
-                and record.desired_configuration is not None and settings_profile_baselines == "preserve"
-                and desired_configuration == record.desired_configuration.model_copy(update={"name": request.name})
+                record.status is EnvironmentStatus.READY
+                and (record.name != request.name or record.concurrency_limit != request.concurrency_limit)
+                and record.desired_configuration is not None
+                and settings_profile_baselines == "preserve"
+                and desired_configuration == record.desired_configuration.model_copy(update=local_only_updates)
                 and desired_configuration == configuration_from_record(record, profile_result.value).model_copy(
-                    update={"name": request.name}
+                    update=local_only_updates
                 )
             ):
-                renamed: Final = await self._repository.save_if_version(record.model_copy(update={
-                    "name": request.name, "version": record.version + 1, "desired_configuration": desired_configuration,
-                    "operation_id": request.operation_id or str(uuid4()), "updated_at": utc_now(),
+                saved_local: Final = await self._repository.save_if_version(record.model_copy(update={
+                    "name": request.name,
+                    "concurrency_limit": request.concurrency_limit,
+                    "version": record.version + 1,
+                    "desired_configuration": desired_configuration,
+                    "operation_id": request.operation_id or str(uuid4()),
+                    "updated_at": utc_now(),
                 }), record.version)
-                if renamed is None:
+                if saved_local is None:
                     return Failure(FailureCode.CONFLICT, "environment was changed by another request")
-                return Success(to_view(renamed))
+                return Success(to_view(saved_local))
             updated: Final = record.model_copy(
                 update={
                     "name": request.name,
@@ -201,7 +240,11 @@ class EnvironmentConfigurationOperations:
             claimed: Final = await self._repository.save_if_version(updated, record.version)
             if claimed is None:
                 return Failure(FailureCode.CONFLICT, "environment was changed by another request")
-            return await self.apply_and_persist_configuration(claimed, desired_configuration)
+            return await self.apply_and_persist_configuration(
+                claimed,
+                desired_configuration,
+                fallback_record=record,
+            )
 
     async def reconcile_pending_configurations(self) -> tuple[EnvironmentView, ...]:
         """Manager 启动或后台循环时重复收敛所有未完成配置操作。"""
@@ -264,6 +307,8 @@ class EnvironmentConfigurationOperations:
         self,
         record: EnvironmentRecord,
         desired: EnvironmentConfiguration,
+        *,
+        fallback_record: EnvironmentRecord | None = None,
     ) -> Result[EnvironmentView]:
         try:
             channel: Final = self._channel(record)
@@ -276,6 +321,37 @@ class EnvironmentConfigurationOperations:
             )
             await channel.apply_configuration(record, applied)
         except Exception as error:
+            if fallback_record is not None and _can_preserve_synced_service(fallback_record, desired):
+                # 确认旧配置完整有效且不违背新策略（非停用、未改代理、未收紧模型）时，保留原配置继续服务。
+                preserved: Final = record.model_copy(
+                    update={
+                        "version": record.version + 1,
+                        "name": fallback_record.name,
+                        "concurrency_limit": fallback_record.concurrency_limit,
+                        "enabled": fallback_record.enabled,
+                        "manual_cooldown": fallback_record.manual_cooldown,
+                        "proxy_mode": fallback_record.proxy_mode,
+                        "proxy_profile_id": fallback_record.proxy_profile_id,
+                        "enabled_models": fallback_record.enabled_models,
+                        "model_selection": fallback_record.model_selection,
+                        "auth_file_disabled": fallback_record.auth_file_disabled,
+                        "settings_profile_baselines": fallback_record.settings_profile_baselines,
+                        "configuration_pending": False,
+                        "status": fallback_record.status,
+                        "desired_state": fallback_record.desired_state,
+                        "operation_id": fallback_record.operation_id,
+                        "desired_configuration_version": fallback_record.observed_configuration_version,
+                        "desired_configuration": fallback_record.desired_configuration,
+                        "configuration_last_error": _safe_error(error),
+                        "last_error": None,
+                        "updated_at": utc_now(),
+                    }
+                )
+                saved_preserved: Final = await self._repository.save_if_version(preserved, record.version)
+                if saved_preserved is None:
+                    return Failure(FailureCode.CONFLICT, "environment was changed by another request")
+                await self._log_event(saved_preserved, "configuration", error, retryable=True)
+                return Failure(FailureCode.UPSTREAM, "environment configuration failed")
             # 失败持久化后的版本已变化，必须以该版本完成 ERROR + pending 检查点写入。
             failed: Final = record.model_copy(
                 update={

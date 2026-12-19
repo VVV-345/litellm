@@ -5473,3 +5473,92 @@ def test_proxy_model_normalization_preserves_default_gateway_url_without_stale_p
                   proxy_mode=ProxyMode.DEFAULT_GATEWAY, proxy_url="http://default-gateway.test:8080")
     assert EnvironmentConfiguration(**values).proxy_url == values["proxy_url"]
     assert EnvironmentConfiguration.model_validate(values).proxy_url == values["proxy_url"]
+
+
+@pytest.mark.asyncio
+async def test_synced_card_concurrency_update_saves_locally_without_locking_card(tmp_path: Path) -> None:
+    base = _record(status=EnvironmentStatus.READY).model_copy(
+        update={"available_models": ("gpt-5", "gpt-5.1"), "enabled_models": ("gpt-5",)}
+    )
+    card = base.model_copy(
+        update={
+            "desired_configuration": configuration_from_record(base),
+            "desired_configuration_version": 2,
+            "observed_configuration_version": 2,
+        }
+    )
+    repository = MemoryRepository(card)
+    runtime, cli = FakeRuntime(), OrderedFailingCLI(failing_step="models")
+    service = EnvironmentService(
+        _settings(tmp_path),
+        repository,
+        runtime,
+        cli,
+        EmptyProfiles(),
+        EnvironmentSecretDeriver("s" * 32),
+        channels=_fake_channels(runtime, cli),
+    )
+
+    # 1. 仅调整并发上限不下发数据面，即使远端不可达也保持 READY 可接单。
+    updated = await service.update_environment(
+        card.id,
+        UpdateEnvironmentRequest(
+            version=card.version,
+            name=card.name,
+            concurrency_limit=3,
+            enabled=True,
+            manual_cooldown=False,
+            proxy_mode=card.proxy_mode,
+            enabled_models=card.enabled_models,
+        ),
+    )
+    stored = await repository.get(card.id)
+    assert not isinstance(updated, Failure) and stored is not None
+    assert stored.status is EnvironmentStatus.READY
+    assert stored.configuration_pending is False
+    assert stored.concurrency_limit == 3
+    assert service._gateway_environment(stored).routable is True
+    assert cli.events == []
+
+    # 2. 仅新增模型且同步失败时，返回上游失败但保留已确认的旧配置继续服务。
+    expanded = await service.update_environment(
+        card.id,
+        UpdateEnvironmentRequest(
+            version=stored.version,
+            name=stored.name,
+            concurrency_limit=3,
+            enabled=True,
+            manual_cooldown=False,
+            proxy_mode=stored.proxy_mode,
+            enabled_models=("gpt-5", "gpt-5.1"),
+        ),
+    )
+    after_expand = await repository.get(card.id)
+    assert isinstance(expanded, Failure) and expanded.code is FailureCode.UPSTREAM
+    assert after_expand is not None
+    assert after_expand.status is EnvironmentStatus.READY
+    assert after_expand.configuration_pending is False
+    assert after_expand.enabled_models == ("gpt-5",)
+    assert after_expand.configuration_last_error is not None
+    assert service._gateway_environment(after_expand).routable is True
+
+    # 3. 停用或收紧策略同步失败时，必须严格进入 ERROR + pending 阻断服务。
+    cli.failing_step = "models"
+    disabled = await service.update_environment(
+        card.id,
+        UpdateEnvironmentRequest(
+            version=after_expand.version,
+            name=after_expand.name,
+            concurrency_limit=3,
+            enabled=False,
+            manual_cooldown=False,
+            proxy_mode=after_expand.proxy_mode,
+            enabled_models=("gpt-5",),
+        ),
+    )
+    after_disable = await repository.get(card.id)
+    assert isinstance(disabled, Failure) and disabled.code is FailureCode.UPSTREAM
+    assert after_disable is not None
+    assert after_disable.status is EnvironmentStatus.ERROR
+    assert after_disable.configuration_pending is True
+    assert service._gateway_environment(after_disable).routable is False

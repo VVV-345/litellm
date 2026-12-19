@@ -404,3 +404,38 @@ async def test_resolve_uncertain_closes_operation_and_blocks_mismatched_binding(
     service.environments.record = record.model_copy(update={"credential_fingerprints": ("changed",)})
     with pytest.raises(ValueError, match="凭据"):
         await service.resolve_uncertain(record.id, fresh.request_id, "no_credit")
+
+
+@pytest.mark.asyncio
+async def test_recover_due_and_verify_ignore_exhausted_code_review_window() -> None:
+    service, record, _, upstream = setup_service()
+    now: Final = utc_now()
+    service.environments.record = record.model_copy(
+        update={
+            "automatic_cooldown": True,
+            "quota": QuotaSnapshot(
+                observed_at=now,
+                source="provider_api",
+                windows=(
+                    QuotaWindow(name="5 hour", used_percent=20, remaining_percent=80, window_minutes=300),
+                    QuotaWindow(name="7 day", used_percent=30, remaining_percent=70, window_minutes=10080),
+                    QuotaWindow(name="Code review 7 day", used_percent=100, remaining_percent=0, window_minutes=10080),
+                ),
+            ),
+        }
+    )
+    upstream.observation = upstream.observation.model_copy(
+        update={
+            "quota": QuotaSnapshot(
+                observed_at=now,
+                source="provider_api",
+                windows=(
+                    QuotaWindow(name="5 hour", used_percent=20, remaining_percent=80, window_minutes=300),
+                    QuotaWindow(name="7 day", used_percent=30, remaining_percent=70, window_minutes=10080),
+                    QuotaWindow(name="Code review 7 day", used_percent=100, remaining_percent=0, window_minutes=10080),
+                ),
+            )
+        }
+    )
+    assert await service.recover_due(record.id) is True
+    assert service.environments.record.automatic_cooldown is False

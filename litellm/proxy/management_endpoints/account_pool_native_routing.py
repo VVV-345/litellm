@@ -305,15 +305,25 @@ def cooldown_failed_deployment(
     current: Final = None if environment is None else snapshots.values.get(environment)
     if environment is None or current is None:
         return False
+    preflight: Final = preflight_rejected(error)
+    preflight_reason: Final = exception_header(error, "x-account-pool-preflight-reason") if preflight else None
+    # 短暂并发满属于瞬时槽位竞争，不是模型冷却或账号故障；当前请求已由排重切卡，不应写入整卡冷却。
+    if preflight_reason == "concurrency":
+        return False
     raw_retry_after: Final = exception_header(error, "retry-after")
     retry_after_seconds: Final = (
         min(3600, max(0, int(raw_retry_after.strip())))
         if raw_retry_after and raw_retry_after.strip().isdecimal()
         else 0
     )
-    seconds: Final = max(
-        retry_after_seconds,
-        60 if reason in ("account_unavailable", "model_unavailable", "subscription_expired") else 15,
+    # 网关执行前已返回明确重试秒数（如模型剩余冷却）时直接遵循，避免把 1 秒/20 秒放大成 60 秒。
+    seconds: Final = (
+        retry_after_seconds
+        if preflight and retry_after_seconds > 0
+        else max(
+            retry_after_seconds,
+            60 if reason in ("account_unavailable", "model_unavailable", "subscription_expired") else 15,
+        )
     )
     now: Final = now_utc()
     target_model: Final = current.model_aliases.get(model, model)
@@ -432,21 +442,52 @@ def available(snapshot: RoutingSnapshot, model: str, now: datetime) -> bool:
     return unavailable_reason(snapshot, model, now) is None
 
 
+def _explain_windows(
+    snapshot: RoutingSnapshot, quota: RoutingQuota, now: datetime
+) -> tuple[RoutingQuotaWindowStatus, ...]:
+    if quota.windows:
+        return tuple(
+            RoutingQuotaWindowStatus(
+                window_minutes=window.window_minutes,
+                remaining_percent=window.remaining_percent,
+                threshold_percent=window_reserve(snapshot, window.window_minutes),
+                resets_at=window.resets_at,
+                tripped=_window_depleted(snapshot, quota, window, now),
+            )
+            for window in quota.windows
+        )
+    if _quota_object_depleted(snapshot, quota, now) and quota.remaining_percent is not None:
+        return (
+            RoutingQuotaWindowStatus(
+                window_minutes=None,
+                remaining_percent=quota.remaining_percent,
+                threshold_percent=snapshot.quota_reserve_percent,
+                resets_at=None,
+                tripped=True,
+            ),
+        )
+    return ()
+
+
 def explain(card_id: UUID, snapshot: RoutingSnapshot, model: str, now: datetime) -> AccountPoolRoutingStatus:
     target: Final = snapshot.model_aliases.get(model, model)
-    quota: Final = snapshot.model_quotas.get(target, snapshot.quota)
+    model_quota: Final = snapshot.model_quotas.get(target)
+    quota: Final = model_quota if model_quota is not None else snapshot.quota
     observed: Final = quota.observed_at
     cooldown: Final = snapshot.model_cooldowns.get(target)
     freshness: Final = quota_freshness(snapshot, model, now)
-    windows: Final = tuple(
-        RoutingQuotaWindowStatus(
-            window_minutes=window.window_minutes,
-            remaining_percent=window.remaining_percent,
-            threshold_percent=window_reserve(snapshot, window.window_minutes),
-            resets_at=window.resets_at,
-            tripped=_window_depleted(snapshot, quota, window, now),
-        )
-        for window in quota.windows
+    model_depleted: Final = model_quota is not None and _quota_object_depleted(snapshot, model_quota, now)
+    card_depleted: Final = _quota_object_depleted(snapshot, snapshot.quota, now)
+    model_windows: Final = _explain_windows(snapshot, quota, now)
+    # 分模型有余额但整卡已耗尽时，补充展示真正触线的整卡窗口，避免诊断面板出现矛盾。
+    card_windows: Final = (
+        tuple(item for item in _explain_windows(snapshot, snapshot.quota, now) if item.tripped)
+        if model_quota is not None and card_depleted
+        else ()
+    )
+    windows: Final = (*model_windows, *card_windows)
+    quota_detail: Final = (
+        "card quota exhausted" if model_quota is not None and card_depleted and not model_depleted else None
     )
     reason: Final = unavailable_reason(snapshot, model, now)
     return AccountPoolRoutingStatus(
@@ -479,7 +520,11 @@ def explain(card_id: UUID, snapshot: RoutingSnapshot, model: str, now: datetime)
                 if snapshot.subscription_active_until is None
                 else f"active until {snapshot.subscription_active_until.isoformat()}",
             ),
-            RoutingGateStatus(gate="quota", passed=not quota_depleted(snapshot, model, now)),
+            RoutingGateStatus(
+                gate="quota",
+                passed=not quota_depleted(snapshot, model, now),
+                detail=quota_detail,
+            ),
             RoutingGateStatus(gate="freshness", passed=True, detail=freshness),
         ),
     )

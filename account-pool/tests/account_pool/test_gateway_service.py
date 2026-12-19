@@ -1652,3 +1652,65 @@ async def test_exhausted_rate_limit_sets_15s_cooldown_and_keeps_unrelated_sessio
     )
     assert leases.model_cooldowns.get((card.id, "gpt-5"), 0) == 15
     assert len(leases.bindings) == 1
+
+
+@pytest.mark.asyncio
+async def test_finish_still_settles_recovery_and_completion_callback_when_log_append_fails() -> None:
+    card: Final = _record(status=EnvironmentStatus.READY).model_copy(
+        update={
+            "version": 4,
+            "oauth_verification_pending": True,
+            "oauth_model_check_deferred": True,
+        }
+    )
+    environments: Final = MemoryRepository(card)
+    leases: Final = MemoryLeases()
+    callbacks: list[UUID] = []
+
+    async def on_completed(lease: Lease, _request: FinishRequest) -> None:
+        callbacks.append(lease.lease_id)
+
+    service: Final = GatewayService(
+        CardKeyService(MemoryKeys()),
+        environments,
+        MemoryPolicies(),
+        leases,
+        ErrorLogService(FailingLogs()),
+        gateway,
+        on_api_completed=on_completed,
+    )
+    lease: Final = Lease(
+        lease_id=uuid4(),
+        card_id=card.id,
+        key_id=uuid4(),
+        account_id=card.id,
+        request_id=uuid4(),
+        channel=card.channel,
+        supplier=card.supplier,
+        model="gpt-5",
+        started_at=utc_now(),
+        recovery_version=card.version,
+    )
+    leases.leases[lease.lease_id] = lease
+    request: Final = FinishRequest(
+        lease_id=lease.lease_id,
+        http_status=200,
+        stage="response",
+        endpoint="/v1/responses",
+        response_completed=True,
+        message="completed",
+    )
+
+    with pytest.raises(RuntimeError, match="log storage unavailable"):
+        await service.finish(request)
+
+    stored: Final = await environments.get(card.id)
+    assert stored is not None
+    assert lease.lease_id not in leases.leases
+    assert stored.oauth_verification_pending is False
+    assert stored.oauth_model_check_deferred is False
+    assert callbacks == [lease.lease_id]
+
+    # 重复 finish 保持幂等，不重复触发回调。
+    await service.finish(request)
+    assert callbacks == [lease.lease_id]

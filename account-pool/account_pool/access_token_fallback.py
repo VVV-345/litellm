@@ -11,6 +11,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from account_pool.application.quota_state import routing_quota
 from account_pool.credential_ownership import CredentialOwnership
 from account_pool.domain import (
     AccessTokenFallbackStatus,
@@ -124,7 +125,7 @@ class AccessTokenFallbackService:
             fallback: Final = record.access_token_fallback
             if fallback.failure_source == "refresh" and (fallback.expires_at is None or fallback.expires_at <= now):
                 return AccessTokenFallbackVerification(passed=False, restored=False, reason="access_expired")
-            if _quota_exhausted(record.quota, now) or _model_quota_exhausted(record.model_quotas, model, now):
+            if _quota_exhausted(routing_quota(record), now) or _model_quota_exhausted(record.model_quotas, model, now):
                 return AccessTokenFallbackVerification(passed=False, restored=False, reason="quota_not_available")
             if record.access_token_fallback.usable_for(model, now):
                 return AccessTokenFallbackVerification(

@@ -126,3 +126,42 @@ def test_only_fresh_positive_provider_observation_can_recheck_stale_cooldown():
     assert due_models(blocked, now) == record.enabled_models
     assert due_models(blocked, now + timedelta(minutes=6)) == ()
     assert due_models(blocked, now - timedelta(seconds=1)) == ()
+
+
+def test_due_models_ignores_code_review_window_for_normal_recovery() -> None:
+    _, record, _, _ = setup_service()
+    now = utc_now()
+    fresh_with_empty_code_review = QuotaSnapshot(
+        observed_at=now,
+        source="provider_api",
+        windows=(
+            QuotaWindow(name="5 hour", used_percent=20, remaining_percent=80, window_minutes=300),
+            QuotaWindow(name="7 day", used_percent=30, remaining_percent=70, window_minutes=10080),
+            QuotaWindow(
+                name="Code review 7 day",
+                used_percent=100,
+                remaining_percent=0,
+                window_minutes=10080,
+                resets_at=now + timedelta(days=1),
+            ),
+        ),
+    )
+    blocked = record.model_copy(update={"automatic_cooldown": True, "quota": fresh_with_empty_code_review})
+    assert due_models(blocked, now) == record.enabled_models
+
+    expired_code_review_only = QuotaSnapshot(
+        observed_at=now - timedelta(hours=1),
+        source="provider_api",
+        windows=(
+            QuotaWindow(name="5 hour", used_percent=20, remaining_percent=80, window_minutes=300),
+            QuotaWindow(
+                name="Code review 7 day",
+                used_percent=100,
+                remaining_percent=0,
+                window_minutes=10080,
+                resets_at=now - timedelta(minutes=1),
+            ),
+        ),
+    )
+    healthy = record.model_copy(update={"automatic_cooldown": False, "quota": expired_code_review_only})
+    assert due_models(healthy, now) == ()

@@ -7,8 +7,10 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from typing import Final
 from uuid import UUID
 
+from account_pool.application.quota_state import routing_quota
 from account_pool.domain import ChannelKind, EnvironmentRecord, EnvironmentStatus, SupplierKind, utc_now
 from account_pool.quota_refresh_trigger import QuotaRefreshTrigger
 
@@ -24,15 +26,16 @@ def due_models(record: EnvironmentRecord, now: datetime) -> tuple[str, ...]:
         or record.status not in (EnvironmentStatus.READY, EnvironmentStatus.COOLING_DOWN)
     ):
         return ()
+    effective_quota: Final = routing_quota(record)
     account_due = any(
-        w.remaining_percent <= 0 and w.resets_at is not None and w.resets_at <= now for w in record.quota.windows
+        w.remaining_percent <= 0 and w.resets_at is not None and w.resets_at <= now for w in effective_quota.windows
     )
     fresh_available = (
-        record.quota.source == "provider_api"
-        and record.quota.observed_at is not None
-        and now - timedelta(minutes=5) <= record.quota.observed_at <= now
-        and bool(record.quota.windows)
-        and all(w.remaining_percent > 0 for w in record.quota.windows)
+        effective_quota.source == "provider_api"
+        and effective_quota.observed_at is not None
+        and now - timedelta(minutes=5) <= effective_quota.observed_at <= now
+        and bool(effective_quota.windows)
+        and all(w.remaining_percent > 0 for w in effective_quota.windows)
     )
     return tuple(
         model
