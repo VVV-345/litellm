@@ -32,7 +32,9 @@ Responses 按 Key、模型和响应 ID 加密保存可重放历史。每轮成�
 
 Responses 可迁移客户端工具搜索、补丁和本地 Shell 的已结束记录。保留调用和结果，核对类型、顺序、唯一的 `call_id` 和完成状态；协议允许省略状态时仍须有配对结果。托管执行、未完成、错配、重复或依赖上游容器的记录不可重放。
 
-普通缓存未命中不会单独触发换卡。携带 `previous_response_id` 的续聊需要换卡却无法安全重建历史时，返回 `400 previous_response_not_found`，引导支持恢复的客户端移除旧 ID 并补发完整可重放输入；不携带 `previous_response_id` 的请求无法安全重建时仍返回 `503 account_pool_conversation_unavailable`。HTTP/SSE 的 `reason=unsupported_input` 日志附带重建输入中首个失败项的 `input_index` 和固定分类 `detail`，不记录正文、密文或任意客户端类型。关闭回退或无可用备卡等策略限制不伪装为旧 ID 失效，也不能假定所有客户端都会自动补发。
+普通缓存未命中不会单独触发换卡。携带 `previous_response_id` 的续聊需要换卡却无法安全重建历史时，返回 `400 previous_response_not_found`，引导支持恢复的客户端移除旧 ID 并补发完整可重放输入；不携带 `previous_response_id` 的请求无法安全重建时返回 `422 account_pool_conversation_unavailable` 并附带 `x-account-pool-retryable: false`，避免外层网关将其误判为渠道 503 故障而触发全渠道冷却。HTTP/SSE 的 `reason=unsupported_input` 日志附带 `origin_reason`、重建输入中首个失败项的 `input_index`、固定分类 `detail` 以及白名单 `item_type`（未收录统一记为 `other`）与 `sub_reason`，不记录正文、密文或任意客户端类型。关闭回退或无可用备卡等策略限制不伪装为旧 ID 失效，也不能假定所有客户端都会自动补发。
+
+默认开启 `ACCOUNT_POOL_CONVERSATION_DEGRADE_UNKNOWN_ITEMS` 时，虚拟 Key 跨号迁移遇到五类不可原样重放的历史项（非规范/未完成 `web_search_call`、`mcp_*`/`file_search_call`/`code_interpreter_call`/`computer_call*`/`local_shell_call*` 等工具记录、带未知内容块或原账号私有 `file_id` 的消息与工具输出、未完成或格式不支持的 `image_generation_call`、以及其他未知新 `type`）会先递归剥离密文/签名/`file_id`/容器及审批绑定字段并做长度截断，再转为明确标注的只读历史说明消息带往备卡，不静默丢弃历史、不重放副作用；压缩块、未解析 `item_reference` 和不合法的 Codex 客户端工具项仍保持严格拦截。设为 `false` 可恢复全部五类严格拦截。
 
 原生 Responses WebSocket 使用同连接历史。旧 ID 缺少对应的完整历史、允许换卡且有备选、尚未输出时，原卡额度耗尽、订阅过期、账号或模型不可用、租约冷却会触发 `400 previous_response_not_found` 错误帧，支持的客户端可以补发。不会把一次成功的增量续聊当成完整历史，也不在已输出后重放。
 

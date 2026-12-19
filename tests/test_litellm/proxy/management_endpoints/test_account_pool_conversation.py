@@ -1180,10 +1180,14 @@ async def test_codex_recovery_unresolved_input_diagnosis_is_redacted(degraded, m
         str(second): RoutingSnapshot(quota_switch_project=True),
     })
     warnings = []
+    monkeypatch.setenv("ACCOUNT_POOL_CONVERSATION_DEGRADE_UNKNOWN_ITEMS", "false")
     monkeypatch.setattr(verbose_proxy_logger, "warning", lambda fmt, *args: warnings.append(fmt % args))
     marker = ResponsesAPIRequestUtils._wrap_encrypted_content_with_model_id("private-body", str(first))
-    for kind, detail in (("compaction", "compaction_miss"), ("item_reference", "item_reference"),
-                         ("private_body", "unknown_item")):
+    for kind, detail, expected_type, expected_sub in (
+        ("compaction", "compaction_miss", "compaction", "compaction_miss"),
+        ("item_reference", "item_reference", "item_reference", "item_reference"),
+        ("private_body", "unknown_item", "other", "unknown_custom_type"),
+    ):
         payload = {"model": "shared", "input": [
             {"role": "user", "content": "private-body"}, {"type": "reasoning", "encrypted_content": marker},
             {"type": kind, "id": "private-body", "encrypted_content": marker},
@@ -1191,9 +1195,13 @@ async def test_codex_recovery_unresolved_input_diagnosis_is_redacted(degraded, m
         conversation = await Conversation.start(router, payload)
         with pytest.raises(ConversationUnavailableError) as failure:
             conversation.preempt(router, payload)
-        assert str(failure.value.code) == "503"
-        assert "phase=preempt reason=unsupported_input" in warnings[-1]
-        assert f"input_index=2 detail={detail}" in warnings[-1]
+        assert str(failure.value.code) == "422"
+        assert failure.value.headers.get("x-account-pool-retryable") == "false"
+        assert "phase=preempt reason=unsupported_input origin_reason=quota_exhausted" in warnings[-1]
+        assert (
+            f"input_index=2 detail={detail} item_type={expected_type} sub_reason={expected_sub}"
+            in warnings[-1]
+        )
         assert all(secret not in str(warnings) + str(failure.value) for secret in ("private-body", "private_body", marker))
 
 
@@ -1826,8 +1834,9 @@ async def test_completed_search_history_crosses_codex_cards_without_reexecuting_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("completed,backup_supports_search", [(False, True), (True, False)])
 async def test_does_not_send_incomplete_or_unrecognized_search_history_to_backup(
-    degraded, completed, backup_supports_search,
+    degraded, monkeypatch, completed, backup_supports_search,
 ):
+    monkeypatch.setenv("ACCOUNT_POOL_CONVERSATION_DEGRADE_UNKNOWN_ITEMS", "false")
     router, (first, second) = degraded
     snapshots.replace({
         str(first): RoutingSnapshot(quota_switch_project=True, web_search_history=True),
@@ -1850,6 +1859,152 @@ async def test_does_not_send_incomplete_or_unrecognized_search_history_to_backup
             ],
         )
     assert seen == [str(first)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item,expected_marker,forbidden", [
+    (
+        {"type": "web_search_call", "id": "custom_ws", "status": "searching", "extra_meta": "v1",
+         "action": {"type": "search", "query": "weather"}},
+        "Prior web search record [incomplete]",
+        (),
+    ),
+    (
+        {"type": "mcp_call", "id": "mc_1", "status": "completed", "server_label": "docs",
+         "name": "lookup", "output": "ok", "approval_response_id": "apr_secret", "container_id": "ctr_secret"},
+        "Prior historical tool record",
+        ("apr_secret", "ctr_secret"),
+    ),
+    (
+        {"type": "mcp_approval_request", "id": "mr_1", "server_label": "ops", "name": "deploy",
+         "encrypted_content": "enc_secret"},
+        "incomplete/detached from original account",
+        ("enc_secret",),
+    ),
+    (
+        {"type": "file_search_call", "id": "fs_1", "status": "completed", "queries": ["roadmap"]},
+        "Prior historical tool record",
+        (),
+    ),
+    (
+        {"type": "code_interpreter_call", "id": "ci_1", "status": "completed", "container_id": "ctr_1",
+         "code": "print(1)"},
+        "Prior historical tool record",
+        ("ctr_1",),
+    ),
+    (
+        {"type": "computer_call", "id": "cc_1", "status": "in_progress", "action": {"type": "click"}},
+        "incomplete/detached from original account",
+        (),
+    ),
+    (
+        {"type": "local_shell_call", "id": "ls_1", "status": "completed", "action": {"command": ["echo", "hi"]}},
+        "Prior historical tool record",
+        (),
+    ),
+    (
+        {"role": "user", "content": [
+            {"type": "input_text", "text": "See file"},
+            {"type": "input_file", "file_id": "file-orig-secret", "filename": "report.pdf"},
+            {"type": "custom_widget", "text": "widget readable text", "signature": "sig_secret"},
+        ]},
+        "file_id omitted during cross-account switch",
+        ("file-orig-secret", "sig_secret"),
+    ),
+    (
+        {"type": "image_generation_call", "id": "ig_1", "status": "in_progress",
+         "revised_prompt": "a cat", "result": "base64-not-valid", "encrypted_content": "enc_img"},
+        "Prior image-generation record",
+        ("base64-not-valid", "enc_img"),
+    ),
+    (
+        {"type": "future_client_widget", "id": "fw_1", "payload": "x" * 12000,
+         "encrypted_content": "enc_future", "thought_signature": "ts_future"},
+        "...[truncated]",
+        ("enc_future", "ts_future"),
+    ),
+])
+async def test_degrade_unknown_items_allows_safe_cross_account_preempt(
+    degraded, monkeypatch, item, expected_marker, forbidden,
+):
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation, verbose_proxy_logger
+
+    router, (first, second) = degraded
+    snapshots.replace({
+        str(first): RoutingSnapshot(quota_switch_project=True, quota=RoutingQuota(remaining_percent=0, observed_at=now_utc())),
+        str(second): RoutingSnapshot(quota_switch_project=True),
+    })
+    infos = []
+    monkeypatch.setattr(verbose_proxy_logger, "info", lambda fmt, *args: infos.append(fmt % args))
+    marker = ResponsesAPIRequestUtils._wrap_encrypted_content_with_model_id("opaque", str(first))
+    payload = {
+        "model": "shared",
+        "input": [{"role": "user", "content": "Start"}, {"type": "reasoning", "encrypted_content": marker}, item],
+        "store": False,
+    }
+    conversation = await Conversation.start(router, payload)
+    rebuilt = conversation.preempt(router, payload)
+    assert rebuilt is not None
+    serialized = str(rebuilt["input"])
+    assert expected_marker in serialized
+    assert all(secret not in serialized for secret in forbidden)
+    assert "future_client_widget" not in " ".join(infos)
+    assert any("degraded unsupported items" in line for line in infos)
+
+
+@pytest.mark.asyncio
+async def test_degrade_unknown_content_inside_tool_output_preserves_pairing(degraded):
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    router, (first, second) = degraded
+    snapshots.replace({
+        str(first): RoutingSnapshot(quota_switch_project=True, quota=RoutingQuota(remaining_percent=0, observed_at=now_utc())),
+        str(second): RoutingSnapshot(quota_switch_project=True),
+    })
+    marker = ResponsesAPIRequestUtils._wrap_encrypted_content_with_model_id("opaque", str(first))
+    payload = {
+        "model": "shared",
+        "input": [
+            {"role": "user", "content": "Read attachment"},
+            {"type": "reasoning", "encrypted_content": marker},
+            {"type": "function_call", "call_id": "call_1", "name": "read_doc", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": [
+                {"type": "input_file", "file_id": "file-tool-secret", "filename": "spec.pdf"},
+                {"type": "unknown_output_block", "text": "summary line"},
+            ]},
+        ],
+        "tools": [{"type": "function", "name": "read_doc"}],
+        "store": False,
+    }
+    conversation = await Conversation.start(router, payload)
+    rebuilt = conversation.preempt(router, payload)
+    assert rebuilt is not None
+    serialized = str(rebuilt["input"])
+    assert "file-tool-secret" not in serialized
+    assert "summary line" in serialized
+    assert "call_1" in serialized
+
+
+@pytest.mark.asyncio
+async def test_degrade_never_bypasses_compaction_item_reference_or_card_key(degraded):
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+
+    router, (first, second) = degraded
+    snapshots.replace({
+        str(first): RoutingSnapshot(quota_switch_project=True, quota=RoutingQuota(remaining_percent=0, observed_at=now_utc())),
+        str(second): RoutingSnapshot(quota_switch_project=True),
+    })
+    marker = ResponsesAPIRequestUtils._wrap_encrypted_content_with_model_id("opaque", str(first))
+    for bad in (
+        {"type": "compaction", "encrypted_content": marker},
+        {"type": "item_reference", "id": "msg_missing"},
+    ):
+        payload = {"model": "shared", "input": [{"role": "user", "content": "Hi"}, {"type": "reasoning", "encrypted_content": marker}, bad]}
+        conversation = await Conversation.start(router, payload)
+        with pytest.raises(ConversationUnavailableError) as failure:
+            conversation.preempt(router, payload)
+        assert str(failure.value.code) == "422"
+        assert failure.value.headers.get("x-account-pool-retryable") == "false"
 
 
 @pytest.mark.asyncio
