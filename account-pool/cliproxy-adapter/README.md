@@ -107,7 +107,7 @@ python -m account_pool.runtime_maintenance CARD_UUID --image ghcr.io/vvv-345/lit
 
 Codex 新增 `identity_fingerprint_mode=managed`，默认仍为 off。当前钉点上的 device、session、full 仍会改写请求标识：device 改安装标识，session 再改会话和对话标识，full 再改缓存、线程、回合、窗口和请求标识。新卡用 managed。managed 为每个认证文件及账号主体独立持久化 UUIDv4，令牌刷新、代理变化和进程重启不更换它。不同账号、API key 或上游地址使用不同范围，坏档案或无法确定 OAuth 主体时拒绝请求，不悄悄生成替代身份
 
-HTTP、SSE、compact、WebSocket 和通用请求入口复用同一身份处理。只改已知安装字段，不扫描业务对象、工具或密文历史。standalone API-key 图片和音频请求不注入 Codex 安装字段。`identity_confuse` 继续使用已有显式开关，同时开启时安装字段以 managed 为准，缓存映射仍遵循原开关
+HTTP、SSE、compact、WebSocket 和通用请求入口复用同一身份处理。只改已知安装字段，不扫描业务对象、工具或密文历史。standalone API-key 图片和音频请求不注入 Codex 安装字段。CLIProxyAPI v8.1.32 已移除 `codex.identity-confuse`（同步 YAML 时自动剥离，`CodexPolicy.identity_confuse` 保留用于数据库与接口兼容），同时显式启用 `model-level-cooling`、`orphan-delegation-compatibility`、`response-compression.enabled=false`、`kv-store.sync-mode=batch`、`shutdown-timeout=15` 与 `tls-handshake-timeout-seconds=20`
 
 Manager 在任何运行时写操作前检查受管理鉴权保护的 `GET /v0/management/codex/managed-identity`，严格要求 `supported=true, version=1`。旧镜像保存 managed 会明确报告未生效，不假装支持。已有卡片不会自动迁移或开启
 

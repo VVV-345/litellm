@@ -23,7 +23,7 @@ from account_pool.oauth_browser import (
 def oauth_browser_relay_token(manager_token: str, session_id: UUID) -> str:
     return hmac.new(
         manager_token.encode("utf-8"),
-        f"oauth-browser-relay:{session_id.hex}".encode("utf-8"),
+        f"oauth-browser-relay:{session_id.hex}".encode(),
         hashlib.sha256,
     ).hexdigest()
 
@@ -49,6 +49,11 @@ def render_cli_proxy_config(management_key: str, gateway_key: str, *, proxy_url:
         "transient-error-cooldown-seconds": 1,
         "streaming": {"bootstrap-retries": 0},
         "quota-exceeded": {"switch-project": False, "switch-preview-model": False},
+        # v8 默认开启响应压缩，网关侧显式关闭以避免流式首帧缓冲与额外 CPU 开销。
+        "response-compression": {"enabled": False},
+        "kv-store": {"sync-mode": "batch"},
+        "shutdown-timeout": 15,
+        "tls-handshake-timeout-seconds": 20,
         "proxy-url": proxy_url,
         "ws-auth": True,
         "plugins": {"enabled": False, "dir": "/data/plugins"},

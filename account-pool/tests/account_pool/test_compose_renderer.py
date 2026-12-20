@@ -74,6 +74,11 @@ def test_renderer_generates_private_management_and_gateway_configuration() -> No
     assert rendered["max-retry-credentials"] == 1
     assert rendered["max-retry-interval"] == 0
     assert rendered["streaming"] == {"bootstrap-retries": 0}
+    assert rendered["quota-exceeded"] == {"switch-project": False, "switch-preview-model": False}
+    assert rendered["response-compression"] == {"enabled": False}
+    assert rendered["kv-store"] == {"sync-mode": "batch"}
+    assert rendered["shutdown-timeout"] == 15
+    assert rendered["tls-handshake-timeout-seconds"] == 20
 
 
 def test_renderer_writes_selected_proxy_to_initial_configuration() -> None:

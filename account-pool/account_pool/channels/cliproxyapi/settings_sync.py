@@ -189,9 +189,10 @@ def _policy_yaml_document(
         **(
             {
                 "codex": {
-                    **codex_section,
+                    **_cleaned_codex_section(codex_section),
                     "stream-bootstrap-buffering": False,
-                    "identity-confuse": codex.identity_confuse,
+                    "model-level-cooling": True,
+                    "orphan-delegation-compatibility": True,
                     "disable-codex-cloaking": codex.disable_codex_cloaking,
                 }
             }
@@ -216,6 +217,11 @@ def _yaml_section(document: Mapping[str, object], key: str) -> Mapping[str, obje
     return value if isinstance(value, dict) else {}
 
 
+def _cleaned_codex_section(section: Mapping[str, object]) -> dict[str, object]:
+    """移除 CLIProxyAPI v8.1.32 已废弃的 codex.identity-confuse 字段。"""
+    return {key: value for key, value in section.items() if key != "identity-confuse"}
+
+
 def _gateway_retry_settings(document: Mapping[str, object], supplier: SupplierKind) -> dict[str, object]:
     codex: Final = supplier == SupplierKind.OPENAI_CODEX
     return {
@@ -226,12 +232,28 @@ def _gateway_retry_settings(document: Mapping[str, object], supplier: SupplierKi
         "transient-error-cooldown-seconds": 1,
         # LiteLLM 号池适配层统一执行卡片重试策略，供应商侧不再重试或缓冲首帧。
         "streaming": {**_yaml_section(document, "streaming"), "bootstrap-retries": 0},
-        **({"codex": {**_yaml_section(document, "codex"), "stream-bootstrap-buffering": False}} if codex else {}),
+        **(
+            {
+                "codex": {
+                    **_cleaned_codex_section(_yaml_section(document, "codex")),
+                    "stream-bootstrap-buffering": False,
+                    "model-level-cooling": True,
+                    "orphan-delegation-compatibility": True,
+                }
+            }
+            if codex
+            else {}
+        ),
         "quota-exceeded": {
             **_yaml_section(document, "quota-exceeded"),
             "switch-project": False,
             "switch-preview-model": False,
         },
+        # v8 默认开启响应压缩，网关侧显式关闭以避免流式首帧缓冲与额外 CPU 开销。
+        "response-compression": {**_yaml_section(document, "response-compression"), "enabled": False},
+        "kv-store": {**_yaml_section(document, "kv-store"), "sync-mode": "batch"},
+        "shutdown-timeout": 15,
+        "tls-handshake-timeout-seconds": 20,
     }
 
 

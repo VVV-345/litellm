@@ -5,7 +5,7 @@
 | 供应商 | 当前通道和凭据 | 专属配置及处理边界 |
 | --- | --- | --- |
 | OpenAI-compatible | 独立 openai_compatible 通道 | API Base、请求头和 Key 留在原通道，通用卡片设置由网关执行，不写入 CLIProxyAPI |
-| Codex | CLIProxyAPI OAuth | managed 安装身份、旧指纹模式、CLI-only、identity-confuse、disable-codex-cloaking |
+| Codex | CLIProxyAPI OAuth | managed 安装身份、旧指纹模式、CLI-only、disable-codex-cloaking、model-level-cooling、orphan-delegation-compatibility（v8.1.32 已移除 `codex.identity-confuse`，同步时自动剥离；`CodexPolicy.identity_confuse` 仅保留作 DB/API 兼容） |
 | Claude | CLIProxyAPI OAuth | fingerprint_profile、cloak_mode、rebuild_mid_system_message；补丁修复属性热更新与重载同步 |
 | Antigravity | CLIProxyAPI OAuth | antigravity.sensitive-words、签名缓存和严格校验开关，继续由原执行器与热重载消费 |
 | Kimi | CLIProxyAPI device code | fingerprint_profile 只影响 Claude Messages 请求路径；设备 ID 仍由原认证流程维护 |

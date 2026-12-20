@@ -1788,7 +1788,8 @@ async def test_apply_policy_syncs_yaml_settings_without_an_auth_file() -> None:
     assert document["codex"] == {
         "keep": "unchanged",
         "stream-bootstrap-buffering": False,
-        "identity-confuse": True,
+        "model-level-cooling": True,
+        "orphan-delegation-compatibility": True,
         "disable-codex-cloaking": True,
     }
     assert document["xai"] == {"api-key": [{"api-key": "hidden"}], "inject-x-search": True}
@@ -1844,7 +1845,8 @@ async def test_apply_codex_policy_syncs_auth_file_metadata_and_yaml_settings() -
     assert yaml.safe_load(config.content)["codex"] == {
         "keep": "unchanged",
         "stream-bootstrap-buffering": False,
-        "identity-confuse": True,
+        "model-level-cooling": True,
+        "orphan-delegation-compatibility": True,
         "disable-codex-cloaking": True,
     }
 
@@ -1911,10 +1913,16 @@ async def test_managed_identity_and_confusion_sync_only_after_runtime_capability
         request for request in requests if request.method == "PUT" and request.url.path.endswith("/config.yaml")
     )
     document = yaml.safe_load(config.content)
-    assert document["codex"]["identity-confuse"] is True
+    assert "identity-confuse" not in document["codex"]
+    assert document["codex"]["model-level-cooling"] is True
+    assert document["codex"]["orphan-delegation-compatibility"] is True
     assert document["codex"]["keep"] == "preserved"
     assert document["routing"]["session-affinity"] is True
     assert document["request-retry"] == 0
+    assert document["response-compression"] == {"enabled": False}
+    assert document["kv-store"] == {"sync-mode": "batch"}
+    assert document["shutdown-timeout"] == 15
+    assert document["tls-handshake-timeout-seconds"] == 20
 
 
 @pytest.mark.asyncio
@@ -1984,12 +1992,18 @@ async def test_omitted_provider_policy_writes_that_suppliers_safe_defaults() -> 
     assert codex_auth["codex_cli_only_allow_app_server"] is False
     assert codex_auth["request_retry"] == 0
     assert codex_yaml["codex"]["keep"] == "kept"
-    assert codex_yaml["codex"]["identity-confuse"] is False
+    assert "identity-confuse" not in codex_yaml["codex"]
     assert codex_yaml["codex"]["disable-codex-cloaking"] is False
     assert codex_yaml["codex"]["stream-bootstrap-buffering"] is False
+    assert codex_yaml["codex"]["model-level-cooling"] is True
+    assert codex_yaml["codex"]["orphan-delegation-compatibility"] is True
     assert codex_yaml["xai"]["inject-x-search"] is True
     assert codex_yaml["request-retry"] == 0
     assert codex_yaml["max-retry-credentials"] == 1
+    assert codex_yaml["response-compression"] == {"enabled": False}
+    assert codex_yaml["kv-store"] == {"sync-mode": "batch"}
+    assert codex_yaml["shutdown-timeout"] == 15
+    assert codex_yaml["tls-handshake-timeout-seconds"] == 20
 
     claude_auth, _ = await synced(SupplierKind.ANTHROPIC_CLAUDE)
     assert claude_auth["fingerprint_profile"] == "inherit"
@@ -2075,6 +2089,10 @@ async def test_apply_policy_syncs_only_auth_file_metadata(
     assert synced["request-retry"] == 0
     assert synced["streaming"]["bootstrap-retries"] == 0
     assert synced["transient-error-cooldown-seconds"] == 1
+    assert synced["response-compression"] == {"enabled": False}
+    assert synced["kv-store"] == {"sync-mode": "batch"}
+    assert synced["shutdown-timeout"] == 15
+    assert synced["tls-handshake-timeout-seconds"] == 20
 
 
 @pytest.mark.asyncio
@@ -2112,8 +2130,15 @@ async def test_settings_and_policy_preserve_single_retry_owner(supplier: Supplie
         assert document["max-retry-interval"] == 0
         assert document["streaming"] == {"bootstrap-retries": 0, "keepalive-seconds": 10}
         assert document["quota-exceeded"] == {"switch-project": False, "switch-preview-model": False}
+        assert document["response-compression"] == {"enabled": False}
+        assert document["kv-store"] == {"sync-mode": "batch"}
+        assert document["shutdown-timeout"] == 15
+        assert document["tls-handshake-timeout-seconds"] == 20
         if supplier == SupplierKind.OPENAI_CODEX:
+            assert "identity-confuse" not in document["codex"]
             assert document["codex"]["stream-bootstrap-buffering"] is False
+            assert document["codex"]["model-level-cooling"] is True
+            assert document["codex"]["orphan-delegation-compatibility"] is True
     assert len(patches) == 2
     assert all(patch["request_retry"] == 0 for patch in patches)
 
