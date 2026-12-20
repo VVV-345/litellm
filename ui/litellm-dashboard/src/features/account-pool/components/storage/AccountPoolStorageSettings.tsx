@@ -1,9 +1,10 @@
 /** 本文件提供侧边栏「存储空间」设置页，展示项目、日志、卡片与数据库占用并提供受控清理操作。 */
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
 import {
   AlertTriangle,
   Database,
@@ -17,6 +18,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import CopyButton from "@/components/shared/CopyButton";
+import { DataTable, DataTableSortHeader } from "@/components/shared/DataTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -49,8 +51,10 @@ import {
   clearAccountPoolManagerLogs,
   getAccountPoolStorageUsage,
   type AccountPoolCleanupTarget,
+  type AccountPoolStorageCardItem,
   type AccountPoolStorageSummaryCategory,
   type AccountPoolStorageUsage,
+  type AccountPoolStorageUsageItem,
 } from "../../api/AccountPoolStorageApi";
 import { accountPoolQueryKeys } from "../../hooks/accountPoolQueryKeys";
 import { formatDateTime } from "../../utils/AccountPoolFormatters";
@@ -218,6 +222,118 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
     }
   };
 
+  const usage = storageQuery.data ?? null;
+  const shareWidth = usage ? Math.max(0, Math.min(100, usage.disk.project_share_percent)) : 0;
+  const categories = usage?.categories ?? [];
+  const cards = useMemo(() => usage?.cards ?? [], [usage?.cards]);
+  const storageItems = useMemo(() => usage?.items ?? [], [usage?.items]);
+  const cardColumns = useMemo<ColumnDef<AccountPoolStorageCardItem>[]>(
+    () => [
+      {
+        accessorKey: "name",
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colCard")} />,
+        cell: ({ row }) => <span className="font-medium text-foreground">{row.original.name}</span>,
+      },
+      {
+        accessorKey: "provider",
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colProvider")} />,
+        cell: ({ row }) => <span className="font-mono text-xs text-muted-foreground">{row.original.provider}</span>,
+      },
+      {
+        accessorKey: "status",
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colStatus")} />,
+        cell: ({ row }) => (
+          <Badge variant="outline" className="font-mono text-xs">
+            {row.original.status}
+          </Badge>
+        ),
+      },
+      {
+        accessorKey: "bytes",
+        meta: { numeric: true },
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colSize")} />,
+        cell: ({ row }) => (
+          <span className="font-mono tabular-nums text-foreground">{formatStorageBytes(row.original.bytes)}</span>
+        ),
+      },
+      {
+        accessorKey: "file_count",
+        meta: { numeric: true },
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colFiles")} />,
+        cell: ({ row }) => (
+          <span className="font-mono tabular-nums text-muted-foreground">
+            {formatNumber(row.original.file_count, locale)}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "share_percent",
+        meta: { numeric: true },
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colShare")} />,
+        cell: ({ row }) => (
+          <span className="font-mono tabular-nums text-muted-foreground">
+            {row.original.share_percent.toFixed(1)}%
+          </span>
+        ),
+      },
+    ],
+    [locale, t],
+  );
+  const itemColumns = useMemo<ColumnDef<AccountPoolStorageUsageItem>[]>(
+    () => [
+      {
+        accessorKey: "label",
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colItem")} />,
+        cell: ({ row }) => (
+          <span className="inline-flex items-center gap-1.5 font-mono text-xs text-foreground">
+            <span>{row.original.label}</span>
+            <CopyButton value={row.original.label} label={t("storageSettings.copyItem", { label: row.original.label })} />
+          </span>
+        ),
+      },
+      {
+        accessorKey: "category",
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colCategory")} />,
+        cell: ({ row }) => (
+          <Badge variant="secondary">
+            {SUMMARY_KEYS.has(row.original.category)
+              ? t(`storageSettings.category.${row.original.category}`)
+              : row.original.category}
+          </Badge>
+        ),
+      },
+      {
+        accessorKey: "bytes",
+        meta: { numeric: true },
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colSize")} />,
+        cell: ({ row }) => (
+          <span className="font-mono tabular-nums text-foreground">{formatStorageBytes(row.original.bytes)}</span>
+        ),
+      },
+      {
+        accessorKey: "file_count",
+        meta: { numeric: true },
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colFiles")} />,
+        cell: ({ row }) => (
+          <span className="font-mono tabular-nums text-muted-foreground">
+            {formatNumber(row.original.file_count, locale)}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "share_percent",
+        meta: { numeric: true },
+        header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colShare")} />,
+        cell: ({ row }) => (
+          <span className="font-mono tabular-nums text-muted-foreground">
+            {row.original.share_percent.toFixed(1)}%
+          </span>
+        ),
+      },
+    ],
+    [locale, t],
+  );
+
   if (!authorized) {
     return (
       <div className="mx-auto max-w-5xl p-6">
@@ -230,10 +346,6 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
     );
   }
 
-  const usage = storageQuery.data ?? null;
-  const shareWidth = usage ? Math.max(0, Math.min(100, usage.disk.project_share_percent)) : 0;
-  const categories = usage?.categories ?? [];
-  const cards = usage?.cards ?? [];
   const cleanableMap = new Map((usage?.cleanable ?? []).map((item) => [item.key, item]));
   const oauthTemp = cleanableMap.get("oauth_browser_temp");
   const rollouts = cleanableMap.get("runtime_rollouts");
@@ -543,46 +655,17 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
           </Link>
         </CardHeader>
         <CardContent>
-          {cards.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t("storageSettings.noCards")}</p>
-          ) : (
-            <div className="scroll-fade-e max-h-[55dvh] overflow-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="sticky top-0 z-chrome border-b bg-card/95 text-xs text-muted-foreground backdrop-blur-xs">
-                  <tr>
-                    <th className="py-2 pr-4 font-medium">{t("storageSettings.colCard")}</th>
-                    <th className="py-2 pr-4 font-medium">{t("storageSettings.colProvider")}</th>
-                    <th className="py-2 pr-4 font-medium">{t("storageSettings.colStatus")}</th>
-                    <th className="py-2 pr-4 text-right font-medium">{t("storageSettings.colSize")}</th>
-                    <th className="py-2 pr-4 text-right font-medium">{t("storageSettings.colFiles")}</th>
-                    <th className="py-2 text-right font-medium">{t("storageSettings.colShare")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {cards.map((card) => (
-                    <tr key={card.card_id}>
-                      <td className="py-2.5 pr-4 font-medium text-foreground">{card.name}</td>
-                      <td className="py-2.5 pr-4 font-mono text-xs text-muted-foreground">{card.provider}</td>
-                      <td className="py-2.5 pr-4">
-                        <Badge variant="outline" className="font-mono text-xs">
-                          {card.status}
-                        </Badge>
-                      </td>
-                      <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-foreground">
-                        {formatStorageBytes(card.bytes)}
-                      </td>
-                      <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-muted-foreground">
-                        {formatNumber(card.file_count, locale)}
-                      </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums text-muted-foreground">
-                        {card.share_percent.toFixed(1)}%
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <DataTable
+            data={cards}
+            columns={cardColumns}
+            getRowId={(row) => row.card_id}
+            size="compact"
+            sortingMode="client"
+            defaultSorting={[{ id: "bytes", desc: true }]}
+            paginationMode="none"
+            maxBodyHeight="55dvh"
+            noDataMessage={t("storageSettings.noCards")}
+          />
         </CardContent>
       </Card>
 
@@ -592,47 +675,17 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
           <CardDescription>{t("storageSettings.itemsDesc")}</CardDescription>
         </CardHeader>
         <CardContent>
-          {!usage || usage.items.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t("storageSettings.emptyItems")}</p>
-          ) : (
-            <div className="scroll-fade-e max-h-[55dvh] overflow-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="sticky top-0 z-chrome border-b bg-card/95 text-xs text-muted-foreground backdrop-blur-xs">
-                  <tr>
-                    <th className="py-2 pr-4 font-medium">{t("storageSettings.colItem")}</th>
-                    <th className="py-2 pr-4 font-medium">{t("storageSettings.colCategory")}</th>
-                    <th className="py-2 pr-4 text-right font-medium">{t("storageSettings.colSize")}</th>
-                    <th className="py-2 pr-4 text-right font-medium">{t("storageSettings.colFiles")}</th>
-                    <th className="py-2 text-right font-medium">{t("storageSettings.colShare")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {usage.items.map((item) => (
-                    <tr key={item.key}>
-                      <td className="py-2.5 pr-4 font-mono text-xs text-foreground">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span>{item.label}</span>
-                          <CopyButton value={item.label} label={t("storageSettings.copyItem", { label: item.label })} />
-                        </span>
-                      </td>
-                      <td className="py-2.5 pr-4">
-                        <Badge variant="secondary">{categoryLabel(item.category)}</Badge>
-                      </td>
-                      <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-foreground">
-                        {formatStorageBytes(item.bytes)}
-                      </td>
-                      <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-muted-foreground">
-                        {formatNumber(item.file_count, locale)}
-                      </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums text-muted-foreground">
-                        {item.share_percent.toFixed(1)}%
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <DataTable
+            data={storageItems}
+            columns={itemColumns}
+            getRowId={(row) => row.key}
+            size="compact"
+            sortingMode="client"
+            defaultSorting={[{ id: "bytes", desc: true }]}
+            paginationMode="none"
+            maxBodyHeight="55dvh"
+            noDataMessage={t("storageSettings.emptyItems")}
+          />
         </CardContent>
       </Card>
 

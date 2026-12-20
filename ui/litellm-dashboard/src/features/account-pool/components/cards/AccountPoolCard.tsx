@@ -20,6 +20,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
+import { SimpleTooltip } from "@/components/ui/tooltip";
 import { pageHref } from "@/utils/migratedPages";
 
 import {
@@ -375,77 +376,83 @@ const AccountPoolCardComponent = ({
           </div>
           <div className="flex flex-wrap justify-between gap-0.5 rounded-lg border border-border/60 bg-muted/25 p-0.5 @max-sm/card:w-full">
             {onRefresh && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => onRefresh(environment)}
-                disabled={disabled || refreshing}
-                aria-label={`${t("accountPool.refresh")} ${environment.name}`}
-                title={t("accountPool.refresh")}
-              >
-                <RefreshCw className={refreshing ? "animate-spin" : undefined} />
-              </Button>
+              <SimpleTooltip content={t("accountPool.refresh")}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => onRefresh(environment)}
+                  disabled={disabled || refreshing}
+                  aria-label={`${t("accountPool.refresh")} ${environment.name}`}
+                >
+                  <RefreshCw className={refreshing ? "animate-spin" : undefined} />
+                </Button>
+              </SimpleTooltip>
             )}
             {onTest && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => onTest(environment)}
-                disabled={disabled || !environment.enabled || usableModels.length === 0}
-                aria-label={t("accountPool.modelTest.title", { name: environment.name })}
-                title={t("accountPool.modelTest.short")}
-              >
-                <PlugZap />
-              </Button>
+              <SimpleTooltip content={t("accountPool.modelTest.short")}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => onTest(environment)}
+                  disabled={disabled || !environment.enabled || usableModels.length === 0}
+                  aria-label={t("accountPool.modelTest.title", { name: environment.name })}
+                >
+                  <PlugZap />
+                </Button>
+              </SimpleTooltip>
             )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => onManageKey(environment)}
-              disabled={disabled}
-              aria-label={t("accountPool.keys.manage", { name: environment.name })}
-              title={t("accountPool.keys.manageShort")}
-            >
-              <KeyRound />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => onConfigure(environment)}
-              disabled={disabled || !canConfigureEnvironment(environment)}
-              aria-label={t("accountPool.configureEnvironment", { name: environment.name })}
-              title={t("accountPool.configure")}
-            >
-              <Settings2 />
-            </Button>
-            {onEditPolicy && (
+            <SimpleTooltip content={t("accountPool.keys.manageShort")}>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                onClick={() => onEditPolicy(environment)}
+                onClick={() => onManageKey(environment)}
                 disabled={disabled}
-                aria-label={t("accountPool.policy.manage", { name: environment.name })}
-                title={t("accountPool.policy.manageShort")}
+                aria-label={t("accountPool.keys.manage", { name: environment.name })}
               >
-                <SlidersHorizontal />
+                <KeyRound />
               </Button>
+            </SimpleTooltip>
+            <SimpleTooltip content={t("accountPool.configure")}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => onConfigure(environment)}
+                disabled={disabled || !canConfigureEnvironment(environment)}
+                aria-label={t("accountPool.configureEnvironment", { name: environment.name })}
+              >
+                <Settings2 />
+              </Button>
+            </SimpleTooltip>
+            {onEditPolicy && (
+              <SimpleTooltip content={t("accountPool.policy.manageShort")}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => onEditPolicy(environment)}
+                  disabled={disabled}
+                  aria-label={t("accountPool.policy.manage", { name: environment.name })}
+                >
+                  <SlidersHorizontal />
+                </Button>
+              </SimpleTooltip>
             )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => onDelete(environment)}
-              disabled={disabled || !canDeleteEnvironment(environment)}
-              aria-label={t("accountPool.deleteEnvironment", { name: environment.name })}
-              title={t("accountPool.delete")}
-            >
-              <Trash2 />
-            </Button>
+            <SimpleTooltip content={t("accountPool.delete")}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => onDelete(environment)}
+                disabled={disabled || !canDeleteEnvironment(environment)}
+                aria-label={t("accountPool.deleteEnvironment", { name: environment.name })}
+              >
+                <Trash2 />
+              </Button>
+            </SimpleTooltip>
           </div>
         </div>
       </CardHeader>
