@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useEffect, useMemo, useState } from "react";
-import { v4 as uuidv4 } from "uuid";
+import { createUuid } from "@/lib/randomId";
 import ChatImageUpload from "../chat_ui/ChatImageUpload";
 import { createChatDisplayMessage, createChatMultimodalMessage } from "../chat_ui/ChatImageUtils";
 import type { TokenUsage } from "@/components/chat_ui/ResponseMetrics";
@@ -525,7 +525,7 @@ export default function CompareUI({ accessToken, disabledPersonalKeyCreation }: 
       }
     >();
     targetComparisons.forEach((comparison) => {
-      const traceId = comparison.traceId ?? uuidv4();
+      const traceId = comparison.traceId ?? createUuid();
       const apiChatHistory = [
         ...comparison.messages.map(({ role, content }) => ({
           role,

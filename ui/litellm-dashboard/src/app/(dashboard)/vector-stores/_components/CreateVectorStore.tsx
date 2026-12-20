@@ -1,7 +1,7 @@
 import React, { useId, useState } from "react";
 import { toast } from "@/lib/toast";
 import { CircleCheck, CircleHelp, Inbox, X } from "lucide-react";
-import { v4 as uuidv4 } from "uuid";
+import { createUuid } from "@/lib/randomId";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/shared/Alert";
 import { ragIngestCall } from "@/components/networking";
 import { DocumentUpload, RAGIngestResponse } from "@/components/vector_store_management/types";
@@ -119,7 +119,7 @@ const CreateVectorStore: React.FC<CreateVectorStoreProps> = ({ accessToken, onSu
 
   const handleAddDocuments = (files: readonly File[]) => {
     const accepted: DocumentUpload[] = files.filter(isSupportedDocument).map((file) => ({
-      uid: uuidv4(),
+      uid: createUuid(),
       name: file.name,
       status: "done",
       size: file.size,

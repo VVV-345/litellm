@@ -20,7 +20,7 @@ const deleteMock = vi.fn();
 const putMock = vi.fn();
 const getMock = vi.fn();
 
-vi.mock("uuid", () => ({ v4: () => "operation-123" }));
+vi.mock("@/lib/randomId", () => ({ createUuid: () => "operation-123" }));
 
 vi.mock("@/components/networking", () => ({
   apiClient: {

@@ -23,7 +23,7 @@ import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { coy } from "react-syntax-highlighter/dist/esm/styles/prism";
 
 import { useSyntaxTheme } from "@/hooks/useSyntaxTheme";
-import { v4 as uuidv4 } from "uuid";
+import { createUuid } from "@/lib/randomId";
 import useCan from "@/app/(dashboard)/hooks/useCan";
 import GuardrailSelector from "@/components/guardrails/GuardrailSelector";
 import PolicySelector from "@/components/policies/PolicySelector";
@@ -828,7 +828,7 @@ const ChatUI: React.FC<ChatUIProps> = ({
     }
 
     // Generate new trace ID for a new conversation or use existing one
-    const traceId = messageTraceId || uuidv4();
+    const traceId = messageTraceId || createUuid();
     if (!messageTraceId) {
       setMessageTraceId(traceId);
     }

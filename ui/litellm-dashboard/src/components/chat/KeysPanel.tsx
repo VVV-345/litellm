@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { Loader2, RefreshCw, KeyRound, Copy, Check } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CopyToClipboard } from "react-copy-to-clipboard";
+import { copyToClipboard } from "@/utils/dataUtils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -354,12 +354,17 @@ const KeysPanel: React.FC<Props> = ({ accessToken, userId, premiumUser }) => {
                 <Button variant="outline" onClick={closeModal}>
                   Close
                 </Button>
-                <CopyToClipboard text={regeneratedKey} onCopy={() => setCopied(true)}>
-                  <Button>
-                    {copied ? <Check className="h-4 w-4 mr-1.5" /> : <Copy className="h-4 w-4 mr-1.5" />}
-                    {copied ? "Copied" : "Copy Key"}
-                  </Button>
-                </CopyToClipboard>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    void copyToClipboard(regeneratedKey).then((ok) => {
+                      if (ok) setCopied(true);
+                    });
+                  }}
+                >
+                  {copied ? <Check className="h-4 w-4 mr-1.5" /> : <Copy className="h-4 w-4 mr-1.5" />}
+                  {copied ? "Copied" : "Copy Key"}
+                </Button>
               </>
             ) : (
               <>

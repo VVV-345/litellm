@@ -6,7 +6,7 @@ import { Check, CircleHelp, Copy, RefreshCw, TriangleAlert } from "lucide-react"
 import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useWatch } from "react-hook-form";
-import { CopyToClipboard } from "react-copy-to-clipboard";
+import { copyToClipboard } from "@/utils/dataUtils";
 import { z } from "zod/v4";
 import { KeyResponse } from "../key_team_helpers/key_list";
 import { toast } from "@/lib/toast";
@@ -283,12 +283,17 @@ export function RegenerateKeyModal({ selectedToken, visible, onClose, onKeyUpdat
               <Button variant="outline" onClick={handleClose}>
                 {t("ui.Close")}
               </Button>
-              <CopyToClipboard text={regeneratedKey} onCopy={handleCopyKey}>
-                <Button>
-                  {copied ? <Check /> : <Copy />}
-                  {copied ? t("ui.Copied") : t("ui.Copy Key")}
-                </Button>
-              </CopyToClipboard>
+              <Button
+                type="button"
+                onClick={() => {
+                  void copyToClipboard(regeneratedKey).then((ok) => {
+                    if (ok) handleCopyKey();
+                  });
+                }}
+              >
+                {copied ? <Check /> : <Copy />}
+                {copied ? t("ui.Copied") : t("ui.Copy Key")}
+              </Button>
             </>
           ) : (
             <>

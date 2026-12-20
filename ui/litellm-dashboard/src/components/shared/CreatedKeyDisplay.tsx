@@ -1,7 +1,6 @@
 import React, { useState } from "react";
-import { CopyToClipboard } from "react-copy-to-clipboard";
 import { Button } from "@/components/ui/button";
-import { toast } from "@/lib/toast";
+import { copyToClipboard } from "@/utils/dataUtils";
 
 interface CreatedKeyDisplayProps {
   apiKey: string;
@@ -16,9 +15,11 @@ const CreatedKeyDisplay: React.FC<CreatedKeyDisplayProps> = ({ apiKey }) => {
   const [visible, setVisible] = useState(false);
 
   const handleCopy = () => {
-    setCopied(true);
-    toast.success("Key copied to clipboard");
-    setTimeout(() => setCopied(false), 2000);
+    void copyToClipboard(apiKey, "Key copied to clipboard").then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
   };
 
   return (
@@ -33,9 +34,9 @@ const CreatedKeyDisplay: React.FC<CreatedKeyDisplayProps> = ({ apiKey }) => {
       </div>
       <Button type="button" variant="outline" onClick={() => setVisible(!visible)}>{visible ? "隐藏密钥" : "显示密钥"}</Button>
 
-      <CopyToClipboard text={apiKey} onCopy={handleCopy}>
-        <Button className="mt-3">{copied ? "Copied!" : "Copy Virtual Key"}</Button>
-      </CopyToClipboard>
+      <Button type="button" className="mt-3" onClick={handleCopy}>
+        {copied ? "Copied!" : "Copy Virtual Key"}
+      </Button>
     </div>
   );
 };

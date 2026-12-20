@@ -7,7 +7,7 @@ import { Download, FileText, FileWarning, Trash2, TriangleAlert, Upload } from "
 import { userCreateCall, invitationCreateCall, getProxyUISettings } from "./networking";
 import Papa from "papaparse";
 import { CheckCircleIcon, XCircleIcon, ExclamationIcon } from "@heroicons/react/outline";
-import { CopyToClipboard } from "react-copy-to-clipboard";
+import { copyToClipboard } from "@/utils/dataUtils";
 import { toast } from "@/lib/toast";
 
 interface BulkCreateUsersProps {
@@ -486,9 +486,13 @@ const BulkCreateUsersButton: React.FC<BulkCreateUsersProps> = ({
             <div className="mt-1">
               <div className="flex items-center">
                 <span className="text-xs text-muted-foreground truncate max-w-[150px]">{record.invitation_link}</span>
-                <CopyToClipboard text={record.invitation_link} onCopy={() => toast.success("Invitation link copied!")}>
-                  <button className="ml-1 text-info text-xs hover:text-info/80">{i18n.t("ui.Copy")}</button>
-                </CopyToClipboard>
+                <button
+                  type="button"
+                  className="ml-1 text-info text-xs hover:text-info/80"
+                  onClick={() => void copyToClipboard(record.invitation_link, "Invitation link copied!")}
+                >
+                  {i18n.t("ui.Copy")}
+                </button>
               </div>
             </div>
           )}

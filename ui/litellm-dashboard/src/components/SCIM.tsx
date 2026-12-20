@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import i18n from "@/i18n";
 import { z } from "zod/v4";
 import { keyCreateCall } from "./networking";
-import { CopyToClipboard } from "react-copy-to-clipboard";
+import { copyToClipboard } from "@/utils/dataUtils";
 import { CircleAlert, CirclePlus, Copy, Info, KeyRound, Link } from "lucide-react";
 import { parseErrorMessage } from "./shared/errorUtils";
 import { toast } from "@/lib/toast";
@@ -101,11 +101,13 @@ const SCIMConfig: React.FC<SCIMConfigProps> = ({ accessToken, userID, proxySetti
                 {i18n.t("ui.Use this URL in your identity provider SCIM integration settings.")}</p>
               <div className="flex items-center">
                 <Input value={scimBaseUrl} disabled={true} readOnly className="grow" />
-                <CopyToClipboard text={scimBaseUrl} onCopy={() => toast.success("URL copied to clipboard")}>
-                  <Button type="button" className="ml-2 flex items-center">
-                    <Copy />
-                    {i18n.t("ui.Copy")}</Button>
-                </CopyToClipboard>
+                <Button
+                  type="button"
+                  className="ml-2 flex items-center"
+                  onClick={() => void copyToClipboard(scimBaseUrl, "URL copied to clipboard")}
+                >
+                  <Copy />
+                  {i18n.t("ui.Copy")}</Button>
               </div>
             </div>
 
@@ -155,11 +157,13 @@ const SCIMConfig: React.FC<SCIMConfigProps> = ({ accessToken, userID, proxySetti
                     {i18n.t("ui.Make sure to copy this token now. You will not be able to see it again.")}</p>
                   <div className="flex items-center">
                     <Input value={tokenData.key} className="grow mr-2" type="password" disabled={true} readOnly />
-                    <CopyToClipboard text={tokenData.key} onCopy={() => toast.success("Token copied to clipboard")}>
-                      <Button type="button" className="flex items-center">
-                        <Copy />
-                        {i18n.t("ui.Copy")}</Button>
-                    </CopyToClipboard>
+                    <Button
+                      type="button"
+                      className="flex items-center"
+                      onClick={() => void copyToClipboard(tokenData.key, "Token copied to clipboard")}
+                    >
+                      <Copy />
+                      {i18n.t("ui.Copy")}</Button>
                   </div>
                   <Button
                     type="button"

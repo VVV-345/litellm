@@ -1,7 +1,7 @@
 // a2a_send_message.tsx
 // A2A Protocol (JSON-RPC 2.0) implementation for sending messages to agents
 
-import { v4 as uuidv4 } from "uuid";
+import { createUuid } from "@/lib/randomId";
 import { getProxyBaseUrl, getGlobalLitellmHeaderName } from "@/components/networking";
 import { A2ATaskMetadata } from "@/components/chat_ui/types";
 
@@ -120,8 +120,8 @@ export const makeA2ASendMessageRequest = async (
   const proxyBaseUrl = customBaseUrl || getProxyBaseUrl();
   const url = proxyBaseUrl ? `${proxyBaseUrl}/a2a/${agentId}/message/send` : `/a2a/${agentId}/message/send`;
 
-  const requestId = uuidv4();
-  const messageId = uuidv4().replace(/-/g, "");
+  const requestId = createUuid();
+  const messageId = createUuid().replace(/-/g, "");
 
   const jsonRpcRequest: A2AJsonRpcRequest = {
     jsonrpc: "2.0",
@@ -251,8 +251,8 @@ export const makeA2AStreamMessageRequest = async (
   const proxyBaseUrl = customBaseUrl || getProxyBaseUrl();
   const url = proxyBaseUrl ? `${proxyBaseUrl}/a2a/${agentId}` : `/a2a/${agentId}`;
 
-  const requestId = uuidv4();
-  const messageId = uuidv4().replace(/-/g, "");
+  const requestId = createUuid();
+  const messageId = createUuid().replace(/-/g, "");
 
   const jsonRpcRequest: A2AJsonRpcRequest = {
     jsonrpc: "2.0",

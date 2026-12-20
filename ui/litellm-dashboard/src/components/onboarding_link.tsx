@@ -1,8 +1,7 @@
 import React from "react";
 import i18n from "@/i18n";
 import { Button } from "@/components/ui/button";
-import { CopyToClipboard } from "react-copy-to-clipboard";
-import { toast } from "@/lib/toast";
+import { copyToClipboard } from "@/utils/dataUtils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 export interface InvitationLink {
@@ -91,9 +90,9 @@ export default function OnboardingModal({
           <p className="text-sm">{getInvitationUrl()}</p>
         </div>
         <div className="flex justify-end mt-5">
-          <CopyToClipboard text={getInvitationUrl()} onCopy={() => toast.success("Copied!")}>
-            <Button>{modalType === "invitation" ? "Copy invitation link" : "Copy password reset link"}</Button>
-          </CopyToClipboard>
+          <Button type="button" onClick={() => void copyToClipboard(getInvitationUrl(), "Copied!")}>
+            {modalType === "invitation" ? "Copy invitation link" : "Copy password reset link"}
+          </Button>
         </div>
       </DialogContent>
     </Dialog>

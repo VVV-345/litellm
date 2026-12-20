@@ -1,6 +1,6 @@
 /** 本文件封装号池管理请求，页面组件不直接处理 URL、鉴权头或传输细节。 */
 
-import { v4 as uuidv4 } from "uuid";
+import { createUuid } from "@/lib/randomId";
 
 import type { components } from "@/lib/http/schema";
 
@@ -42,7 +42,7 @@ const isRetryableGatewayError = (error: unknown): error is ApiError =>
 
 const runIdempotentMutation = async <T>(
   request: (idempotencyKey: string) => Promise<T>,
-  idempotencyKey = uuidv4(),
+  idempotencyKey = createUuid(),
 ): Promise<T> => {
   try {
     return await request(idempotencyKey);
