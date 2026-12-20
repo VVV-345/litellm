@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/lib/toast";
 import {
@@ -70,6 +71,41 @@ const remainingJobSeconds = (job: AutomationJob, now: number): number | null => 
   const deadline = job.human_expires_at || job.expires_at;
   return deadline ? Math.max(0, Math.ceil((Date.parse(deadline) - now) / 1000)) : null;
 };
+
+type SimpleSelectOption = { value: string; label: string };
+
+function SimpleSelect({
+  id,
+  value,
+  options,
+  placeholder,
+  disabled,
+  className = "w-full bg-background",
+  onChange,
+}: {
+  id: string;
+  value: string;
+  options: SimpleSelectOption[];
+  placeholder?: string;
+  disabled?: boolean;
+  className?: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Select value={value} disabled={disabled} items={options} onValueChange={(next) => onChange(next ?? "")}>
+      <SelectTrigger id={id} className={className}>
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 function JobRow({
   job,
@@ -241,6 +277,9 @@ export function AccountPoolAutomationPanel({
   const [selectedCard, setSelectedCard] = useState(initialEnvironmentId ?? "");
   const creatingCard = selectedCard === "__new__";
   const [newProxyId, setNewProxyId] = useState("");
+  const [reuseProfileId, setReuseProfileId] = useState("");
+  const [profileOs, setProfileOs] = useState<"linux" | "windows" | "macos">("linux");
+  const [profileLocale, setProfileLocale] = useState("auto");
   const { options: proxyOptions, profilesQuery, defaultLabel } = useAccountPoolProxyOptions(accessToken, creatingCard);
   const pendingSubmission = useRef<{ key: string; id: string } | null>(null);
   const validProxy = profilesQuery.isSuccess && proxyOptions.some((option) => option.value === newProxyId);
@@ -281,9 +320,10 @@ export function AccountPoolAutomationPanel({
   const submitJob = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const environmentId = String(form.get("card"));
+    const environmentId = creatingCard || selectedCardAvailable ? selectedCard : "";
+    if (!environmentId) return;
     const model = String(form.get("model") || "") || null;
-    const reuseProfileId = String(form.get("reuse_profile_id") || "") || undefined;
+    const chosenReuseProfileId = reuseProfileId || undefined;
     const explicitName = String(form.get("card_name") || "").trim();
     const account = creatingCard
       ? (() => {
@@ -301,7 +341,7 @@ export function AccountPoolAutomationPanel({
     }
     const name = explicitName || `Codex-套餐待识别-${account ?? ""}`.slice(0, 80);
     const draft = creatingCard ? { name, proxy_profile_id: newProxyId } : undefined;
-    const key = JSON.stringify([environmentId, model, draft, reuseProfileId]);
+    const key = JSON.stringify([environmentId, model, draft, chosenReuseProfileId]);
     const id = pendingSubmission.current?.key === key ? pendingSubmission.current.id : createAccountPoolJobId();
     pendingSubmission.current = { key, id };
     const submittedCredentials = credentials;
@@ -310,7 +350,7 @@ export function AccountPoolAutomationPanel({
     void run(async () => {
       await submitAutomation(accessToken, {
         id, environment_id: draft ? id : environmentId, credentials: submittedCredentials, model,
-        ...(draft ? { draft } : {}), ...(reuseProfileId ? { reuse_profile_id: reuseProfileId } : {}),
+        ...(draft ? { draft } : {}), ...(chosenReuseProfileId ? { reuse_profile_id: chosenReuseProfileId } : {}),
       });
       pendingSubmission.current = null;
       if (generation === fileGeneration.current) {
@@ -340,15 +380,14 @@ export function AccountPoolAutomationPanel({
   const submitProfile = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const locale = form.get("locale");
-    if (typeof locale !== "string") return;
-    const os = form.get("os");
+    const locale = profileLocale;
+    const os = profileOs;
     const body: Parameters<typeof createAutomationProfile>[1] = {
       name: String(form.get("name")),
       locale: locale === "auto" ? "en-US" : locale,
       enabled: true,
       auto_match_proxy: locale === "auto",
-      os: os === "windows" || os === "macos" ? os : "linux",
+      os,
     };
     void run(() => createAutomationProfile(accessToken, body));
   };
@@ -506,23 +545,18 @@ export function AccountPoolAutomationPanel({
       <form className="grid gap-3 rounded-lg border bg-muted/10 p-4 md:grid-cols-2" onSubmit={submitJob}>
         <div className="space-y-2">
           <Label htmlFor="automation-card">{t("blankCard")}</Label>
-          <select
+          <SimpleSelect
             id="automation-card"
-            name="card"
-            className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-            required
-            disabled={busy}
             value={creatingCard || selectedCardAvailable ? selectedCard : ""}
-            onChange={(event) => setSelectedCard(event.target.value)}
-          >
-            <option value="">{t("selectCard")}</option>
-            <option value="__new__">{t("newCard")}</option>
-            {emptyCards.map((card) => (
-              <option key={card.id} value={card.id}>
-                {card.name}
-              </option>
-            ))}
-          </select>
+            disabled={busy}
+            placeholder={t("selectCard")}
+            options={[
+              { value: "", label: t("selectCard") },
+              { value: "__new__", label: t("newCard") },
+              ...emptyCards.map((card) => ({ value: card.id, label: card.name })),
+            ]}
+            onChange={setSelectedCard}
+          />
         </div>
         {creatingCard && (
           <>
@@ -538,21 +572,17 @@ export function AccountPoolAutomationPanel({
             </div>
             <div className="space-y-2">
               <Label htmlFor="automation-proxy-profile">{t("proxy")}</Label>
-              <select
+              <SimpleSelect
                 id="automation-proxy-profile"
-                required
-                disabled={busy || profilesQuery.isPending}
                 value={newProxyId}
-                onChange={(event) => setNewProxyId(event.target.value)}
-                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-              >
-                <option value="">{t("selectProxy")}</option>
-                {proxyOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+                disabled={busy || profilesQuery.isPending}
+                placeholder={t("selectProxy")}
+                options={[
+                  { value: "", label: t("selectProxy") },
+                  ...proxyOptions.map((option) => ({ value: option.value, label: option.label })),
+                ]}
+                onChange={setNewProxyId}
+              />
               <p className="text-xs text-muted-foreground">{defaultLabel}</p>
             </div>
           </>
@@ -569,11 +599,17 @@ export function AccountPoolAutomationPanel({
         {orphanedProfiles.length > 0 && (
           <div className="space-y-2">
             <Label htmlFor="automation-reuse-profile">{t("reuseProfile")}</Label>
-            <select id="automation-reuse-profile" name="reuse_profile_id" disabled={busy}
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm">
-              <option value="">{t("availableProfile")}</option>
-              {orphanedProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
-            </select>
+            <SimpleSelect
+              id="automation-reuse-profile"
+              value={reuseProfileId}
+              disabled={busy}
+              placeholder={t("availableProfile")}
+              options={[
+                { value: "", label: t("availableProfile") },
+                ...orphanedProfiles.map((profile) => ({ value: profile.id, label: profile.name })),
+              ]}
+              onChange={setReuseProfileId}
+            />
           </div>
         )}
         <div className="space-y-2 md:col-span-2">
@@ -637,34 +673,39 @@ export function AccountPoolAutomationPanel({
         </div>
         <div className="space-y-2">
           <Label htmlFor="automation-os">{t("os")}</Label>
-          <select
+          <SimpleSelect
             id="automation-os"
-            name="os"
-            className="h-9 rounded-md border bg-background px-3 text-sm"
+            value={profileOs}
             disabled={busy}
-            defaultValue="linux"
-          >
-            <option value="linux">Linux</option>
-            <option value="windows">Windows</option>
-            <option value="macos">macOS</option>
-          </select>
+            className="min-w-32 bg-background"
+            options={[
+              { value: "linux", label: "Linux" },
+              { value: "windows", label: "Windows" },
+              { value: "macos", label: "macOS" },
+            ]}
+            onChange={(value) => {
+              if (value === "linux" || value === "windows" || value === "macos") setProfileOs(value);
+            }}
+          />
         </div>
         <div className="space-y-2">
           <Label htmlFor="automation-locale">{t("language")}</Label>
-          <select
+          <SimpleSelect
             id="automation-locale"
-            name="locale"
-            className="h-9 rounded-md border bg-background px-3 text-sm"
+            value={profileLocale}
             disabled={busy}
-            defaultValue="auto"
-          >
-            <option value="auto">{t("matchProxy")}</option>
-            {(state.locale_presets ?? ["en-US", "en-GB", "zh-CN"]).map((locale) => (
-              <option key={locale} value={locale}>
-                {localeNames.of(locale)} ({locale})
-              </option>
-            ))}
-          </select>
+            className="min-w-44 bg-background"
+            options={[
+              { value: "auto", label: t("matchProxy") },
+              ...(state.locale_presets ?? ["en-US", "en-GB", "zh-CN"]).map((locale) => ({
+                value: locale,
+                label: `${localeNames.of(locale)} (${locale})`,
+              })),
+            ]}
+            onChange={(value) => {
+              if (value) setProfileLocale(value);
+            }}
+          />
         </div>
         <Button type="submit" disabled={busy || !state.image_checked}>
           {t("generate")}

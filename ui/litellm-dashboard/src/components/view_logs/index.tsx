@@ -42,6 +42,7 @@ import useCan from "@/app/(dashboard)/hooks/useCan";
 import RequestLogsPanel from "./RequestLogsPanel";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { UiLoadingSpinner } from "@/components/ui/ui-loading-spinner";
+import { SearchSelect } from "@/components/shared/SearchSelect";
 
 interface SpendLogsTableProps {
   accessToken: string | null;
@@ -169,22 +170,14 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
       {canManageLogs && ["request logs", "operations", "full"].includes(activeTab) && (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
           <label htmlFor="logs-account">{activeTab === "operations" ? "入口卡片" : "账号筛选"}</label>
-          <select
-            id="logs-account"
-            className="max-w-full rounded-md border bg-background py-1.5 pl-3 pr-9 text-sm"
+          <SearchSelect
+            inputId="logs-account"
+            placeholder="全部账号与供应商"
+            options={(accounts.data ?? []).map((account) => ({ value: account.id, label: account.name }))}
             value={account_id ?? ""}
-            onChange={(event) => void setLogParams({ account_id: event.target.value || null })}
-          >
-            <option value="">全部账号与供应商</option>
-            {account_id && !accounts.data?.some((account) => account.id === account_id) && (
-              <option value={account_id}>{account_id}</option>
-            )}
-            {accounts.data?.map((account) => (
-              <option key={account.id} value={account.id}>
-                {account.name}
-              </option>
-            ))}
-          </select>
+            onValueChange={(value) => void setLogParams({ account_id: value || null })}
+            className="w-60 max-w-full"
+          />
           {accounts.isError && (
             <p role="alert" className="text-sm">
               账号列表暂不可用，已有日志仍可查询

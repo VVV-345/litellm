@@ -6,6 +6,7 @@ import { ToggleSetting } from "@/components/Settings/RuntimeSettings/RuntimeSett
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "@/lib/toast";
 import type { components } from "@/lib/http/schema";
 
@@ -74,19 +75,25 @@ export function LogSettingsPanel({ accessToken }: { accessToken: string }) {
   const select = (key: "runtime_log_level" | "runtime_log_format", label: string, options: readonly string[]) => (
     <div className="space-y-2">
       <Label htmlFor={`log-${key}`}>{label}</Label>
-      <select
-        id={`log-${key}`}
-        className="h-9 w-full rounded-md border bg-background pl-3 pr-9"
+      <Select
         value={values[key]}
         disabled={busy}
-        onChange={(event) => update(key, event.target.value as Settings[typeof key])}
+        items={options.map((option) => ({ value: option, label: option === "inherit" ? "沿用部署配置" : option }))}
+        onValueChange={(value) => {
+          if (value) update(key, value as Settings[typeof key]);
+        }}
       >
-        {options.map((option) => (
-          <option key={option} value={option}>
-            {option === "inherit" ? "沿用部署配置" : option}
-          </option>
-        ))}
-      </select>
+        <SelectTrigger id={`log-${key}`} className="w-full bg-background">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((option) => (
+            <SelectItem key={option} value={option}>
+              {option === "inherit" ? "沿用部署配置" : option}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
   return (

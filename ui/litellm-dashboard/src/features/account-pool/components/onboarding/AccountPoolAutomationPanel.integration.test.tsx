@@ -8,6 +8,7 @@ import type { AutomationJob, AutomationView } from "../../api/AccountPoolAutomat
 import { accountPoolQueryKeys } from "../../hooks/accountPoolQueryKeys";
 import { ApiError } from "@/lib/http/client";
 import i18n from "@/i18n";
+import { chooseSelectOption } from "@/../tests/test-utils";
 
 const { get, post, put, del, toastError } = vi.hoisted(() => ({
   get: vi.fn(),
@@ -215,7 +216,7 @@ it("explains rejected submissions and retains credentials only in the form", asy
   post.mockRejectedValue(new ApiError(message, 409, { detail: message }));
   const user = userEvent.setup();
   mount("card-001");
-  await screen.findByRole("option", { name: "空白测试卡" });
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveTextContent("空白测试卡"));
   const credentials = screen.getByRole("textbox", { name: "单账号资料" });
   fireEvent.change(credentials, { target: { value: "one@example.test----private-password----GEZDGNBVGY3TQOJQ" } });
   await user.click(screen.getByRole("button", { name: "添加到串行队列" }));
@@ -228,7 +229,7 @@ it("does not expose unexpected upstream error bodies in the form", async () => {
   post.mockRejectedValue(new ApiError("private-upstream-token", 502, { detail: "private-upstream-token" }));
   const user = userEvent.setup();
   mount("card-001");
-  await screen.findByRole("option", { name: "空白测试卡" });
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveTextContent("空白测试卡"));
   fireEvent.change(screen.getByRole("textbox", { name: "单账号资料" }), { target: { value: "fixture credentials" } });
   await user.click(screen.getByRole("button", { name: "添加到串行队列" }));
   expect(await screen.findByRole("alert")).not.toHaveTextContent("private-upstream-token");
@@ -237,8 +238,7 @@ it("does not expose unexpected upstream error bodies in the form", async () => {
 
 it("preselects the OAuth entry card without submitting credentials or enabling automation", async () => {
   mount("card-001");
-  await screen.findByRole("option", { name: "空白测试卡" });
-  expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveValue("card-001");
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveTextContent("空白测试卡"));
   expect(screen.getByRole("textbox", { name: "单账号资料" })).toHaveValue("");
   expect(post).not.toHaveBeenCalled();
   expect(put).not.toHaveBeenCalled();
@@ -246,9 +246,8 @@ it("preselects the OAuth entry card without submitting credentials or enabling a
 
 it("does not silently select a different account when the linked card is unavailable", async () => {
   mount("missing-card");
-  await screen.findByRole("option", { name: "空白测试卡" });
-  expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveValue("");
-  expect(screen.getByText(/所选卡片不满足/)).toBeVisible();
+  expect(await screen.findByText(/所选卡片不满足/)).toBeVisible();
+  expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveTextContent("选择已同步出口代理的空白卡片");
   fireEvent.change(screen.getByRole("textbox", { name: "单账号资料" }), { target: { value: "test credentials" } });
   expect(screen.getByRole("button", { name: "添加到串行队列" })).toBeDisabled();
   expect(post).not.toHaveBeenCalled();
@@ -258,8 +257,7 @@ it("clears submitted credentials after acknowledgement and never puts them in qu
   const user = userEvent.setup();
   const client = mount();
   const credentials = await screen.findByRole("textbox", { name: "单账号资料" });
-  await screen.findByRole("option", { name: "空白测试卡" });
-  fireEvent.change(screen.getByRole("combobox", { name: "空白 Codex 卡片" }), { target: { value: "card-001" } });
+  await chooseSelectOption(user, screen.getByRole("combobox", { name: "空白 Codex 卡片" }), "空白测试卡");
   fireEvent.change(credentials, { target: { value: "one@example.test----private-password----GEZDGNBVGY3TQOJQ" } });
   await user.click(screen.getByRole("button", { name: "添加到串行队列" }));
   await waitFor(() =>
@@ -298,10 +296,10 @@ it.each(["linux", "windows", "macos"])(
     mount();
     await user.click(await screen.findByRole("tab", { name: /指纹配置/ }));
     const language = screen.getByRole("combobox", { name: "浏览器语言" });
-    expect(language).toHaveValue("auto");
+    expect(language).toHaveTextContent("按代理出口自动匹配");
     const system = screen.getByRole("combobox", { name: "浏览器系统" });
-    expect(system).toHaveValue("linux");
-    fireEvent.change(system, { target: { value: os } });
+    expect(system).toHaveTextContent("Linux");
+    await chooseSelectOption(user, system, os === "windows" ? "Windows" : os === "macos" ? "macOS" : "Linux");
     fireEvent.change(screen.getByRole("textbox", { name: "配置名称" }), { target: { value: "代理自动匹配" } });
     await user.click(screen.getByRole("button", { name: "生成并验证" }));
     await waitFor(() =>
@@ -310,7 +308,7 @@ it.each(["linux", "windows", "macos"])(
         body: { name: "代理自动匹配", locale: "en-US", enabled: true, auto_match_proxy: true, os },
       }),
     );
-    fireEvent.change(language, { target: { value: "zh-CN" } });
+    await chooseSelectOption(user, language, /\(zh-CN\)/);
     await user.click(screen.getByRole("button", { name: "生成并验证" }));
     await waitFor(() =>
       expect(post).toHaveBeenLastCalledWith("/account_pool/oauth-automation/profiles", {
@@ -331,8 +329,9 @@ it("populates language choices from the Manager and sends the selected code with
   mount();
   await user.click(await screen.findByRole("tab", { name: /指纹配置/ }));
   const language = screen.getByRole("combobox", { name: "浏览器语言" });
-  expect(screen.getAllByRole("option").some((option) => option.getAttribute("value") === "es-AR")).toBe(true);
-  await user.selectOptions(language, "it-IT");
+  await user.click(language);
+  expect(await screen.findByRole("option", { name: /\(es-AR\)/ })).toBeInTheDocument();
+  await user.click(await screen.findByRole("option", { name: /\(it-IT\)/ }));
   await user.type(screen.getByRole("textbox", { name: "配置名称" }), "locale fixture");
   await user.click(screen.getByRole("button", { name: "生成并验证" }));
   await waitFor(() =>
@@ -398,9 +397,9 @@ it("submits one durable operation for the new Codex card and its authorization",
   });
   mount();
   const user = userEvent.setup();
-  await user.selectOptions(await screen.findByLabelText("空白 Codex 卡片"), "__new__");
+  await chooseSelectOption(user, await screen.findByLabelText("空白 Codex 卡片"), "新建 Codex 卡片");
   fireEvent.change(screen.getByLabelText("单账号资料"), { target: { value: credentials } });
-  await user.selectOptions(await screen.findByLabelText("OAuth 出站代理"), "proxy-001");
+  await chooseSelectOption(user, await screen.findByLabelText("OAuth 出站代理"), /测试代理/);
   await user.click(screen.getByRole("button", { name: "创建卡片并加入队列" }));
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
   expect(post.mock.calls[0][0]).toBe("/account_pool/oauth-automation/jobs");
@@ -456,7 +455,7 @@ it.each([422, 502])("shows safe %s details and preserves a rejected submission f
   post.mockRejectedValue(new ApiError(message, status, { detail: { code: status === 422 ? "invalid_credentials" : "image_check_failed", message } }));
   const user = userEvent.setup();
   const client = mount("card-001");
-  await screen.findByRole("option", { name: "空白测试卡" });
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveTextContent("空白测试卡"));
   const credentials = screen.getByRole("textbox", { name: "单账号资料" });
   fireEvent.change(credentials, { target: { value: "fixture-private-credentials" } });
   await user.click(screen.getByRole("button", { name: "添加到串行队列" }));
@@ -475,7 +474,7 @@ it("does not erase credentials before acknowledgement or overwrite a newly edite
   post.mockImplementation(() => new Promise<AutomationJob>((resolve) => { acknowledge = resolve; }));
   const user = userEvent.setup();
   mount("card-001");
-  await screen.findByRole("option", { name: "空白测试卡" });
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveTextContent("空白测试卡"));
   const credentials = screen.getByRole("textbox", { name: "单账号资料" });
   fireEvent.change(credentials, { target: { value: "fixture-original" } });
   await user.click(screen.getByRole("button", { name: "添加到串行队列" }));
@@ -493,7 +492,7 @@ it("does not trust arbitrary structured upstream errors", async () => {
   }));
   const user = userEvent.setup();
   mount("card-001");
-  await screen.findByRole("option", { name: "空白测试卡" });
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveTextContent("空白测试卡"));
   fireEvent.change(screen.getByRole("textbox", { name: "单账号资料" }), { target: { value: "fixture credentials" } });
   await user.click(screen.getByRole("button", { name: "添加到串行队列" }));
   expect(await screen.findByRole("alert")).not.toHaveTextContent("private-upstream-token");

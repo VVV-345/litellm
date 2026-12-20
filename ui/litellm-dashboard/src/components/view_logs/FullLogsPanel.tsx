@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/lib/toast";
 import { DataTablePagination } from "@/components/shared/DataTable/DataTablePagination";
@@ -353,16 +354,26 @@ export function FullLogsPanel({
                 value={requestId}
                 onChange={(event) => setRequestId(event.target.value)}
               />
-              <select
-                aria-label="完整日志结果"
+              <Select
                 value={resultFilter}
-                onChange={(event) => setResultFilter(event.target.value)}
-                className="h-9 rounded-md border bg-background pl-3 pr-10 text-sm"
+                items={[
+                  { value: "all", label: "全部结果" },
+                  { value: "success", label: "成功" },
+                  { value: "failed", label: "失败或中断" },
+                ]}
+                onValueChange={(value) => {
+                  if (value) setResultFilter(value);
+                }}
               >
-                <option value="all">全部结果</option>
-                <option value="success">成功</option>
-                <option value="failed">失败或中断</option>
-              </select>
+                <SelectTrigger aria-label="完整日志结果" className="w-full bg-background">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部结果</SelectItem>
+                  <SelectItem value="success">成功</SelectItem>
+                  <SelectItem value="failed">失败或中断</SelectItem>
+                </SelectContent>
+              </Select>
               <Input
                 type="datetime-local"
                 aria-label="完整日志开始时间"
@@ -511,19 +522,28 @@ export function FullLogsPanel({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <select
-            aria-label="完整日志清理范围"
-            className="h-8 rounded-full border bg-background pl-3 pr-9 text-xs"
+          <Select
             value={days}
-            onChange={(event) => setDays(event.target.value)}
+            items={[
+              ...[7, 14, 30, 45].map((value) => ({ value: String(value), label: `${value} 天以前` })),
+              { value: "all", label: "全部完整日志" },
+            ]}
+            onValueChange={(value) => {
+              if (value) setDays(value);
+            }}
           >
-            {[7, 14, 30, 45].map((value) => (
-              <option key={value} value={value}>
-                {value} 天以前
-              </option>
-            ))}
-            <option value="all">全部完整日志</option>
-          </select>
+            <SelectTrigger size="sm" aria-label="完整日志清理范围" className="min-w-28 bg-background text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {[7, 14, 30, 45].map((value) => (
+                <SelectItem key={value} value={String(value)}>
+                  {value} 天以前
+                </SelectItem>
+              ))}
+              <SelectItem value="all">全部完整日志</SelectItem>
+            </SelectContent>
+          </Select>
           <Button variant="outline" size="sm" className="h-8 rounded-full px-3 text-xs" disabled={busy} onClick={() => void clear()}>
             <Trash2 className="size-3.5" />
             清理

@@ -189,7 +189,7 @@ describe("FullLogsPanel", () => {
       expect.objectContaining({ session_id: "session-one", key_id: "key-one", offset: 0 }),
     );
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    await user.selectOptions(screen.getByRole("combobox", { name: "完整日志清理范围" }), "7");
+    await chooseSelectOption(user, screen.getByRole("combobox", { name: "完整日志清理范围" }), "7 天以前");
     await user.click(screen.getByRole("button", { name: "清理" }));
     expect(clearFullLogs).toHaveBeenCalledWith("admin", 7);
   });

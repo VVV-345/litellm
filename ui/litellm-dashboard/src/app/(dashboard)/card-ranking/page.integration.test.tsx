@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import Ranking from "./page";
 import { buildRankingCsv } from "./cardRankingUtils";
+import { chooseSelectOption } from "@/../tests/test-utils";
 
 const { auth, environments, stats } = vi.hoisted(() => ({ auth: vi.fn(), environments: vi.fn(), stats: vi.fn() }));
 vi.mock("@/app/(dashboard)/hooks/useAuthorized", () => ({ default: auth }));
@@ -99,9 +100,9 @@ describe("card ranking", () => {
     expect(names()).toEqual(["First", "Second", "Third"]);
     await user.click(screen.getByRole("button", { name: "Avg. request duration" }));
     expect(names()).toEqual(["Second", "First", "Third"]);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "glm");
+    await chooseSelectOption(user, screen.getByRole("combobox", { name: "Provider" }), "GLM (Zhipu / Z.AI)");
     expect(names()).toEqual(["Second", "First"]);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Statistics period" }), "30");
+    await chooseSelectOption(user, screen.getByRole("combobox", { name: "Statistics period" }), "Last 30 days");
     await waitFor(() => expect(stats).toHaveBeenCalledWith("token", 30, expect.anything()));
     await user.hover(screen.getByRole("button", { name: "First" }));
     expect(await screen.findByText(/Enabled models: sample-model/)).toBeVisible();
@@ -172,10 +173,10 @@ describe("card ranking", () => {
     // Active only + status + quota filters
     await user.click(screen.getByRole("checkbox", { name: "Active only" }));
     expect(names()).toEqual(["Beta-GLM", "Alpha-GLM"]);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Status" }), "error");
+    await chooseSelectOption(user, screen.getByRole("combobox", { name: "Status" }), "Error");
     expect(names()).toEqual(["Alpha-GLM"]);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Status" }), "");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Quota" }), "short_low");
+    await user.click(screen.getAllByRole("button", { name: "Clear" })[0]);
+    await chooseSelectOption(user, screen.getByRole("combobox", { name: "Quota" }), "5h remaining <= 20%");
     expect(names()).toEqual(["Alpha-GLM"]);
     await user.click(screen.getByRole("button", { name: "Reset filters" }));
 

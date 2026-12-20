@@ -20,6 +20,8 @@ import { CellTooltip } from "@/components/shared/table_cells";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SearchSelect } from "@/components/shared/SearchSelect";
 import { ApiError } from "@/lib/http/client";
 import { useAccountPoolQuery } from "@/features/account-pool/hooks/useAccountPoolQuery";
 import { useAccountPoolClock } from "@/features/account-pool/hooks/useAccountPoolClock";
@@ -393,83 +395,91 @@ export default function CardRankingPage() {
             />
           </div>
 
-          <label className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
             <span className="text-muted-foreground">{t("cardRanking.provider")}</span>
-            <select
-              className="h-8 rounded border bg-background px-2 text-sm"
+            <SearchSelect
+              aria-label={t("cardRanking.provider")}
+              placeholder={t("cardRanking.all")}
+              options={providers.map(([k, v]) => ({ value: k, label: v }))}
               value={family}
-              onChange={(e) => setFamily(e.target.value)}
-            >
-              <option value="">{t("cardRanking.all")}</option>
-              {providers.map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </label>
+              onValueChange={setFamily}
+              className="w-36 rounded-md"
+            />
+          </div>
 
-          <label className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
             <span className="text-muted-foreground">{t("cardRanking.status")}</span>
-            <select
-              className="h-8 rounded border bg-background px-2 text-sm"
+            <SearchSelect
+              aria-label={t("cardRanking.status")}
+              placeholder={t("cardRanking.allStatuses")}
+              options={statuses.map(([k, v]) => ({ value: k, label: v }))}
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <option value="">{t("cardRanking.allStatuses")}</option>
-              {statuses.map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </label>
+              onValueChange={setStatusFilter}
+              className="w-36 rounded-md"
+            />
+          </div>
 
-          <label className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
             <span className="text-muted-foreground">{t("cardRanking.modelFilter")}</span>
-            <select
-              className="h-8 max-w-44 rounded border bg-background px-2 text-sm"
+            <SearchSelect
+              aria-label={t("cardRanking.modelFilter")}
+              placeholder={t("cardRanking.allModels")}
+              options={models.map((m) => ({ value: m, label: m }))}
               value={modelFilter}
-              onChange={(e) => setModelFilter(e.target.value)}
-            >
-              <option value="">{t("cardRanking.allModels")}</option>
-              {models.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-          </label>
+              onValueChange={setModelFilter}
+              className="w-44 rounded-md"
+            />
+          </div>
 
-          <label className="col-span-full row-start-4 flex items-center gap-1.5">
+          <div className="col-span-full row-start-4 flex items-center gap-1.5">
             <span className="text-muted-foreground">{t("cardRanking.quotaFilter")}</span>
-            <select
-              className="h-8 rounded border bg-background px-2 text-sm"
+            <Select
               value={quotaFilter}
-              onChange={(e) => setQuotaFilter(e.target.value as QuotaFilter)}
+              items={[
+                { value: "all", label: t("cardRanking.quotaAll") },
+                { value: "has_snapshot", label: t("cardRanking.quotaHasSnapshot") },
+                { value: "short_low", label: t("cardRanking.quotaShortLow") },
+                { value: "weekly_low", label: t("cardRanking.quotaWeeklyLow") },
+                { value: "healthy", label: t("cardRanking.quotaHealthy") },
+              ]}
+              onValueChange={(value) => {
+                if (value) setQuotaFilter(value as QuotaFilter);
+              }}
             >
-              <option value="all">{t("cardRanking.quotaAll")}</option>
-              <option value="has_snapshot">{t("cardRanking.quotaHasSnapshot")}</option>
-              <option value="short_low">{t("cardRanking.quotaShortLow")}</option>
-              <option value="weekly_low">{t("cardRanking.quotaWeeklyLow")}</option>
-              <option value="healthy">{t("cardRanking.quotaHealthy")}</option>
-            </select>
-          </label>
+              <SelectTrigger size="sm" aria-label={t("cardRanking.quotaFilter")} className="min-w-32 bg-background">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t("cardRanking.quotaAll")}</SelectItem>
+                <SelectItem value="has_snapshot">{t("cardRanking.quotaHasSnapshot")}</SelectItem>
+                <SelectItem value="short_low">{t("cardRanking.quotaShortLow")}</SelectItem>
+                <SelectItem value="weekly_low">{t("cardRanking.quotaWeeklyLow")}</SelectItem>
+                <SelectItem value="healthy">{t("cardRanking.quotaHealthy")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
 
-          <label className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
             <span className="text-muted-foreground">{t("cardRanking.range")}</span>
-            <select
-              className="h-8 rounded border bg-background px-2 text-sm"
-              value={days}
-              onChange={(e) => setDays(Number(e.target.value))}
+            <Select
+              value={String(days)}
+              items={[1, 7, 30].map((n) => ({ value: String(n), label: t("cardRanking.days", { count: n }) }))}
+              onValueChange={(value) => {
+                if (value) setDays(Number(value));
+              }}
             >
-              {[1, 7, 30].map((n) => (
-                <option key={n} value={n}>
-                  {t("cardRanking.days", { count: n })}
-                </option>
-              ))}
-            </select>
-          </label>
+              <SelectTrigger size="sm" aria-label={t("cardRanking.range")} className="min-w-24 bg-background">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[1, 7, 30].map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {t("cardRanking.days", { count: n })}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
 
           <div className="col-span-full flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-1.5">
