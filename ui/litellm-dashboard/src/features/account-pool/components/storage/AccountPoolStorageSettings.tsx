@@ -237,14 +237,18 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
       {
         accessorKey: "provider",
         header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colProvider")} />,
-        cell: ({ row }) => <span className="font-mono text-xs text-muted-foreground">{row.original.provider}</span>,
+        cell: ({ row }) => (
+          <span className="text-xs text-muted-foreground">
+            {t(`accountPool.supplier.${row.original.provider}`, { defaultValue: row.original.provider })}
+          </span>
+        ),
       },
       {
         accessorKey: "status",
         header: ({ column }) => <DataTableSortHeader column={column} title={t("storageSettings.colStatus")} />,
         cell: ({ row }) => (
-          <Badge variant="outline" className="font-mono text-xs">
-            {row.original.status}
+          <Badge variant="outline" className="text-xs">
+            {t(`accountPool.status.${row.original.status}`, { defaultValue: row.original.status })}
           </Badge>
         ),
       },
