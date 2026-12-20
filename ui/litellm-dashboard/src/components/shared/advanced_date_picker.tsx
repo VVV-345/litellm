@@ -3,7 +3,7 @@ import i18n from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cva.config";
 import type { DateRangePickerValue } from "./date_picker_types";
-import moment from "moment";
+import moment from "@/lib/datetime";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
 interface AdvancedDatePickerProps {

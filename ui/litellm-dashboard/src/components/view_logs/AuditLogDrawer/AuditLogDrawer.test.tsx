@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import userEvent from "@testing-library/user-event";
 import i18next from "@/i18n";
 import { render, screen, waitFor, within } from "@testing-library/react";
-import moment from "moment";
+import moment from "@/lib/datetime";
 import { AuditLogDrawer } from "./AuditLogDrawer";
 import { AuditLogEntry } from "../AuditLogsTableColumns";
 

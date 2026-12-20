@@ -1,7 +1,7 @@
 import { Check, Copy } from "lucide-react";
 import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import moment from "moment";
+import moment from "@/lib/datetime";
 import { AuditLogEntry, AUDIT_TABLE_NAME_DISPLAY } from "../AuditLogsTableColumns";
 import DefaultProxyAdminTag from "../../common_components/DefaultProxyAdminTag";
 import CopyButton from "@/components/shared/CopyButton";

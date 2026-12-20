@@ -1,4 +1,4 @@
-import moment from "moment";
+import moment from "@/lib/datetime";
 
 // Add this function to format the time range display
 export const getTimeRangeDisplay = (

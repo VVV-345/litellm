@@ -1,4 +1,4 @@
-import moment from "moment";
+import moment from "@/lib/datetime";
 import { keepPreviousData, useQuery, type QueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import type { ColumnFiltersState, PaginationState, SortingState } from "@tanstack/react-table";
 import { uiSpendLogsCall } from "../networking";

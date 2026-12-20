@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import type { ColumnFiltersState, OnChangeFn, PaginationState, SortingState } from "@tanstack/react-table";
-import moment from "moment";
+import moment from "@/lib/datetime";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 

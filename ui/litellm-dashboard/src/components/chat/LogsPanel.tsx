@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import moment from "moment";
+import moment, { type DateInstance } from "@/lib/datetime";
 import { AlertCircle, ScrollText } from "lucide-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { uiSpendLogDetailsCall, uiSpendLogsCall } from "../networking";
@@ -26,7 +26,7 @@ const TIME_RANGE_OPTIONS: { value: TimeRange; label: string }[] = [
   { value: "30d", label: "30d" },
 ];
 
-function getStartMoment(range: TimeRange): moment.Moment {
+function getStartMoment(range: TimeRange): DateInstance {
   if (range === "24h") return moment().subtract(24, "hours");
   if (range === "7d") return moment().subtract(7, "days");
   return moment().subtract(30, "days");

@@ -1,6 +1,6 @@
 "use client";
 
-import moment from "moment";
+import moment, { type DateUnit } from "@/lib/datetime";
 import { CalendarDays } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -54,7 +54,7 @@ export function LogsTableToolbar({
     onEndTimeChange(moment().format("YYYY-MM-DDTHH:mm"));
     onStartTimeChange(
       moment()
-        .subtract(option.value, option.unit as moment.unitOfTime.DurationConstructor)
+        .subtract(option.value, option.unit as DateUnit)
         .format("YYYY-MM-DDTHH:mm"),
     );
     onSelectedTimeIntervalChange({ value: option.value, unit: option.unit });

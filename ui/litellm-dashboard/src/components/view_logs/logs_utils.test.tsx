@@ -1,9 +1,9 @@
-import moment from "moment";
+import moment, { type DateUnit } from "@/lib/datetime";
 import { describe, expect, it } from "vitest";
 import { getTimeRangeDisplay } from "./logs_utils";
 
 // startTime built relative to "now"; getTimeRangeDisplay computes now() internally.
-const ago = (amount: number, unit: moment.unitOfTime.DurationConstructor) =>
+const ago = (amount: number, unit: DateUnit) =>
   moment().subtract(amount, unit).toISOString();
 
 describe("getTimeRangeDisplay", () => {
