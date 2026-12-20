@@ -11,7 +11,7 @@ import ReactQueryProvider from "@/contexts/ReactQueryProvider";
 import { Toaster } from "@/components/ui/sonner";
 import DashboardRecovery from "@/components/DashboardRecovery";
 
-const inter = Inter({ subsets: ["latin"] });
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 
 export const metadata: Metadata = {
   title: "LiteLLM Dashboard",
@@ -28,8 +28,8 @@ export default function RootLayout({
   return (
     // next-themes stamps the theme class on <html> before paint, which the exported markup
     // cannot predict; suppressHydrationWarning confines that mismatch to this element.
-    <html lang="en" suppressHydrationWarning>
-      <body className={inter.className}>
+    <html lang="zh-CN" className={inter.variable} suppressHydrationWarning>
+      <body className="font-sans antialiased">
         <I18nProvider>
           <DashboardRecovery />
           <ThemeProvider attribute="class" defaultTheme="light" enableSystem disableTransitionOnChange>

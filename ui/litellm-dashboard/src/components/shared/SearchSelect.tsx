@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { cn } from "@/lib/cva.config";
 import {
   Combobox,
   ComboboxContent,
@@ -72,7 +73,7 @@ export function SearchSelect({
         aria-label={ariaLabel}
         placeholder={placeholder}
         showClear={allowClear && value != null && value !== ""}
-        className={`h-8 w-full text-sm ${className ?? ""}`}
+        className={cn("h-8 w-full text-sm", className)}
       />
       <ComboboxContent side="bottom" collisionAvoidance={{ side: "shift", align: "shift", fallbackAxisSide: "none" }}>
         <ComboboxEmpty>{emptyText}</ComboboxEmpty>
