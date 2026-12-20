@@ -27,6 +27,8 @@ _MAX_ITEMS: Final = 10
 _DEFAULT_FULL_LOG_DIR: Final = Path("/var/lib/litellm/full-logs")
 
 StorageCategory: TypeAlias = Literal["app", "logs", "data", "database"]
+StorageSummaryCategory: TypeAlias = Literal["app", "logs", "cards", "data", "database"]
+CleanupTarget: TypeAlias = Literal["oauth_browser_temp", "runtime_rollouts"]
 
 
 class StorageUsageItem(BaseModel):
@@ -39,6 +41,52 @@ class StorageUsageItem(BaseModel):
     file_count: int = Field(ge=0)
     share_percent: float = Field(ge=0.0, le=100.0)
     truncated: bool = False
+
+
+class StorageCardItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    card_id: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=200)
+    provider: str = Field(min_length=1, max_length=80)
+    status: str = Field(min_length=1, max_length=80)
+    bytes: int = Field(ge=0)
+    file_count: int = Field(ge=0)
+    share_percent: float = Field(ge=0.0, le=100.0)
+    truncated: bool = False
+
+
+class StorageCleanableItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    key: CleanupTarget
+    bytes: int = Field(ge=0)
+    item_count: int = Field(ge=0)
+    min_age_hours: int = Field(ge=1)
+    truncated: bool = False
+
+
+class StorageCategorySummary(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    category: StorageSummaryCategory
+    bytes: int = Field(ge=0)
+    file_count: int = Field(ge=0)
+    share_percent: float = Field(ge=0.0, le=100.0)
+
+
+class StorageCleanupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    target: CleanupTarget
+
+
+class StorageCleanupResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    target: CleanupTarget
+    removed_count: int = Field(ge=0)
+    freed_bytes: int = Field(ge=0)
 
 
 class StorageDiskSummary(BaseModel):
@@ -57,6 +105,9 @@ class AccountPoolStorageUsage(BaseModel):
     project_file_count: int = Field(ge=0)
     disk: StorageDiskSummary
     items: tuple[StorageUsageItem, ...] = ()
+    cards: tuple[StorageCardItem, ...] = ()
+    cleanable: tuple[StorageCleanableItem, ...] = ()
+    categories: tuple[StorageCategorySummary, ...] = ()
     collected_at: str
     cached: bool = False
     truncated: bool = False
@@ -74,10 +125,34 @@ class _ManagerStorageItem(BaseModel):
     truncated: bool = False
 
 
+class _ManagerCardStorageItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    card_id: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=200)
+    provider: str = Field(min_length=1, max_length=80)
+    status: str = Field(min_length=1, max_length=80)
+    bytes: int = Field(ge=0)
+    file_count: int = Field(ge=0)
+    truncated: bool = False
+
+
+class _ManagerCleanableItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    key: CleanupTarget
+    bytes: int = Field(ge=0)
+    item_count: int = Field(ge=0)
+    min_age_hours: int = Field(ge=1)
+    truncated: bool = False
+
+
 class _ManagerStoragePayload(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     items: tuple[_ManagerStorageItem, ...] = ()
+    cards: tuple[_ManagerCardStorageItem, ...] = ()
+    cleanable: tuple[_ManagerCleanableItem, ...] = ()
     truncated: bool = False
 
 
@@ -150,6 +225,9 @@ def _as_cached(value: AccountPoolStorageUsage) -> AccountPoolStorageUsage:
         project_file_count=value.project_file_count,
         disk=value.disk,
         items=value.items,
+        cards=value.cards,
+        cleanable=value.cleanable,
+        categories=value.categories,
         collected_at=value.collected_at,
         cached=True,
         truncated=value.truncated,
@@ -291,6 +369,25 @@ def _share_percent(part: int, whole: int) -> float:
     return round(min(100.0, (part * 100.0) / whole), 2)
 
 
+def _category_summary(
+    category: StorageSummaryCategory,
+    items: tuple[_RawUsageItem, ...],
+    card_keys: frozenset[str],
+    project_bytes: int,
+) -> StorageCategorySummary | None:
+    matched: Final = tuple(item for item in items if ("cards" if item.key in card_keys else item.category) == category)
+    total_bytes: Final = sum(item.bytes for item in matched)
+    total_files: Final = sum(item.file_count for item in matched)
+    if total_bytes == 0 and total_files == 0:
+        return None
+    return StorageCategorySummary(
+        category=category,
+        bytes=total_bytes,
+        file_count=total_files,
+        share_percent=_share_percent(total_bytes, project_bytes),
+    )
+
+
 class ProjectStorageCollector:
     def __init__(
         self,
@@ -309,6 +406,10 @@ class ProjectStorageCollector:
         self._lock: Final = asyncio.Lock()
         self._cached_at: float = 0.0
         self._cached_value: AccountPoolStorageUsage | None = None
+
+    def invalidate(self) -> None:
+        self._cached_value = None
+        self._cached_at = 0.0
 
     def _scan_local(self) -> _LocalScanSnapshot:
         root: Final = self._project_root_resolver()
@@ -407,6 +508,56 @@ class ProjectStorageCollector:
                 )
                 for item in sorted_raw
             )
+            card_keys: Final = frozenset(
+                f"data:manager-data/{card.card_id.replace('-', '').lower()}"
+                for card in (manager_payload.cards if manager_payload is not None else ())
+            )
+            ordered_categories: Final[tuple[StorageSummaryCategory, ...]] = (
+                "logs",
+                "cards",
+                "database",
+                "data",
+                "app",
+            )
+            categories: Final = tuple(
+                summary
+                for cat in ordered_categories
+                if (
+                    summary := _category_summary(cat, all_raw, card_keys, project_bytes)
+                )
+                is not None
+            )
+            cards: Final = (
+                tuple(
+                    StorageCardItem(
+                        card_id=card.card_id,
+                        name=card.name,
+                        provider=card.provider,
+                        status=card.status,
+                        bytes=card.bytes,
+                        file_count=card.file_count,
+                        share_percent=_share_percent(card.bytes, project_bytes),
+                        truncated=card.truncated,
+                    )
+                    for card in sorted(manager_payload.cards, key=lambda item: (-item.bytes, item.card_id))
+                )
+                if manager_payload is not None
+                else ()
+            )
+            cleanable: Final = (
+                tuple(
+                    StorageCleanableItem(
+                        key=item.key,
+                        bytes=item.bytes,
+                        item_count=item.item_count,
+                        min_age_hours=item.min_age_hours,
+                        truncated=item.truncated,
+                    )
+                    for item in manager_payload.cleanable
+                )
+                if manager_payload is not None
+                else ()
+            )
             result: Final = AccountPoolStorageUsage(
                 project_bytes=project_bytes,
                 project_file_count=project_files,
@@ -417,6 +568,9 @@ class ProjectStorageCollector:
                     project_share_percent=_share_percent(project_bytes, local_scan.disk_total),
                 ),
                 items=items,
+                cards=cards,
+                cleanable=cleanable,
+                categories=categories,
                 collected_at=datetime.now(timezone.utc).isoformat(),
                 cached=False,
                 truncated=local_scan.truncated or (manager_payload.truncated if manager_payload is not None else False),
@@ -429,7 +583,7 @@ class ProjectStorageCollector:
 
 def create_storage_router(
     require_admin: Callable[[UserAPIKeyAuth], None],
-    manager_request: Callable[[str, str], Awaitable[httpx.Response]] | None = None,
+    manager_request: Callable[..., Awaitable[httpx.Response]] | None = None,
     collector: ProjectStorageCollector | None = None,
 ) -> APIRouter:
     router: Final = APIRouter()
@@ -460,5 +614,29 @@ def create_storage_router(
             refresh=refresh,
             fetch_manager=lambda: _fetch_manager_storage(refresh),
         )
+
+    @router.post("/storage-cleanup", response_model=StorageCleanupResult)
+    async def post_storage_cleanup(
+        payload: StorageCleanupRequest,
+        user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+    ) -> StorageCleanupResult:
+        require_admin(user_api_key_dict)
+        if manager_request is None:
+            raise HTTPException(status_code=503, detail="Manager storage cleanup unavailable")
+        try:
+            response: Final = await asyncio.wait_for(
+                manager_request("POST", "/api/storage-cleanup", payload.model_dump_json().encode("utf-8")),
+                timeout=30.0,
+            )
+        except (httpx.HTTPError, TimeoutError, OSError) as error:
+            raise HTTPException(status_code=502, detail="Manager storage cleanup failed") from error
+        if response.is_error:
+            raise HTTPException(status_code=response.status_code, detail="Manager storage cleanup rejected")
+        try:
+            result: Final = StorageCleanupResult.model_validate_json(response.content)
+        except ValidationError as error:
+            raise HTTPException(status_code=502, detail="Invalid storage cleanup response") from error
+        active_collector.invalidate()
+        return result
 
     return router

@@ -253,6 +253,7 @@ describe("pageHref", () => {
     const { pageHref } = await import("./migratedPages");
 
     expect(pageHref("policy-center")).toBe("/ui/policy-center/");
+    expect(pageHref("storage")).toBe("/ui/storage/");
     expect(pageHref("api-keys")).toBe("/ui/api-keys/");
   });
 

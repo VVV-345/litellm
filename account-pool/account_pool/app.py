@@ -421,6 +421,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             storage_usage=ManagerStorageCollector(
                 resolved.data_root,
                 database_size_reader=lambda: read_postgres_database_bytes(resolved.database_url),
+                environment_reader=environments.list,
             ),
         )
     )

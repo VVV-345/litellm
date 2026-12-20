@@ -41,6 +41,7 @@ export const MIGRATED_PAGES: Record<string, string> = {
   "cost-tracking": "cost-tracking",
   "transform-request": "transform-request",
   "ui-theme": "ui-theme",
+  storage: "storage",
   logs: "logs",
   "manager-logs": "manager-logs",
   "admin-panel": "admin-panel",

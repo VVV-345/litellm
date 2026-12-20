@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Final
+from uuid import uuid4
 
+from account_pool.domain import EnvironmentRecord, EnvironmentStatus, Provider, ProxyMode, QuotaSnapshot, utc_now
 from account_pool.storage_usage import ManagerStorageCollector, create_storage_router
 from fastapi import FastAPI, Header, HTTPException, status
 from fastapi.testclient import TestClient
 
 
-def _build_manager_client(data_dir: Path, db_size: int | None = 2048) -> TestClient:
+def _build_manager_client(
+    data_dir: Path,
+    db_size: int | None = 2048,
+    *,
+    environments: Sequence[EnvironmentRecord] = (),
+    now_epoch: float = 1_800_000_000.0,
+) -> TestClient:
     app: Final = FastAPI()
 
     def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
@@ -21,7 +29,15 @@ def _build_manager_client(data_dir: Path, db_size: int | None = 2048) -> TestCli
     async def get_db_size() -> int | None:
         return db_size
 
-    collector: Final = ManagerStorageCollector(data_dir, database_size_reader=get_db_size)
+    async def list_environments() -> Sequence[EnvironmentRecord]:
+        return environments
+
+    collector: Final = ManagerStorageCollector(
+        data_dir,
+        database_size_reader=get_db_size,
+        environment_reader=list_environments,
+        wall_clock=lambda: now_epoch,
+    )
     app.include_router(create_storage_router(collector, require_token))
     return TestClient(app)
 
@@ -30,6 +46,32 @@ def _item_bytes(payload: Mapping[str, object], label: str) -> int:
     items: Final = payload["items"]
     assert isinstance(items, list)
     return next(item["bytes"] for item in items if item["label"] == label)
+
+
+def _card_record(name: str) -> EnvironmentRecord:
+    now: Final = utc_now()
+    return EnvironmentRecord(
+        id=uuid4(),
+        name=name,
+        provider=Provider.OPENAI,
+        status=EnvironmentStatus.READY,
+        enabled=True,
+        manual_cooldown=False,
+        concurrency_limit=2,
+        proxy_mode=ProxyMode.DEFAULT_GATEWAY,
+        proxy_profile_id=None,
+        available_models=(),
+        enabled_models=(),
+        auth_file_name=None,
+        auth_index=None,
+        quota=QuotaSnapshot(),
+        cooldown_until=None,
+        oauth_state=None,
+        oauth_expires_at=None,
+        last_error=None,
+        created_at=now,
+        updated_at=now,
+    )
 
 
 def test_manager_storage_requires_token_and_reports_readonly_breakdown(tmp_path: Path) -> None:
@@ -52,3 +94,79 @@ def test_manager_storage_requires_token_and_reports_readonly_breakdown(tmp_path:
     assert _item_bytes(payload, "host-state") == 64
     assert _item_bytes(payload, "postgres") == 4096
     assert str(tmp_path) not in response.text
+
+
+def test_manager_storage_maps_cards_and_cleans_only_expired_temp_dirs(tmp_path: Path) -> None:
+    import os
+
+    now_epoch: Final = 1_800_000_000.0
+    data_dir: Final = tmp_path / "data"
+    card: Final = _card_record("主号 Codex")
+    card_dir: Final = data_dir / card.id.hex
+    card_dir.mkdir(parents=True)
+    card_file: Final = card_dir / "auth.json"
+    card_file.write_bytes(b"c" * 128)
+    os.utime(card_file, (now_epoch - 90_000, now_epoch - 90_000))
+    os.utime(card_dir, (now_epoch - 90_000, now_epoch - 90_000))
+
+    old_browser: Final = data_dir / f"oauth-browser-{'a' * 32}"
+    old_browser.mkdir()
+    old_browser_file: Final = old_browser / "cache.bin"
+    old_browser_file.write_bytes(b"o" * 300)
+    os.utime(old_browser_file, (now_epoch - 10_000, now_epoch - 10_000))
+    os.utime(old_browser, (now_epoch - 10_000, now_epoch - 10_000))
+
+    fresh_browser: Final = data_dir / f"oauth-browser-{'b' * 32}"
+    fresh_browser.mkdir()
+    fresh_browser_file: Final = fresh_browser / "active.bin"
+    fresh_browser_file.write_bytes(b"f" * 50)
+    os.utime(fresh_browser_file, (now_epoch - 60, now_epoch - 60))
+    os.utime(fresh_browser, (now_epoch - 60, now_epoch - 60))
+
+    old_rollout: Final = data_dir / "runtime-rollouts" / "rel-old"
+    old_rollout.mkdir(parents=True)
+    old_rollout_file: Final = old_rollout / "backup.bin"
+    old_rollout_file.write_bytes(b"r" * 400)
+    os.utime(old_rollout_file, (now_epoch - 100_000, now_epoch - 100_000))
+    os.utime(old_rollout, (now_epoch - 100_000, now_epoch - 100_000))
+
+    fresh_rollout: Final = data_dir / "runtime-rollouts" / "rel-fresh"
+    fresh_rollout.mkdir(parents=True)
+    fresh_rollout_file: Final = fresh_rollout / "backup.bin"
+    fresh_rollout_file.write_bytes(b"n" * 70)
+    os.utime(fresh_rollout_file, (now_epoch - 600, now_epoch - 600))
+    os.utime(fresh_rollout, (now_epoch - 600, now_epoch - 600))
+
+    client: Final = _build_manager_client(data_dir, db_size=0, environments=(card,), now_epoch=now_epoch)
+    headers: Final = (("Authorization", "Bearer secret-token"),)
+
+    assert client.post("/api/storage-cleanup", json={"target": "oauth_browser_temp"}).status_code == 401
+
+    usage: Final = client.get("/api/storage-usage", headers=headers).json()
+    assert len(usage["cards"]) == 1
+    assert usage["cards"][0]["name"] == "主号 Codex"
+    assert usage["cards"][0]["bytes"] == 128
+    cleanable: Final = {entry["key"]: entry for entry in usage["cleanable"]}
+    assert cleanable["oauth_browser_temp"]["bytes"] == 300
+    assert cleanable["oauth_browser_temp"]["item_count"] == 1
+    assert cleanable["runtime_rollouts"]["bytes"] == 400
+    assert cleanable["runtime_rollouts"]["item_count"] == 1
+
+    cleaned_oauth: Final = client.post("/api/storage-cleanup", headers=headers, json={"target": "oauth_browser_temp"})
+    assert cleaned_oauth.status_code == 200
+    assert cleaned_oauth.json() == {"target": "oauth_browser_temp", "removed_count": 1, "freed_bytes": 300}
+    assert not old_browser.exists()
+    assert fresh_browser.exists()
+    assert card_dir.exists()
+
+    cleaned_rollout: Final = client.post("/api/storage-cleanup", headers=headers, json={"target": "runtime_rollouts"})
+    assert cleaned_rollout.status_code == 200
+    assert cleaned_rollout.json() == {"target": "runtime_rollouts", "removed_count": 1, "freed_bytes": 400}
+    assert not old_rollout.exists()
+    assert fresh_rollout.exists()
+    assert card_dir.exists()
+
+    after: Final = client.get("/api/storage-usage", headers=headers).json()
+    after_cleanable: Final = {entry["key"]: entry for entry in after["cleanable"]}
+    assert after_cleanable["oauth_browser_temp"]["item_count"] == 0
+    assert after_cleanable["runtime_rollouts"]["item_count"] == 0

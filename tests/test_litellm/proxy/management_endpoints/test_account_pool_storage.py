@@ -150,3 +150,56 @@ def test_storage_usage_merges_manager_data_and_degrades_gracefully(tmp_path: Pat
     assert fallback.status_code == 200
     assert fallback.json()["manager_included"] is False
     assert fallback.json()["project_bytes"] == 100
+
+
+def test_storage_usage_splits_cards_category_and_proxies_cleanup(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_bytes(b"a" * 100)
+    card_id: Final = "11111111-2222-3333-4444-555555555555"
+    card_hex: Final = card_id.replace("-", "")
+    manager_usage_bytes: Final = (
+        '{"items":['
+        f'{{"key":"data:manager-data/{card_hex}","category":"data","label":"{card_hex}","bytes":200,"file_count":2}},'
+        '{"key":"data:manager-data/other","category":"data","label":"other","bytes":100,"file_count":1},'
+        '{"key":"database:postgres","category":"database","label":"postgres","bytes":600,"file_count":0}'
+        '],"cards":['
+        f'{{"card_id":"{card_id}","name":"Alpha","provider":"openai","status":"ready","bytes":200,"file_count":2}}'
+        '],"cleanable":['
+        '{"key":"oauth_browser_temp","bytes":50,"item_count":1,"min_age_hours":2}'
+        '],"truncated":false}'
+    ).encode()
+    calls: list[tuple[str, str, bytes | None]] = []
+
+    async def manager_proxy(method: str, path: str, body: bytes | None = None) -> httpx.Response:
+        calls.append((method, path, body))
+        if method == "POST" and path == "/api/storage-cleanup":
+            return httpx.Response(
+                200,
+                content=b'{"target":"oauth_browser_temp","removed_count":1,"freed_bytes":50}',
+                headers=(("content-type", "application/json"),),
+            )
+        return httpx.Response(
+            200,
+            content=manager_usage_bytes,
+            headers=(("content-type", "application/json"),),
+        )
+
+    collector: Final = ProjectStorageCollector(project_root_resolver=lambda: tmp_path, full_log_dir_resolver=lambda: None)
+    non_admin: Final = _build_client(role=LitellmUserRoles.INTERNAL_USER, collector=collector, manager_request=manager_proxy)
+    assert non_admin.post("/account_pool/storage-cleanup", json={"target": "oauth_browser_temp"}).status_code == 403
+    assert calls == []
+
+    admin: Final = _build_client(role=LitellmUserRoles.PROXY_ADMIN, collector=collector, manager_request=manager_proxy)
+    usage: Final = admin.get("/account_pool/storage-usage").json()
+    categories: Final = {entry["category"]: entry["bytes"] for entry in usage["categories"]}
+    assert categories == {"app": 100, "cards": 200, "data": 100, "database": 600}
+    assert sum(categories.values()) == usage["project_bytes"]
+    assert usage["cards"][0]["name"] == "Alpha"
+    assert usage["cleanable"][0]["key"] == "oauth_browser_temp"
+
+    cleaned: Final = admin.post("/account_pool/storage-cleanup", json={"target": "oauth_browser_temp"})
+    assert cleaned.status_code == 200
+    assert cleaned.json() == {"target": "oauth_browser_temp", "removed_count": 1, "freed_bytes": 50}
+    assert calls[-1] == ("POST", "/api/storage-cleanup", b'{"target":"oauth_browser_temp"}')
+
+    refreshed: Final = admin.get("/account_pool/storage-usage").json()
+    assert refreshed["cached"] is False

@@ -1,12 +1,14 @@
-"""本模块提供 Manager 侧项目数据目录与 PostgreSQL 数据库占用的只读统计接口。"""
+"""本模块提供 Manager 侧项目数据目录、卡片占用与 PostgreSQL 数据库占用的统计及安全清理接口。"""
 
 from __future__ import annotations
 
 import asyncio
 import os
+import re
+import shutil
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
@@ -15,11 +17,18 @@ from fastapi import APIRouter, Depends
 from psycopg import Error as PsycopgError
 from pydantic import BaseModel, ConfigDict, Field
 
+from account_pool.domain import EnvironmentRecord
 from account_pool.repository import database_connection
 
 _MAX_SCAN_ENTRIES: Final = 50_000
 _MAX_SCAN_DEPTH: Final = 12
 _MAX_ITEMS: Final = 12
+_MAX_CARDS: Final = 100
+_OAUTH_BROWSER_DIR_PATTERN: Final = re.compile(r"^oauth-browser-[0-9a-f]{32}$")
+_OAUTH_BROWSER_MIN_AGE_SECONDS: Final = 2 * 3600
+_RUNTIME_ROLLOUTS_MIN_AGE_SECONDS: Final = 24 * 3600
+
+CleanupTarget = Literal["oauth_browser_temp", "runtime_rollouts"]
 
 
 class ManagerStorageItem(BaseModel):
@@ -33,11 +42,49 @@ class ManagerStorageItem(BaseModel):
     truncated: bool = False
 
 
+class ManagerCardStorageItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    card_id: str
+    name: str
+    provider: str
+    status: str
+    bytes: int = Field(ge=0)
+    file_count: int = Field(ge=0)
+    truncated: bool = False
+
+
+class ManagerCleanableItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    key: CleanupTarget
+    bytes: int = Field(ge=0)
+    item_count: int = Field(ge=0)
+    min_age_hours: int = Field(ge=1)
+    truncated: bool = False
+
+
 class ManagerStorageUsage(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     items: tuple[ManagerStorageItem, ...]
+    cards: tuple[ManagerCardStorageItem, ...] = ()
+    cleanable: tuple[ManagerCleanableItem, ...] = ()
     truncated: bool = False
+
+
+class StorageCleanupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    target: CleanupTarget
+
+
+class StorageCleanupResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    target: CleanupTarget
+    removed_count: int = Field(ge=0)
+    freed_bytes: int = Field(ge=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,12 +92,18 @@ class _DirTotals:
     bytes: int
     file_count: int
     truncated: bool
+    latest_mtime: float = 0.0
 
 
 def _scan_directory(root: Path, remaining_budget: int) -> tuple[_DirTotals, int]:
     total_bytes = 0  # rebind-ok: accumulate scanned file bytes
     file_count = 0  # rebind-ok: accumulate scanned file count
     truncated = False  # rebind-ok: mark bounded depth or budget
+    latest_mtime = 0.0  # rebind-ok: track newest entry mtime for cleanup age guard
+    try:
+        latest_mtime = max(latest_mtime, root.lstat().st_mtime)  # rebind-ok: include root mtime
+    except OSError:
+        pass
     budget = remaining_budget  # rebind-ok: track remaining entry budget
     queue: Final[deque[tuple[Path, int]]] = deque(((root, 0),))  # mutable-ok: bounded BFS directory traversal queue
     while queue:
@@ -68,8 +121,9 @@ def _scan_directory(root: Path, remaining_budget: int) -> tuple[_DirTotals, int]
                     try:
                         if entry.is_symlink():
                             continue
+                        stat_result: Final = entry.stat(follow_symlinks=False)
+                        latest_mtime = max(latest_mtime, stat_result.st_mtime)  # rebind-ok: keep newest mtime
                         if entry.is_file(follow_symlinks=False):
-                            stat_result: Final = entry.stat(follow_symlinks=False)
                             total_bytes += max(0, stat_result.st_size)  # rebind-ok: accumulate bytes
                             file_count += 1  # rebind-ok: accumulate files
                         elif entry.is_dir(follow_symlinks=False):
@@ -80,7 +134,19 @@ def _scan_directory(root: Path, remaining_budget: int) -> tuple[_DirTotals, int]
             continue
         if budget <= 0:
             break
-    return _DirTotals(bytes=total_bytes, file_count=file_count, truncated=truncated), budget
+    return (
+        _DirTotals(bytes=total_bytes, file_count=file_count, truncated=truncated, latest_mtime=latest_mtime),
+        budget,
+    )
+
+
+def _is_strict_child(child: Path, parent: Path) -> bool:
+    try:
+        resolved_parent: Final = parent.resolve()
+        resolved_child: Final = child.resolve()
+        return resolved_child != resolved_parent and resolved_child.is_relative_to(resolved_parent)
+    except OSError:
+        return False
 
 
 async def read_postgres_database_bytes(database_url: str) -> int | None:
@@ -102,20 +168,88 @@ class ManagerStorageCollector:
         data_root: Path,
         *,
         database_size_reader: Callable[[], Awaitable[int | None]] | None = None,
+        environment_reader: Callable[[], Awaitable[Sequence[EnvironmentRecord]]] | None = None,
         cache_ttl_seconds: float = 60.0,
+        wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self._data_root: Final = data_root
         self._database_size_reader: Final = database_size_reader
+        self._environment_reader: Final = environment_reader
         self._cache_ttl_seconds: Final = max(1.0, cache_ttl_seconds)
+        self._wall_clock: Final = wall_clock
         self._lock: Final = asyncio.Lock()
         self._cached_value: ManagerStorageUsage | None = None
         self._cached_at: float = 0.0
 
-    def _scan_data_root(self) -> tuple[tuple[ManagerStorageItem, ...], bool]:
+    def invalidate(self) -> None:
+        self._cached_value = None
+        self._cached_at = 0.0
+
+    def _scan_rollout_cleanable(
+        self,
+        rollouts_dir: Path,
+        now_epoch: float,
+        remaining_budget: int,
+    ) -> tuple[ManagerCleanableItem, int]:
+        if not rollouts_dir.exists() or not rollouts_dir.is_dir():
+            return (
+                ManagerCleanableItem(
+                    key="runtime_rollouts",
+                    bytes=0,
+                    item_count=0,
+                    min_age_hours=_RUNTIME_ROLLOUTS_MIN_AGE_SECONDS // 3600,
+                ),
+                remaining_budget,
+            )
+        budget = remaining_budget  # rebind-ok: share scan entry budget across rollout subdirs
+        clean_bytes = 0  # rebind-ok: accumulate eligible rollout bytes
+        clean_count = 0  # rebind-ok: accumulate eligible rollout dir count
+        truncated = False  # rebind-ok: propagate truncation
+        try:
+            with os.scandir(rollouts_dir) as entries:
+                for entry in entries:
+                    if budget <= 0:
+                        truncated = True  # rebind-ok: mark entry budget reached
+                        break
+                    budget -= 1  # rebind-ok: consume scan budget
+                    try:
+                        if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                            continue
+                        totals, budget = _scan_directory(Path(entry.path), budget)  # rebind-ok: update budget
+                        truncated = truncated or totals.truncated  # rebind-ok: propagate truncation
+                        # 仅将超过 24 小时未变动的回滚目录视作可安全清理，避免误删进行中的升级备份。
+                        if not totals.truncated and (now_epoch - totals.latest_mtime) >= _RUNTIME_ROLLOUTS_MIN_AGE_SECONDS:
+                            clean_bytes += totals.bytes  # rebind-ok: accumulate bytes
+                            clean_count += 1  # rebind-ok: accumulate dir count
+                    except OSError:
+                        continue
+        except OSError:
+            truncated = True  # rebind-ok: mark unreadable directory
+        return (
+            ManagerCleanableItem(
+                key="runtime_rollouts",
+                bytes=clean_bytes,
+                item_count=clean_count,
+                min_age_hours=_RUNTIME_ROLLOUTS_MIN_AGE_SECONDS // 3600,
+                truncated=truncated,
+            ),
+            budget,
+        )
+
+    def _scan_data_root(
+        self,
+        env_by_hex: dict[str, EnvironmentRecord],
+    ) -> tuple[tuple[ManagerStorageItem, ...], tuple[ManagerCardStorageItem, ...], tuple[ManagerCleanableItem, ...], bool]:
         if not self._data_root.exists() or not self._data_root.is_dir():
-            return (), False
+            return (), (), (), False
+        now_epoch: Final = self._wall_clock()
         budget = _MAX_SCAN_ENTRIES  # rebind-ok: track remaining entry budget
         items: Final[list[ManagerStorageItem]] = []  # mutable-ok: accumulate bounded top-level directory items
+        cards: Final[list[ManagerCardStorageItem]] = []  # mutable-ok: accumulate per-card usage rows
+        oauth_bytes = 0  # rebind-ok: accumulate eligible oauth browser temp bytes
+        oauth_count = 0  # rebind-ok: accumulate eligible oauth browser temp count
+        oauth_truncated = False  # rebind-ok: track oauth temp scan truncation
+        rollout_cleanable: ManagerCleanableItem | None = None  # rebind-ok: capture runtime-rollouts scan result
         root_bytes = 0  # rebind-ok: accumulate root files
         root_files = 0  # rebind-ok: accumulate root file count
         truncated = False  # rebind-ok: propagate scan truncation
@@ -134,9 +268,8 @@ class ManagerStorageCollector:
                             root_bytes += max(0, stat_result.st_size)  # rebind-ok: accumulate root files
                             root_files += 1  # rebind-ok: accumulate root file count
                         elif entry.is_dir(follow_symlinks=False):
-                            totals, budget = _scan_directory(  # rebind-ok: update remaining budget
-                                Path(entry.path), budget
-                            )
+                            child_path: Final = Path(entry.path)
+                            totals, budget = _scan_directory(child_path, budget)  # rebind-ok: update budget
                             truncated = truncated or totals.truncated  # rebind-ok: propagate truncation
                             items.append(
                                 ManagerStorageItem(
@@ -148,10 +281,35 @@ class ManagerStorageCollector:
                                     truncated=totals.truncated,
                                 )
                             )
+                            record = env_by_hex.get(entry.name)
+                            if record is not None:
+                                cards.append(
+                                    ManagerCardStorageItem(
+                                        card_id=str(record.id),
+                                        name=record.name,
+                                        provider=str(record.provider),
+                                        status=str(record.status),
+                                        bytes=totals.bytes,
+                                        file_count=totals.file_count,
+                                        truncated=totals.truncated,
+                                    )
+                                )
+                            elif _OAUTH_BROWSER_DIR_PATTERN.fullmatch(entry.name):
+                                if totals.truncated:
+                                    oauth_truncated = True  # rebind-ok: propagate truncation
+                                elif (now_epoch - totals.latest_mtime) >= _OAUTH_BROWSER_MIN_AGE_SECONDS:
+                                    oauth_bytes += totals.bytes  # rebind-ok: accumulate bytes
+                                    oauth_count += 1  # rebind-ok: accumulate dirs
+                            elif entry.name == "runtime-rollouts":
+                                rollout_cleanable, budget = self._scan_rollout_cleanable(  # rebind-ok: update budget
+                                    child_path,
+                                    now_epoch,
+                                    budget,
+                                )
                     except OSError:
                         continue
         except OSError:
-            return (), False
+            return (), (), (), False
         if root_bytes > 0 or root_files > 0:
             items.append(
                 ManagerStorageItem(
@@ -164,7 +322,77 @@ class ManagerStorageCollector:
                 )
             )
         items.sort(key=lambda item: (-item.bytes, item.key))
-        return tuple(items[:_MAX_ITEMS]), truncated
+        cards.sort(key=lambda item: (-item.bytes, item.card_id))
+        cleanable: Final = (
+            ManagerCleanableItem(
+                key="oauth_browser_temp",
+                bytes=oauth_bytes,
+                item_count=oauth_count,
+                min_age_hours=_OAUTH_BROWSER_MIN_AGE_SECONDS // 3600,
+                truncated=oauth_truncated,
+            ),
+            rollout_cleanable
+            or ManagerCleanableItem(
+                key="runtime_rollouts",
+                bytes=0,
+                item_count=0,
+                min_age_hours=_RUNTIME_ROLLOUTS_MIN_AGE_SECONDS // 3600,
+            ),
+        )
+        return tuple(items[:_MAX_ITEMS]), tuple(cards[:_MAX_CARDS]), cleanable, truncated
+
+    def _cleanup_sync(self, target: CleanupTarget) -> StorageCleanupResult:
+        if not self._data_root.exists() or not self._data_root.is_dir():
+            return StorageCleanupResult(target=target, removed_count=0, freed_bytes=0)
+        now_epoch: Final = self._wall_clock()
+        base_dir: Final = self._data_root if target == "oauth_browser_temp" else (self._data_root / "runtime-rollouts")
+        min_age: Final = (
+            _OAUTH_BROWSER_MIN_AGE_SECONDS if target == "oauth_browser_temp" else _RUNTIME_ROLLOUTS_MIN_AGE_SECONDS
+        )
+        if not base_dir.exists() or not base_dir.is_dir():
+            return StorageCleanupResult(target=target, removed_count=0, freed_bytes=0)
+        if target == "runtime_rollouts" and not _is_strict_child(base_dir, self._data_root):
+            return StorageCleanupResult(target=target, removed_count=0, freed_bytes=0)
+        removed_count = 0  # rebind-ok: count removed directories
+        freed_bytes = 0  # rebind-ok: sum freed bytes
+        try:
+            with os.scandir(base_dir) as entries:
+                candidates: Final = tuple(entries)
+        except OSError:
+            return StorageCleanupResult(target=target, removed_count=0, freed_bytes=0)
+        for entry in candidates:
+            if target == "oauth_browser_temp" and _OAUTH_BROWSER_DIR_PATTERN.fullmatch(entry.name) is None:
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                    continue
+                child_path = Path(entry.path)
+                if not _is_strict_child(child_path, base_dir):
+                    continue
+                totals, _ = _scan_directory(child_path, _MAX_SCAN_ENTRIES)
+                if totals.truncated or (now_epoch - totals.latest_mtime) < min_age:
+                    continue
+                shutil.rmtree(child_path)
+                removed_count += 1  # rebind-ok: count removed directories
+                freed_bytes += totals.bytes  # rebind-ok: sum freed bytes
+            except OSError:
+                continue
+        return StorageCleanupResult(target=target, removed_count=removed_count, freed_bytes=freed_bytes)
+
+    async def cleanup(self, target: CleanupTarget) -> StorageCleanupResult:
+        async with self._lock:
+            result: Final = await asyncio.to_thread(self._cleanup_sync, target)
+            self.invalidate()
+            return result
+
+    async def _read_environments_by_hex(self) -> dict[str, EnvironmentRecord]:
+        if self._environment_reader is None:
+            return {}
+        try:
+            records: Final = await self._environment_reader()
+            return {record.id.hex: record for record in records}
+        except Exception:
+            return {}
 
     async def collect(self, *, refresh: bool = False) -> ManagerStorageUsage:
         now: Final = time.monotonic()
@@ -176,7 +404,8 @@ class ManagerStorageCollector:
             locked_cached: Final = self._cached_value
             if not refresh and locked_cached is not None and (locked_now - self._cached_at) < self._cache_ttl_seconds:
                 return locked_cached
-            dir_items, truncated = await asyncio.to_thread(self._scan_data_root)
+            env_by_hex: Final = await self._read_environments_by_hex()
+            dir_items, cards, cleanable, truncated = await asyncio.to_thread(self._scan_data_root, env_by_hex)
             db_bytes: Final = (
                 await self._database_size_reader() if self._database_size_reader is not None else None
             )
@@ -195,7 +424,7 @@ class ManagerStorageCollector:
                 else ()
             )
             merged: Final = tuple(sorted((*dir_items, *extra), key=lambda item: (-item.bytes, item.key)))[:_MAX_ITEMS]
-            result: Final = ManagerStorageUsage(items=merged, truncated=truncated)
+            result: Final = ManagerStorageUsage(items=merged, cards=cards, cleanable=cleanable, truncated=truncated)
             self._cached_value = result
             self._cached_at = time.monotonic()
             return result
@@ -210,5 +439,9 @@ def create_storage_router(
     @router.get("/api/storage-usage", response_model=ManagerStorageUsage)
     async def get_storage_usage(refresh: bool = False) -> ManagerStorageUsage:
         return await collector.collect(refresh=refresh)
+
+    @router.post("/api/storage-cleanup", response_model=StorageCleanupResult)
+    async def post_storage_cleanup(payload: StorageCleanupRequest) -> StorageCleanupResult:
+        return await collector.cleanup(payload.target)
 
     return router

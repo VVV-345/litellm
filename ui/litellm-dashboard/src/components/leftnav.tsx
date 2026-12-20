@@ -38,6 +38,7 @@ import {
   FileText,
   FlaskConical,
   Folder,
+  HardDrive,
   HeartPulse,
   KeyRound,
   LayoutGrid,
@@ -391,6 +392,13 @@ const menuGroups: MenuGroup[] = [
             roles: all_admin_roles,
           },
           { key: "ui-theme", page: "ui-theme", label: "UI Theme", icon: <Palette {...ICON} />, roles: all_admin_roles },
+          {
+            key: "storage",
+            page: "storage",
+            label: "Storage",
+            icon: <HardDrive {...ICON} />,
+            roles: proxyAdminRoles,
+          },
         ],
       },
     ],
@@ -518,7 +526,8 @@ const Sidebar_: React.FC<SidebarProps> = ({
             item.key === "card-ranking" ||
             item.key === "policy-center" ||
             item.key === "feedback" ||
-            item.key === "manager-logs") &&
+            item.key === "manager-logs" ||
+            item.key === "storage") &&
           isViewOnly
         )
           return false;

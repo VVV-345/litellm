@@ -44,6 +44,7 @@ export const pageDescriptions: Record<string, string> = {
   "admin-panel": "Access admin panel and settings",
   "account-pool": "Manage provider accounts, authorization, routing, quotas, and card settings",
   "policy-center": "One place for cross-card routing, in-card defaults, and card exceptions",
+  storage: "Inspect project disk usage across logs, cards, data, and databases, and clean up safely",
 };
 
 export interface PageMetadata {
