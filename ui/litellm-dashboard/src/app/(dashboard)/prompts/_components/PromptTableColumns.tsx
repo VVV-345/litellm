@@ -46,6 +46,8 @@ function PromptModelCell({ prompt, modelHubData }: { prompt: PromptSpec; modelHu
             <img
               src={logo}
               alt=""
+              loading="lazy"
+              decoding="async"
               className="size-4 shrink-0"
               onError={(event) => {
                 (event.currentTarget as HTMLImageElement).style.display = "none";

@@ -31,6 +31,8 @@ function CredentialProviderCell({ provider }: { provider: string | undefined }) 
         <img
           src={logo}
           alt=""
+          loading="lazy"
+          decoding="async"
           className="size-4 shrink-0"
           onError={(event) => {
             (event.currentTarget as HTMLImageElement).style.display = "none";

@@ -248,6 +248,8 @@ export const getRequestLogsTableColumns = ({
             <img
               src={getLogoUrl(log, provider)}
               alt=""
+              loading="lazy"
+              decoding="async"
               className="size-4 shrink-0"
               onError={(event) => {
                 event.currentTarget.style.display = "none";

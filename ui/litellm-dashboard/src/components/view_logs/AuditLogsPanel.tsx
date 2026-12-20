@@ -100,6 +100,8 @@ export default function AuditLogsPanel({
         <img
           src={resolveLogoSrc(auditLogsPreviewImg)}
           alt={t("ui.Audit Logs Preview")}
+          loading="lazy"
+          decoding="async"
           style={{
             maxWidth: "100%",
             maxHeight: "700px",

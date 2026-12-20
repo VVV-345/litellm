@@ -116,7 +116,7 @@ const MCPLogoSelector: React.FC<MCPLogoSelectorProps> = ({ value, onChange }) =>
                         isSelected ? "border-primary bg-accent shadow-xs" : "border-border hover:bg-accent",
                       )}
                     >
-                      <img src={logo.src} alt={logo.name} className="h-5 w-5 object-contain" />
+                      <img src={logo.src} alt={logo.name} loading="lazy" decoding="async" className="h-5 w-5 object-contain" />
                     </button>
                   }
                 />

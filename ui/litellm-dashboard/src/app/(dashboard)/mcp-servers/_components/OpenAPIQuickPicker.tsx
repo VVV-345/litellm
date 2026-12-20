@@ -89,6 +89,8 @@ const OpenAPIQuickPicker: React.FC<OpenAPIQuickPickerProps> = ({ accessToken, se
                 <img
                   src={api.icon_url}
                   alt={api.title}
+                  loading="lazy"
+                  decoding="async"
                   className="h-7 w-7 object-contain"
                   onError={() => handleImgError(api.name)}
                 />

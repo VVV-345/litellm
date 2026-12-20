@@ -123,6 +123,8 @@ function ProviderChips({ providers }: { providers: string[] }) {
               <img
                 src={logo}
                 alt={provider}
+                loading="lazy"
+                decoding="async"
                 className="size-3 shrink-0 object-contain"
                 onError={(e) => {
                   (e.target as HTMLImageElement).style.display = "none";
