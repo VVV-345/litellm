@@ -1,4 +1,4 @@
-import { add } from "date-fns";
+import dayjs from "@/lib/datetime";
 
 const HAS_TIMEZONE_SUFFIX = /[zZ]$|[+-]\d{2}:?\d{2}$/;
 
@@ -51,19 +51,20 @@ export function calculateExpiryPreviewFromDuration(duration: string | undefined)
 
     const now = new Date();
     // Check "mo" before "m" to avoid a false prefix match (e.g. "1mo" → minutes).
+    const base = dayjs(now);
     let newExpiry: Date;
     if (duration.endsWith("mo")) {
-      newExpiry = add(now, { months: amount });
+      newExpiry = base.add(amount, "month").toDate();
     } else if (duration.endsWith("s")) {
-      newExpiry = add(now, { seconds: amount });
+      newExpiry = base.add(amount, "second").toDate();
     } else if (duration.endsWith("m")) {
-      newExpiry = add(now, { minutes: amount });
+      newExpiry = base.add(amount, "minute").toDate();
     } else if (duration.endsWith("h")) {
-      newExpiry = add(now, { hours: amount });
+      newExpiry = base.add(amount, "hour").toDate();
     } else if (duration.endsWith("d")) {
-      newExpiry = add(now, { days: amount });
+      newExpiry = base.add(amount, "day").toDate();
     } else if (duration.endsWith("w")) {
-      newExpiry = add(now, { weeks: amount });
+      newExpiry = base.add(amount, "week").toDate();
     } else {
       throw new Error("Invalid duration format");
     }
