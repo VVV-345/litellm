@@ -3,9 +3,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@plugin '@headlessui/tailwindcss';
-@plugin '@tailwindcss/forms';
-
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* shadcn Base UI primitives reference these variants; upstream omits them (shadcn-ui/ui#9196) */
@@ -247,37 +244,6 @@
     outline-color: color-mix(in oklab, var(--color-ring) 50%, transparent);
   }
 
-  /* @tailwindcss/forms paints a 1px blue-600 ring via box-shadow on :focus, which `outline-none`
-     cannot cancel. Components that declare their own focus ring override this from the utilities
-     layer; the ones that do not inherit a blue rectangle. `:not([disabled])` is here only to
-     outweigh the plugin's own (0,1,1) selector, which Tailwind emits after this block. Delete
-     along with the plugin once no route renders a Tremor form control. */
-  :is(input, textarea, select):focus:not([disabled]) {
-    --tw-ring-color: initial;
-    --tw-ring-shadow: 0 0 #0000;
-    border-color: var(--color-border);
-  }
-
-  /* Same plugin, resting state: it also gives every bare input a border, a white fill, 0.5rem/0.75rem
-     padding and 1rem text. shadcn primitives style themselves and only break where a base class omits
-     those, which today is `combobox-chip-input` alone (audited against every input-rendering file in
-     components/ui). These values restore Tailwind's own preflight, and `[data-slot]` outweighs the
-     plugin's zero-specificity `input:where(:not([type]))`. Delete along with the plugin. */
-  [data-slot="combobox-chip-input"] {
-    border-width: 0;
-    background-color: transparent;
-    padding: 0;
-    font: inherit;
-    letter-spacing: inherit;
-  }
-
-  /* Same plugin's white fill, on the hand-rolled controls outside components/ui that the audit
-     above did not cover. Tracks --background so light mode keeps the white it already painted.
-     Delete along with the plugin. */
-  :is(input, textarea, select):not([type="checkbox"], [type="radio"], [data-slot="combobox-chip-input"]) {
-    background-color: var(--color-background);
-  }
-
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;
@@ -308,14 +274,4 @@
    showing its own edges around a differently sized child. */
 [data-slot="dialog-content"][data-nested-dialog-open] {
   visibility: hidden;
-}
-
-/* @tailwindcss/forms resolves theme('spacing.10') to its 0.25rem fallback under Tailwind v4,
-   and utility classes like `px-3` / `px-2` also overwrite `padding-right` below the chevron's
-   1.5em footprint. Reserve enough inline-end padding on native single-select controls so
-   option labels never collide with the dropdown arrow. Delete along with the plugin. */
-select:not([multiple]):not([size]),
-select:not([multiple])[size="1"] {
-  background-position: right 0.5rem center;
-  padding-inline-end: 2.25rem;
 }
