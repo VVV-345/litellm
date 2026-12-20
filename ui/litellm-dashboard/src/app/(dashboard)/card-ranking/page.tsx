@@ -517,9 +517,9 @@ export default function CardRankingPage() {
       {cards.isPending && <p role="status" className="text-sm text-muted-foreground">{t("cardRanking.loading")}</p>}
 
       {cards.isSuccess && (
-        <div className="@container overflow-x-auto rounded-lg border bg-card">
+        <div className="@container scroll-fade-e max-h-[72dvh] overflow-auto rounded-lg border bg-card">
           <table aria-label={title} className="w-full text-left text-sm tabular-nums @max-5xl:block">
-            <thead className="bg-muted/50 text-xs text-muted-foreground @max-5xl:block">
+            <thead className="sticky top-0 z-chrome bg-muted/95 text-xs text-muted-foreground backdrop-blur-xs @max-5xl:block">
               <tr className="@max-5xl:grid @max-5xl:grid-cols-3 @max-5xl:gap-1 @max-5xl:p-2">
                 <th scope="col" className="w-16 px-3 py-2.5 whitespace-nowrap @max-5xl:sr-only">
                   {t("cardRanking.rank")}
@@ -533,7 +533,7 @@ export default function CardRankingPage() {
                   >
                     <button
                       type="button"
-                      className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary @max-5xl:size-full @max-5xl:min-h-9 @max-5xl:justify-center @max-5xl:rounded @max-5xl:hover:bg-muted"
+                      className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary @max-5xl:size-full @max-5xl:min-h-9 @max-5xl:justify-center @max-5xl:rounded-md @max-5xl:hover:bg-muted"
                       onClick={() => toggleSort(key)}
                     >
                       <span className={sort.key === key ? "font-semibold text-primary" : undefined}>{t(`cardRanking.${key}`)}</span>

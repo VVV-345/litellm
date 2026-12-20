@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import CopyButton from "@/components/shared/CopyButton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -653,9 +654,9 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
           {cards.length === 0 ? (
             <p className="text-sm text-muted-foreground">{copy.noCards}</p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="scroll-fade-e max-h-[55dvh] overflow-auto">
               <table className="w-full text-left text-sm">
-                <thead className="border-b text-xs text-muted-foreground">
+                <thead className="sticky top-0 z-chrome border-b bg-card/95 text-xs text-muted-foreground backdrop-blur-xs">
                   <tr>
                     <th className="py-2 pr-4 font-medium">{copy.colCard}</th>
                     <th className="py-2 pr-4 font-medium">{copy.colProvider}</th>
@@ -702,9 +703,9 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
           {!usage || usage.items.length === 0 ? (
             <p className="text-sm text-muted-foreground">{copy.emptyItems}</p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="scroll-fade-e max-h-[55dvh] overflow-auto">
               <table className="w-full text-left text-sm">
-                <thead className="border-b text-xs text-muted-foreground">
+                <thead className="sticky top-0 z-chrome border-b bg-card/95 text-xs text-muted-foreground backdrop-blur-xs">
                   <tr>
                     <th className="py-2 pr-4 font-medium">{copy.colItem}</th>
                     <th className="py-2 pr-4 font-medium">{copy.colCategory}</th>
@@ -716,7 +717,12 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
                 <tbody className="divide-y">
                   {usage.items.map((item) => (
                     <tr key={item.key}>
-                      <td className="py-2.5 pr-4 font-mono text-xs text-foreground">{item.label}</td>
+                      <td className="py-2.5 pr-4 font-mono text-xs text-foreground">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>{item.label}</span>
+                          <CopyButton value={item.label} label={isEn ? `Copy ${item.label}` : `复制 ${item.label}`} />
+                        </span>
+                      </td>
                       <td className="py-2.5 pr-4">
                         <Badge variant="secondary">{itemCategoryLabel(item.category, isEn)}</Badge>
                       </td>

@@ -615,9 +615,9 @@ export function AccountPoolOnboardingPanel({
                       </ul>
                     </details>
                   )}
-                  <div className="max-h-64 overflow-auto rounded-lg border">
+                  <div className="scroll-fade-e max-h-64 overflow-auto rounded-lg border">
                     <table className="w-full text-left text-sm">
-                      <thead className="bg-muted/50">
+                      <thead className="sticky top-0 z-chrome bg-muted/95 backdrop-blur-xs">
                         <tr>
                           <th className="p-3">{t("accountPool.onboarding.panel.colFileAccount")}</th>
                           <th>{t("accountPool.onboarding.panel.colCheckResult")}</th>

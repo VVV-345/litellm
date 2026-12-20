@@ -116,9 +116,9 @@ export function AccountPoolOnboardingTasks({
         </div>
       ) : (
         <>
-          <div className="overflow-x-auto rounded-xl border">
+          <div className="scroll-fade-e max-h-[65dvh] overflow-auto rounded-lg border">
             <table className="w-full min-w-[700px] text-left text-sm">
-              <thead className="bg-muted/50">
+              <thead className="sticky top-0 z-chrome bg-muted/95 backdrop-blur-xs">
                 <tr>
                   <th className="p-3">{t("accountPool.onboarding.tasks.colAccountFile")}</th>
                   <th className="p-3">{t("accountPool.onboarding.tasks.colStatus")}</th>
