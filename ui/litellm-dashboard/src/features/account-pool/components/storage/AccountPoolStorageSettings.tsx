@@ -43,6 +43,7 @@ import { clearFullLogs, fullLogStorage } from "@/components/view_logs/fullLogsAp
 import { clearOperationLogs, getOperationLogStorage } from "@/components/view_logs/operationLogsApi";
 import { pageHref } from "@/utils/migratedPages";
 import { isAdminRole } from "@/utils/roles";
+import { toast } from "@/lib/toast";
 import {
   cleanupAccountPoolStorage,
   clearAccountPoolManagerLogs,
@@ -79,33 +80,23 @@ const SUMMARY_COLORS: Record<AccountPoolStorageSummaryCategory, string> = {
   app: "bg-slate-500",
 };
 
-const SUMMARY_LABELS: Record<AccountPoolStorageSummaryCategory, { zh: string; en: string }> = {
-  logs: { zh: "日志", en: "Logs" },
-  cards: { zh: "号池卡片", en: "Cards" },
-  database: { zh: "数据库", en: "Database" },
-  data: { zh: "其他数据", en: "Other Data" },
-  app: { zh: "应用代码", en: "Application" },
-};
-
-const itemCategoryLabel = (category: string, isEn: boolean): string => {
-  const key = category as AccountPoolStorageSummaryCategory;
-  if (key in SUMMARY_LABELS) {
-    return isEn ? SUMMARY_LABELS[key].en : SUMMARY_LABELS[key].zh;
-  }
-  return category;
-};
-
-const formatRetentionLabel = (value: RetentionChoice | ManagerLogRetentionChoice, isEn: boolean): string => {
-  if (value === "all") return isEn ? "All records" : "全部记录";
-  return isEn ? `Older than ${value} days` : `${value} 天前`;
-};
+const SUMMARY_KEYS: ReadonlySet<string> = new Set<AccountPoolStorageSummaryCategory>([
+  "logs",
+  "cards",
+  "database",
+  "data",
+  "app",
+]);
 
 const formatNumber = (value: number, locale: string): string => new Intl.NumberFormat(locale).format(value);
 
 export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoolStorageSettingsProps) => {
-  const { i18n } = useTranslation();
-  const isEn = (i18n.language ?? "").toLowerCase().startsWith("en");
+  const { t, i18n } = useTranslation();
   const locale = i18n.language || "zh-CN";
+  const categoryLabel = (category: string): string =>
+    SUMMARY_KEYS.has(category) ? t(`storageSettings.category.${category}`) : category;
+  const retentionLabel = (value: RetentionChoice | ManagerLogRetentionChoice): string =>
+    value === "all" ? t("storageSettings.retentionAll") : t("storageSettings.retentionDays", { days: value });
   const queryClient = useQueryClient();
   const authorized = Boolean(accessToken && userRole && isAdminRole(userRole));
 
@@ -141,120 +132,6 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
     staleTime: 30_000,
   });
 
-  const copy = isEn
-    ? {
-        title: "Storage",
-        subtitle: "Inspect disk usage across logs, cards, databases, and application files, and clean up safely.",
-        adminOnly: "Proxy admin access is required to inspect or clean up project storage.",
-        refresh: "Refresh",
-        totalLabel: "Project Total",
-        diskShare: (share: number, free: string, total: string) =>
-          `${share.toFixed(2)}% of disk · ${free} free / ${total} total`,
-        files: (count: number) => `${formatNumber(count, locale)} files`,
-        updated: "Updated",
-        cached: "Cached",
-        truncated: "Scan limit reached; numbers reflect a partial snapshot.",
-        managerMissing: "Manager data and card sizes are temporarily unavailable.",
-        loadError: "Failed to load storage statistics.",
-        categoriesTitle: "Usage by Category",
-        cleanupTitle: "Safe Cleanup",
-        cleanupDesc: "Only logs and expired temporary artifacts can be removed here. Active cards and credentials are never deleted.",
-        fullLogsTitle: "Full Conversation Logs",
-        fullLogsDesc: "Compressed request/response SQLite database (auto-vacuum enabled).",
-        opLogsTitle: "Operation & Error Logs",
-        opLogsDesc: "PostgreSQL account_pool_error_log table.",
-        managerLogsTitle: "OAuth Browser Diagnostics",
-        managerLogsDesc: "Structured browser session events stored by Manager.",
-        oauthTempTitle: "Expired OAuth Browser Temp Dirs",
-        oauthTempDesc: (hours: number) => `Temporary browser directories inactive for over ${hours}h.`,
-        rolloutsTitle: "Old Upgrade Rollout Caches",
-        rolloutsDesc: (hours: number) => `Historical rollout backups inactive for over ${hours}h.`,
-        rows: (count: number) => `${formatNumber(count, locale)} records`,
-        dirs: (count: number) => `${formatNumber(count, locale)} dirs`,
-        clean: "Clean up",
-        nothingToClean: "Nothing eligible",
-        cardsTitle: "Card Storage Usage",
-        cardsDesc: "Per-card runtime directory usage. Manage or delete cards from Account Pool.",
-        manageCards: "Open Account Pool",
-        noCards: "No card environment directories found.",
-        colCard: "Card",
-        colProvider: "Provider",
-        colStatus: "Status",
-        colSize: "Size",
-        colFiles: "Files",
-        colShare: "Share",
-        itemsTitle: "Directory & Data Breakdown",
-        itemsDesc: "Top items collected from LiteLLM and Manager.",
-        emptyItems: "No storage items available.",
-        colItem: "Item",
-        colCategory: "Category",
-        confirmTitle: "Confirm Cleanup",
-        confirmCancel: "Cancel",
-        confirmRun: "Confirm Delete",
-        doneTitle: "Cleanup completed",
-        errTitle: "Cleanup failed",
-        cleanedRows: (name: string, deleted: number) => `${name}: removed ${formatNumber(deleted, locale)} records.`,
-        cleanedDirs: (name: string, count: number, freed: string) =>
-          `${name}: removed ${formatNumber(count, locale)} dirs, freed ${freed}.`,
-        actionFailed: (message: string) => `Cleanup failed: ${message}`,
-      }
-    : {
-        title: "存储空间",
-        subtitle: "查看当前项目在日志、号池卡片、数据库与应用目录上的空间占用，并提供安全清理。",
-        adminOnly: "仅代理管理员可查看或清理项目存储空间。",
-        refresh: "刷新统计",
-        totalLabel: "项目总占用",
-        diskShare: (share: number, free: string, total: string) =>
-          `占服务器磁盘 ${share.toFixed(2)}% · 剩余 ${free} / 共 ${total}`,
-        files: (count: number) => `${formatNumber(count, locale)} 个文件`,
-        updated: "统计时间",
-        cached: "缓存",
-        truncated: "已达安全扫描上限，当前数值为部分统计结果。",
-        managerMissing: "Manager 侧数据与卡片占用暂不可用，仅显示 LiteLLM 本机统计。",
-        loadError: "存储空间统计加载失败，请稍后重试。",
-        categoriesTitle: "分类占用汇总",
-        cleanupTitle: "日志与临时文件清理",
-        cleanupDesc: "仅支持清理日志与已过期的临时目录，绝不会删除正在使用的卡片环境、认证凭据或业务数据。",
-        fullLogsTitle: "完整对话日志",
-        fullLogsDesc: "压缩存储的请求/响应 SQLite 数据库（已开启自动回收空间）。",
-        opLogsTitle: "运行与错误日志",
-        opLogsDesc: "PostgreSQL 中的 account_pool_error_log 表。",
-        managerLogsTitle: "OAuth 浏览器诊断日志",
-        managerLogsDesc: "Manager 保存的结构化浏览器会话诊断事件。",
-        oauthTempTitle: "过期 OAuth 浏览器临时目录",
-        oauthTempDesc: (hours: number) => `超过 ${hours} 小时未变动的 oauth-browser-* 临时目录。`,
-        rolloutsTitle: "历史升级回滚缓存",
-        rolloutsDesc: (hours: number) => `超过 ${hours} 小时未变动的 runtime-rollouts 历史备份目录。`,
-        rows: (count: number) => `${formatNumber(count, locale)} 条记录`,
-        dirs: (count: number) => `${formatNumber(count, locale)} 个目录`,
-        clean: "清理",
-        nothingToClean: "无可清理项",
-        cardsTitle: "卡片空间占用",
-        cardsDesc: "按卡片显示其运行环境目录占用；删除卡片请前往号池页面按完整生命周期操作。",
-        manageCards: "前往号池管理",
-        noCards: "暂无已匹配的卡片环境目录。",
-        colCard: "卡片",
-        colProvider: "供应商",
-        colStatus: "状态",
-        colSize: "占用大小",
-        colFiles: "文件数",
-        colShare: "占比",
-        itemsTitle: "目录与数据明细",
-        itemsDesc: "汇总 LiteLLM 与 Manager 侧体积最大的目录和数据库项。",
-        emptyItems: "暂无目录占用明细。",
-        colItem: "项目",
-        colCategory: "分类",
-        confirmTitle: "确认清理",
-        confirmCancel: "取消",
-        confirmRun: "确认清理",
-        doneTitle: "清理完成",
-        errTitle: "清理失败",
-        cleanedRows: (name: string, deleted: number) => `${name}：已清理 ${formatNumber(deleted, locale)} 条记录。`,
-        cleanedDirs: (name: string, count: number, freed: string) =>
-          `${name}：已移除 ${formatNumber(count, locale)} 个目录，释放 ${freed}。`,
-        actionFailed: (message: string) => `清理失败：${message}`,
-      };
-
   const refreshAll = async () => {
     if (!accessToken || refreshing) return;
     setRefreshing(true);
@@ -266,10 +143,9 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
         queryClient.invalidateQueries({ queryKey: ["storage", "operation-logs", accessToken] }),
       ]);
     } catch (error) {
-      setFeedback({
-        kind: "error",
-        message: error instanceof Error ? error.message : copy.loadError,
-      });
+      const message = error instanceof Error ? error.message : t("storageSettings.loadError");
+      setFeedback({ kind: "error", message });
+      toast.error(message);
     } finally {
       setRefreshing(false);
     }
@@ -277,28 +153,18 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
 
   const confirmMessage = (action: PendingAction): string => {
     if (action.kind === "full_logs") {
-      return isEn
-        ? `Delete ${formatRetentionLabel(action.days, true).toLowerCase()} from full conversation logs?`
-        : `确定清理「${copy.fullLogsTitle}」中的${formatRetentionLabel(action.days, false)}？清理后无法恢复。`;
+      return t("storageSettings.confirmFullLogs", { range: retentionLabel(action.days) });
     }
     if (action.kind === "operation_logs") {
-      return isEn
-        ? `Delete ${formatRetentionLabel(action.days, true).toLowerCase()} from operation & error logs?`
-        : `确定清理「${copy.opLogsTitle}」中的${formatRetentionLabel(action.days, false)}？清理后无法恢复。`;
+      return t("storageSettings.confirmOperationLogs", { range: retentionLabel(action.days) });
     }
     if (action.kind === "manager_logs") {
-      return isEn
-        ? `Delete OAuth browser diagnostic logs ${formatRetentionLabel(action.days, true).toLowerCase()}?`
-        : `确定清理「${copy.managerLogsTitle}」中${formatRetentionLabel(action.days, false)}的事件？清理后无法恢复。`;
+      return t("storageSettings.confirmManagerLogs", { range: retentionLabel(action.days) });
     }
     if (action.kind === "oauth_browser_temp") {
-      return isEn
-        ? "Remove all expired OAuth browser temporary directories?"
-        : "确定移除所有已过期的 OAuth 浏览器临时目录？活跃会话不会被删除。";
+      return t("storageSettings.confirmOauthTemp");
     }
-    return isEn
-      ? "Remove all expired upgrade rollout backup caches?"
-      : "确定移除所有超过保留时间的历史升级回滚缓存？";
+    return t("storageSettings.confirmRollouts");
   };
 
   const executeCleanup = async () => {
@@ -308,28 +174,45 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
     setBusyAction(action.kind);
     setFeedback(null);
     try {
+      let message = "";
       if (action.kind === "full_logs") {
         const result = await clearFullLogs(accessToken, action.days === "all" ? null : Number(action.days));
-        setFeedback({ kind: "success", message: copy.cleanedRows(copy.fullLogsTitle, result.deleted) });
+        message = t("storageSettings.cleanedRows", {
+          name: t("storageSettings.fullLogsTitle"),
+          deleted: formatNumber(result.deleted, locale),
+        });
       } else if (action.kind === "operation_logs") {
         const days = action.days === "all" ? undefined : (Number(action.days) as 7 | 14 | 30 | 45);
         const result = await clearOperationLogs(accessToken, days);
-        setFeedback({ kind: "success", message: copy.cleanedRows(copy.opLogsTitle, result.deleted) });
+        message = t("storageSettings.cleanedRows", {
+          name: t("storageSettings.opLogsTitle"),
+          deleted: formatNumber(result.deleted, locale),
+        });
       } else if (action.kind === "manager_logs") {
         const result = await clearAccountPoolManagerLogs(accessToken, Number(action.days) as 7 | 14 | 30 | 45);
-        setFeedback({ kind: "success", message: copy.cleanedRows(copy.managerLogsTitle, result.deleted) });
+        message = t("storageSettings.cleanedRows", {
+          name: t("storageSettings.managerLogsTitle"),
+          deleted: formatNumber(result.deleted, locale),
+        });
       } else {
         const result = await cleanupAccountPoolStorage(accessToken, action.kind);
-        const label = action.kind === "oauth_browser_temp" ? copy.oauthTempTitle : copy.rolloutsTitle;
-        setFeedback({
-          kind: "success",
-          message: copy.cleanedDirs(label, result.removed_count, formatStorageBytes(result.freed_bytes)),
+        const name = t(
+          action.kind === "oauth_browser_temp" ? "storageSettings.oauthTempTitle" : "storageSettings.rolloutsTitle",
+        );
+        message = t("storageSettings.cleanedDirs", {
+          name,
+          count: formatNumber(result.removed_count, locale),
+          freed: formatStorageBytes(result.freed_bytes),
         });
       }
+      setFeedback({ kind: "success", message });
+      toast.success(message);
       await refreshAll();
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      setFeedback({ kind: "error", message: copy.actionFailed(msg) });
+      const message = t("storageSettings.actionFailed", { message: msg });
+      setFeedback({ kind: "error", message });
+      toast.error(message);
     } finally {
       setBusyAction(null);
     }
@@ -340,8 +223,8 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
       <div className="mx-auto max-w-5xl p-6">
         <Alert>
           <AlertTriangle className="size-4" aria-hidden="true" />
-          <AlertTitle>{copy.title}</AlertTitle>
-          <AlertDescription>{copy.adminOnly}</AlertDescription>
+          <AlertTitle>{t("storageSettings.title")}</AlertTitle>
+          <AlertDescription>{t("storageSettings.adminOnly")}</AlertDescription>
         </Alert>
       </div>
     );
@@ -361,19 +244,19 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
         <div className="space-y-1">
           <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-foreground">
             <HardDrive className="size-6 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-            {copy.title}
+            {t("storageSettings.title")}
           </h1>
-          <p className="text-sm text-muted-foreground">{copy.subtitle}</p>
+          <p className="text-sm text-muted-foreground">{t("storageSettings.subtitle")}</p>
         </div>
         <Button type="button" variant="outline" onClick={() => void refreshAll()} disabled={refreshing || storageQuery.isLoading}>
           <RefreshCw className={refreshing ? "size-4 animate-spin" : "size-4"} aria-hidden="true" />
-          {copy.refresh}
+          {t("storageSettings.refresh")}
         </Button>
       </div>
 
       {feedback && (
         <Alert variant={feedback.kind === "error" ? "destructive" : "default"} role="status">
-          <AlertTitle>{feedback.kind === "error" ? copy.errTitle : copy.doneTitle}</AlertTitle>
+          <AlertTitle>{t(feedback.kind === "error" ? "storageSettings.errTitle" : "storageSettings.doneTitle")}</AlertTitle>
           <AlertDescription>{feedback.message}</AlertDescription>
         </Alert>
       )}
@@ -381,7 +264,7 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
       {storageQuery.isError && !usage && (
         <Alert variant="destructive" role="alert">
           <AlertTriangle className="size-4" aria-hidden="true" />
-          <AlertDescription>{copy.loadError}</AlertDescription>
+          <AlertDescription>{t("storageSettings.loadError")}</AlertDescription>
         </Alert>
       )}
 
@@ -389,7 +272,7 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <div>
-              <CardDescription>{copy.totalLabel}</CardDescription>
+              <CardDescription>{t("storageSettings.totalLabel")}</CardDescription>
               {storageQuery.isLoading && !usage ? (
                 <Skeleton className="mt-1 h-8 w-36" />
               ) : (
@@ -401,15 +284,16 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
             {usage && (
               <div className="text-right text-xs text-muted-foreground">
                 <p>
-                  {copy.diskShare(
-                    usage.disk.project_share_percent,
-                    formatStorageBytes(usage.disk.free_bytes),
-                    formatStorageBytes(usage.disk.total_bytes),
-                  )}
+                  {t("storageSettings.diskShare", {
+                    share: usage.disk.project_share_percent.toFixed(2),
+                    free: formatStorageBytes(usage.disk.free_bytes),
+                    total: formatStorageBytes(usage.disk.total_bytes),
+                  })}
                 </p>
                 <p className="mt-0.5">
-                  {copy.files(usage.project_file_count)} · {copy.updated}：{formatDateTime(usage.collected_at, locale)}
-                  {usage.cached ? ` (${copy.cached})` : ""}
+                  {t("storageSettings.files", { count: formatNumber(usage.project_file_count, locale) })} ·{" "}
+                  {t("storageSettings.updated")}：{formatDateTime(usage.collected_at, locale)}
+                  {usage.cached ? ` (${t("storageSettings.cached")})` : ""}
                 </p>
               </div>
             )}
@@ -423,28 +307,30 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
             />
           </div>
           {usage?.truncated && (
-            <p className="text-xs text-amber-700 dark:text-amber-400">{copy.truncated}</p>
+            <p className="text-xs text-amber-700 dark:text-amber-400">{t("storageSettings.truncated")}</p>
           )}
           {usage && !usage.manager_included && (
-            <p className="text-xs text-amber-700 dark:text-amber-400">{copy.managerMissing}</p>
+            <p className="text-xs text-amber-700 dark:text-amber-400">{t("storageSettings.managerMissing")}</p>
           )}
           {categories.length > 0 && (
             <div className="pt-2">
-              <p className="mb-2 text-xs font-medium text-muted-foreground">{copy.categoriesTitle}</p>
+              <p className="mb-2 text-xs font-medium text-muted-foreground">{t("storageSettings.categoriesTitle")}</p>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 {categories.map((cat) => (
                   <div key={cat.category} className="rounded-lg border bg-card p-3">
                     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                       <span className="inline-flex items-center gap-1.5">
                         <span className={`size-2 rounded-full ${SUMMARY_COLORS[cat.category]}`} aria-hidden="true" />
-                        {isEn ? SUMMARY_LABELS[cat.category].en : SUMMARY_LABELS[cat.category].zh}
+                        {categoryLabel(cat.category)}
                       </span>
                       <span className="tabular-nums">{cat.share_percent.toFixed(1)}%</span>
                     </div>
                     <p className="mt-1.5 font-mono text-base font-semibold tabular-nums text-foreground">
                       {formatStorageBytes(cat.bytes)}
                     </p>
-                    <p className="text-[11px] text-muted-foreground">{copy.files(cat.file_count)}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {t("storageSettings.files", { count: formatNumber(cat.file_count, locale) })}
+                    </p>
                   </div>
                 ))}
               </div>
@@ -457,34 +343,34 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-lg">
             <Trash2 className="size-4 text-muted-foreground" aria-hidden="true" />
-            {copy.cleanupTitle}
+            {t("storageSettings.cleanupTitle")}
           </CardTitle>
-          <CardDescription>{copy.cleanupDesc}</CardDescription>
+          <CardDescription>{t("storageSettings.cleanupDesc")}</CardDescription>
         </CardHeader>
         <CardContent className="divide-y">
           <div className="flex flex-wrap items-center justify-between gap-4 py-3 first:pt-0">
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <ScrollText className="size-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                <span className="font-medium text-foreground">{copy.fullLogsTitle}</span>
+                <span className="font-medium text-foreground">{t("storageSettings.fullLogsTitle")}</span>
                 {fullLogStorageQuery.data && (
                   <Badge variant="secondary" className="font-mono tabular-nums">
                     {formatStorageBytes(fullLogStorageQuery.data.allocated_bytes)} ·{" "}
-                    {copy.rows(fullLogStorageQuery.data.row_count)}
+                    {t("storageSettings.rows", { count: formatNumber(fullLogStorageQuery.data.row_count, locale) })}
                   </Badge>
                 )}
               </div>
-              <p className="text-xs text-muted-foreground">{copy.fullLogsDesc}</p>
+              <p className="text-xs text-muted-foreground">{t("storageSettings.fullLogsDesc")}</p>
             </div>
             <div className="flex items-center gap-2">
               <Select value={fullLogDays} onValueChange={(value) => value && setFullLogDays(value as RetentionChoice)}>
-                <SelectTrigger className="w-36" aria-label={copy.fullLogsTitle}>
-                  <SelectValue>{formatRetentionLabel(fullLogDays, isEn)}</SelectValue>
+                <SelectTrigger className="w-36" aria-label={t("storageSettings.fullLogsTitle")}>
+                  <SelectValue>{retentionLabel(fullLogDays)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {RETENTION_CHOICES.map((option) => (
                     <SelectItem key={option} value={option}>
-                      {formatRetentionLabel(option, isEn)}
+                      {retentionLabel(option)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -497,7 +383,7 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
                 onClick={() => setPendingAction({ kind: "full_logs", days: fullLogDays })}
               >
                 <Trash2 className="size-3.5" aria-hidden="true" />
-                {copy.clean}
+                {t("storageSettings.clean")}
               </Button>
             </div>
           </div>
@@ -506,28 +392,28 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <Database className="size-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
-                <span className="font-medium text-foreground">{copy.opLogsTitle}</span>
+                <span className="font-medium text-foreground">{t("storageSettings.opLogsTitle")}</span>
                 {operationLogStorageQuery.data && (
                   <Badge variant="secondary" className="font-mono tabular-nums">
                     {formatStorageBytes(operationLogStorageQuery.data.allocated_bytes)} ·{" "}
-                    {copy.rows(operationLogStorageQuery.data.row_count)}
+                    {t("storageSettings.rows", { count: formatNumber(operationLogStorageQuery.data.row_count, locale) })}
                   </Badge>
                 )}
               </div>
-              <p className="text-xs text-muted-foreground">{copy.opLogsDesc}</p>
+              <p className="text-xs text-muted-foreground">{t("storageSettings.opLogsDesc")}</p>
             </div>
             <div className="flex items-center gap-2">
               <Select
                 value={operationLogDays}
                 onValueChange={(value) => value && setOperationLogDays(value as RetentionChoice)}
               >
-                <SelectTrigger className="w-36" aria-label={copy.opLogsTitle}>
-                  <SelectValue>{formatRetentionLabel(operationLogDays, isEn)}</SelectValue>
+                <SelectTrigger className="w-36" aria-label={t("storageSettings.opLogsTitle")}>
+                  <SelectValue>{retentionLabel(operationLogDays)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {RETENTION_CHOICES.map((option) => (
                     <SelectItem key={option} value={option}>
-                      {formatRetentionLabel(option, isEn)}
+                      {retentionLabel(option)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -540,7 +426,7 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
                 onClick={() => setPendingAction({ kind: "operation_logs", days: operationLogDays })}
               >
                 <Trash2 className="size-3.5" aria-hidden="true" />
-                {copy.clean}
+                {t("storageSettings.clean")}
               </Button>
             </div>
           </div>
@@ -549,22 +435,22 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <ScrollText className="size-4 text-slate-600 dark:text-slate-400" aria-hidden="true" />
-                <span className="font-medium text-foreground">{copy.managerLogsTitle}</span>
+                <span className="font-medium text-foreground">{t("storageSettings.managerLogsTitle")}</span>
               </div>
-              <p className="text-xs text-muted-foreground">{copy.managerLogsDesc}</p>
+              <p className="text-xs text-muted-foreground">{t("storageSettings.managerLogsDesc")}</p>
             </div>
             <div className="flex items-center gap-2">
               <Select
                 value={managerLogDays}
                 onValueChange={(value) => value && setManagerLogDays(value as ManagerLogRetentionChoice)}
               >
-                <SelectTrigger className="w-36" aria-label={copy.managerLogsTitle}>
-                  <SelectValue>{formatRetentionLabel(managerLogDays, isEn)}</SelectValue>
+                <SelectTrigger className="w-36" aria-label={t("storageSettings.managerLogsTitle")}>
+                  <SelectValue>{retentionLabel(managerLogDays)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {MANAGER_RETENTION_CHOICES.map((option) => (
                     <SelectItem key={option} value={option}>
-                      {formatRetentionLabel(option, isEn)}
+                      {retentionLabel(option)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -577,7 +463,7 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
                 onClick={() => setPendingAction({ kind: "manager_logs", days: managerLogDays })}
               >
                 <Trash2 className="size-3.5" aria-hidden="true" />
-                {copy.clean}
+                {t("storageSettings.clean")}
               </Button>
             </div>
           </div>
@@ -587,12 +473,15 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <FolderOpen className="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                  <span className="font-medium text-foreground">{copy.oauthTempTitle}</span>
+                  <span className="font-medium text-foreground">{t("storageSettings.oauthTempTitle")}</span>
                   <Badge variant="secondary" className="font-mono tabular-nums">
-                    {formatStorageBytes(oauthTemp.bytes)} · {copy.dirs(oauthTemp.item_count)}
+                    {formatStorageBytes(oauthTemp.bytes)} ·{" "}
+                    {t("storageSettings.dirs", { count: formatNumber(oauthTemp.item_count, locale) })}
                   </Badge>
                 </div>
-                <p className="text-xs text-muted-foreground">{copy.oauthTempDesc(oauthTemp.min_age_hours)}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t("storageSettings.oauthTempDesc", { hours: oauthTemp.min_age_hours })}
+                </p>
               </div>
               <Button
                 type="button"
@@ -602,7 +491,7 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
                 onClick={() => setPendingAction({ kind: "oauth_browser_temp" })}
               >
                 <Trash2 className="size-3.5" aria-hidden="true" />
-                {oauthTemp.item_count === 0 ? copy.nothingToClean : copy.clean}
+                {t(oauthTemp.item_count === 0 ? "storageSettings.nothingToClean" : "storageSettings.clean")}
               </Button>
             </div>
           )}
@@ -612,12 +501,15 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <FolderOpen className="size-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-                  <span className="font-medium text-foreground">{copy.rolloutsTitle}</span>
+                  <span className="font-medium text-foreground">{t("storageSettings.rolloutsTitle")}</span>
                   <Badge variant="secondary" className="font-mono tabular-nums">
-                    {formatStorageBytes(rollouts.bytes)} · {copy.dirs(rollouts.item_count)}
+                    {formatStorageBytes(rollouts.bytes)} ·{" "}
+                    {t("storageSettings.dirs", { count: formatNumber(rollouts.item_count, locale) })}
                   </Badge>
                 </div>
-                <p className="text-xs text-muted-foreground">{copy.rolloutsDesc(rollouts.min_age_hours)}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t("storageSettings.rolloutsDesc", { hours: rollouts.min_age_hours })}
+                </p>
               </div>
               <Button
                 type="button"
@@ -627,7 +519,7 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
                 onClick={() => setPendingAction({ kind: "runtime_rollouts" })}
               >
                 <Trash2 className="size-3.5" aria-hidden="true" />
-                {rollouts.item_count === 0 ? copy.nothingToClean : copy.clean}
+                {t(rollouts.item_count === 0 ? "storageSettings.nothingToClean" : "storageSettings.clean")}
               </Button>
             </div>
           )}
@@ -639,31 +531,31 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
           <div>
             <CardTitle className="flex items-center gap-2 text-lg">
               <Layers3 className="size-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-              {copy.cardsTitle}
+              {t("storageSettings.cardsTitle")}
             </CardTitle>
-            <CardDescription>{copy.cardsDesc}</CardDescription>
+            <CardDescription>{t("storageSettings.cardsDesc")}</CardDescription>
           </div>
           <Link
             href={pageHref("account-pool")}
             className="text-xs font-medium text-blue-600 underline underline-offset-2 hover:text-blue-700 dark:text-blue-400"
           >
-            {copy.manageCards}
+            {t("storageSettings.manageCards")}
           </Link>
         </CardHeader>
         <CardContent>
           {cards.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{copy.noCards}</p>
+            <p className="text-sm text-muted-foreground">{t("storageSettings.noCards")}</p>
           ) : (
             <div className="scroll-fade-e max-h-[55dvh] overflow-auto">
               <table className="w-full text-left text-sm">
                 <thead className="sticky top-0 z-chrome border-b bg-card/95 text-xs text-muted-foreground backdrop-blur-xs">
                   <tr>
-                    <th className="py-2 pr-4 font-medium">{copy.colCard}</th>
-                    <th className="py-2 pr-4 font-medium">{copy.colProvider}</th>
-                    <th className="py-2 pr-4 font-medium">{copy.colStatus}</th>
-                    <th className="py-2 pr-4 text-right font-medium">{copy.colSize}</th>
-                    <th className="py-2 pr-4 text-right font-medium">{copy.colFiles}</th>
-                    <th className="py-2 text-right font-medium">{copy.colShare}</th>
+                    <th className="py-2 pr-4 font-medium">{t("storageSettings.colCard")}</th>
+                    <th className="py-2 pr-4 font-medium">{t("storageSettings.colProvider")}</th>
+                    <th className="py-2 pr-4 font-medium">{t("storageSettings.colStatus")}</th>
+                    <th className="py-2 pr-4 text-right font-medium">{t("storageSettings.colSize")}</th>
+                    <th className="py-2 pr-4 text-right font-medium">{t("storageSettings.colFiles")}</th>
+                    <th className="py-2 text-right font-medium">{t("storageSettings.colShare")}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -696,22 +588,22 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-lg">{copy.itemsTitle}</CardTitle>
-          <CardDescription>{copy.itemsDesc}</CardDescription>
+          <CardTitle className="text-lg">{t("storageSettings.itemsTitle")}</CardTitle>
+          <CardDescription>{t("storageSettings.itemsDesc")}</CardDescription>
         </CardHeader>
         <CardContent>
           {!usage || usage.items.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{copy.emptyItems}</p>
+            <p className="text-sm text-muted-foreground">{t("storageSettings.emptyItems")}</p>
           ) : (
             <div className="scroll-fade-e max-h-[55dvh] overflow-auto">
               <table className="w-full text-left text-sm">
                 <thead className="sticky top-0 z-chrome border-b bg-card/95 text-xs text-muted-foreground backdrop-blur-xs">
                   <tr>
-                    <th className="py-2 pr-4 font-medium">{copy.colItem}</th>
-                    <th className="py-2 pr-4 font-medium">{copy.colCategory}</th>
-                    <th className="py-2 pr-4 text-right font-medium">{copy.colSize}</th>
-                    <th className="py-2 pr-4 text-right font-medium">{copy.colFiles}</th>
-                    <th className="py-2 text-right font-medium">{copy.colShare}</th>
+                    <th className="py-2 pr-4 font-medium">{t("storageSettings.colItem")}</th>
+                    <th className="py-2 pr-4 font-medium">{t("storageSettings.colCategory")}</th>
+                    <th className="py-2 pr-4 text-right font-medium">{t("storageSettings.colSize")}</th>
+                    <th className="py-2 pr-4 text-right font-medium">{t("storageSettings.colFiles")}</th>
+                    <th className="py-2 text-right font-medium">{t("storageSettings.colShare")}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -720,11 +612,11 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
                       <td className="py-2.5 pr-4 font-mono text-xs text-foreground">
                         <span className="inline-flex items-center gap-1.5">
                           <span>{item.label}</span>
-                          <CopyButton value={item.label} label={isEn ? `Copy ${item.label}` : `复制 ${item.label}`} />
+                          <CopyButton value={item.label} label={t("storageSettings.copyItem", { label: item.label })} />
                         </span>
                       </td>
                       <td className="py-2.5 pr-4">
-                        <Badge variant="secondary">{itemCategoryLabel(item.category, isEn)}</Badge>
+                        <Badge variant="secondary">{categoryLabel(item.category)}</Badge>
                       </td>
                       <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-foreground">
                         {formatStorageBytes(item.bytes)}
@@ -747,13 +639,13 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
       <AlertDialog open={pendingAction !== null} onOpenChange={(open) => !open && setPendingAction(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{copy.confirmTitle}</AlertDialogTitle>
+            <AlertDialogTitle>{t("storageSettings.confirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription>{pendingAction ? confirmMessage(pendingAction) : ""}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>{copy.confirmCancel}</AlertDialogCancel>
+            <AlertDialogCancel>{t("storageSettings.confirmCancel")}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" onClick={() => void executeCleanup()}>
-              {copy.confirmRun}
+              {t("storageSettings.confirmRun")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
