@@ -1,6 +1,7 @@
 /** 本文件展示按会话 ID 索引的完整对话记录，进入会话后按页读取正文。 */
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
   ChevronRight,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog";
+import CopyButton from "@/components/shared/CopyButton";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -55,6 +57,7 @@ function ConversationTurn({
   accessToken: string;
   cardName: (id: string) => string;
 }) {
+  const { t } = useTranslation(undefined, { keyPrefix: "fullLogs" });
   const [showAttempts, setShowAttempts] = useState(false);
   const latest = attempts[attempts.length - 1];
   return (
@@ -62,7 +65,7 @@ function ConversationTurn({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <time dateTime={latest.started_at}>{new Date(latest.started_at).toLocaleString()}</time>
         <span>{cardName(latest.card_id)}</span>
-        {latest.attempt > 1 && <span>第 {latest.attempt} 次尝试</span>}
+        {latest.attempt > 1 && <span>{t("attempt", { attempt: latest.attempt })}</span>}
         {attempts.length > 1 && (
           <Button
             type="button"
@@ -72,14 +75,14 @@ function ConversationTurn({
             aria-expanded={showAttempts}
             onClick={() => setShowAttempts(!showAttempts)}
           >
-            {showAttempts ? "收起" : "查看"}此前尝试（{attempts.length - 1}）
+            {t("toggleAttempts", { action: t(showAttempts ? "hide" : "show"), count: attempts.length - 1 })}
           </Button>
         )}
       </div>
       {showAttempts && attempts.slice(0, -1).map((log) => (
         <div key={log.event_id} className="space-y-3 border-l-2 pl-4">
           <p className="text-xs text-muted-foreground">
-            第 {log.attempt} 次尝试 · {cardName(log.card_id)} · HTTP {log.result.http_status}
+            {t("attemptMeta", { attempt: log.attempt, card: cardName(log.card_id), status: log.result.http_status })}
           </p>
           <FullLogContent accessToken={accessToken} eventId={log.event_id} />
         </div>
@@ -90,6 +93,7 @@ function ConversationTurn({
 }
 
 export function FullLogContent({ accessToken, eventId }: { accessToken: string; eventId: string }) {
+  const { t } = useTranslation(undefined, { keyPrefix: "fullLogs" });
   const query = useQuery({
     queryKey: ["logs", "full-body", accessToken, eventId],
     queryFn: ({ signal }) => getFullLog(accessToken, eventId, signal),
@@ -98,12 +102,12 @@ export function FullLogContent({ accessToken, eventId }: { accessToken: string; 
     structuralSharing: false,
     retry: false,
   });
-  if (query.isPending) return <p role="status" className="py-4 text-sm text-muted-foreground">正在读取对话内容…</p>;
+  if (query.isPending) return <p role="status" className="py-4 text-sm text-muted-foreground">{t("loadingBody")}</p>;
   if (query.isError) {
     return (
       <p role="alert" className="py-4 text-sm text-destructive">
-        完整日志未保存、已清理或暂时不可用
-        <Button variant="link" onClick={() => void query.refetch()}>重试本条</Button>
+        {t("bodyError")}
+        <Button variant="link" onClick={() => void query.refetch()}>{t("retryItem")}</Button>
       </p>
     );
   }
@@ -119,6 +123,7 @@ export function FullLogDialog({
   eventId: string | null;
   onClose: () => void;
 }) {
+  const { t } = useTranslation(undefined, { keyPrefix: "fullLogs" });
   return (
     <Dialog
       open={eventId !== null}
@@ -128,8 +133,8 @@ export function FullLogDialog({
     >
       <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-4xl">
         <DialogHeader>
-          <DialogTitle>完整对话</DialogTitle>
-          <DialogDescription>查看本次对话的用户提问与模型回答</DialogDescription>
+          <DialogTitle>{t("dialogTitle")}</DialogTitle>
+          <DialogDescription>{t("dialogDesc")}</DialogDescription>
         </DialogHeader>
         {eventId && <FullLogContent accessToken={accessToken} eventId={eventId} />}
       </DialogContent>
@@ -146,6 +151,7 @@ export function FullLogsPanel({
   environments: AccountPoolEnvironment[];
   initialCardId?: string;
 }) {
+  const { t } = useTranslation(undefined, { keyPrefix: "fullLogs" });
   const [filters, setFilters] = useState<FullLogFilters>({ card_id: initialCardId });
   const [session, setSession] = useState("");
   const [model, setModel] = useState("");
@@ -167,7 +173,7 @@ export function FullLogsPanel({
   const refreshInterval = getLiveTailRefetchInterval(autoRefresh && !refreshPaused, 0);
 
   const cardName = (cardId: string) => environments.find((item) => item.id === cardId)?.name ?? cardId;
-  const scopeLabel = initialCardId ? `卡片：${cardName(initialCardId)}` : "全部卡片";
+  const scopeLabel = initialCardId ? t("scopeCard", { name: cardName(initialCardId) }) : t("scopeAll");
   const hasActiveFilters = Boolean(
     filters.session_id ||
       filters.model ||
@@ -261,12 +267,12 @@ export function FullLogsPanel({
     setBusy(true);
     try {
       const result = await clearFullLogs(accessToken, days === "all" ? null : Number(days));
-      toast.success(`已清理 ${result.deleted} 条完整日志`);
+      toast.success(t("clearSuccess", { count: result.deleted }));
       setSelected(null);
       setFilters({ ...filters, offset: 0 });
       await Promise.all([sessionsQuery.refetch(), storage.refetch()]);
     } catch {
-      toast.error("完整日志清理失败，请重试");
+      toast.error(t("clearError"));
     } finally {
       setBusy(false);
     }
@@ -286,18 +292,21 @@ export function FullLogsPanel({
               onClick={() => setSelected(null)}
             >
               <ArrowLeft className="size-4" />
-              返回列表
+              {t("backToList")}
             </Button>
           ) : (
             <h2 className="flex items-center gap-2 text-base font-medium text-foreground">
               <Layers className="size-4 text-blue-600 dark:text-blue-400" />
               <span>{scopeLabel}</span>
-              <span className="text-muted-foreground">· 会话索引</span>
+              <span className="text-muted-foreground">{t("sessionIndexSuffix")}</span>
             </h2>
           )}
           {!selected && sessionsQuery.data && (
             <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs text-muted-foreground">
-              {formatCount(sessionsQuery.data.total)} 个会话 · {formatCount(sessionsQuery.data.totals?.requests)} 轮对话
+              {t("sessionSummary", {
+                sessions: formatCount(sessionsQuery.data.total),
+                requests: formatCount(sessionsQuery.data.totals?.requests),
+              })}
             </span>
           )}
         </div>
@@ -312,14 +321,14 @@ export function FullLogsPanel({
               <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 className="h-9 rounded-md bg-background pl-10 pr-4 text-sm"
-                aria-label="会话 ID"
-                placeholder="按会话 ID 搜索对话…"
+                aria-label={t("sessionIdLabel")}
+                placeholder={t("searchPlaceholder")}
                 value={session}
                 onChange={(event) => setSession(event.target.value)}
               />
             </div>
             <Button type="submit" variant="default" className="h-9 rounded-md px-4">
-              查询
+              {t("search")}
             </Button>
             <Button
               type="button"
@@ -328,57 +337,57 @@ export function FullLogsPanel({
               onClick={() => setShowMoreFilters((current) => !current)}
             >
               <SlidersHorizontal className="size-4" />
-              更多筛选
+              {t("moreFilters")}
             </Button>
             {hasActiveFilters && (
               <Button type="button" variant="ghost" className="h-9 rounded-md px-3.5" onClick={resetFilters}>
-                重置
+                {t("reset")}
               </Button>
             )}
           </div>
           {showMoreFilters && (
             <div className="grid gap-3 rounded-lg border bg-muted/20 p-4 sm:grid-cols-2 lg:grid-cols-5">
               <Input
-                aria-label="完整日志模型"
-                placeholder="模型名称"
+                aria-label={t("modelLabel")}
+                placeholder={t("modelPlaceholder")}
                 value={model}
                 onChange={(event) => setModel(event.target.value)}
               />
               <Input
-                aria-label="完整日志请求 ID"
-                placeholder="请求 ID"
+                aria-label={t("requestIdLabel")}
+                placeholder={t("requestIdPlaceholder")}
                 value={requestId}
                 onChange={(event) => setRequestId(event.target.value)}
               />
               <Select
                 value={resultFilter}
                 items={[
-                  { value: "all", label: "全部结果" },
-                  { value: "success", label: "成功" },
-                  { value: "failed", label: "失败或中断" },
+                  { value: "all", label: t("resultAll") },
+                  { value: "success", label: t("resultSuccess") },
+                  { value: "failed", label: t("resultFailed") },
                 ]}
                 onValueChange={(value) => {
                   if (value) setResultFilter(value);
                 }}
               >
-                <SelectTrigger aria-label="完整日志结果" className="w-full bg-background">
+                <SelectTrigger aria-label={t("resultLabel")} className="w-full bg-background">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">全部结果</SelectItem>
-                  <SelectItem value="success">成功</SelectItem>
-                  <SelectItem value="failed">失败或中断</SelectItem>
+                  <SelectItem value="all">{t("resultAll")}</SelectItem>
+                  <SelectItem value="success">{t("resultSuccess")}</SelectItem>
+                  <SelectItem value="failed">{t("resultFailed")}</SelectItem>
                 </SelectContent>
               </Select>
               <Input
                 type="datetime-local"
-                aria-label="完整日志开始时间"
+                aria-label={t("fromLabel")}
                 value={from}
                 onChange={(event) => setFrom(event.target.value)}
               />
               <Input
                 type="datetime-local"
-                aria-label="完整日志结束时间"
+                aria-label={t("toLabel")}
                 value={to}
                 onChange={(event) => setTo(event.target.value)}
               />
@@ -391,17 +400,18 @@ export function FullLogsPanel({
       {selected && (
         <header className="mx-auto max-w-3xl space-y-2 [overflow-wrap:anywhere]">
           <h3 className="text-lg font-medium text-foreground">
-            {selected.session_title || `对话 · ${new Date(selected.started_at).toLocaleString()}`}
+            {selected.session_title || t("untitled", { time: new Date(selected.started_at).toLocaleString() })}
           </h3>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span className="inline-flex min-w-0 items-center gap-1 font-mono">
               <Hash className="size-3" />
               {selected.session_id ?? selected.request_id}
+              <CopyButton value={selected.session_id ?? selected.request_id} label={t("copySessionId")} />
             </span>
             <span className="rounded-full bg-muted/70 px-2.5 py-0.5">{scopeLabel}</span>
-            <span>{counts?.requests} 轮对话</span>
+            <span>{t("turns", { count: counts?.requests })}</span>
             {counts && counts.attempts > counts.requests && (
-              <span>共 {counts.attempts} 次尝试，按对话轮次分页</span>
+              <span>{t("attemptsPaged", { count: counts.attempts })}</span>
             )}
           </div>
         </header>
@@ -409,22 +419,22 @@ export function FullLogsPanel({
 
       {query.isPending && (
         <p role="status" className="py-8 text-center text-sm text-muted-foreground">
-          正在读取对话列表…
+          {t("loadingList")}
         </p>
       )}
       {query.isError && (
         <p role="alert" className="py-6 text-center text-sm text-destructive">
-          完整日志加载失败
+          {t("loadError")}
           <Button variant="link" onClick={() => void query.refetch()}>
-            重试
+            {t("retry")}
           </Button>
         </p>
       )}
       {query.data?.items.length === 0 && (
         <div className="rounded-lg border border-dashed p-12 text-center text-sm text-muted-foreground">
           <MessagesSquare className="mx-auto mb-3 size-8 opacity-60" />
-          <p>当前范围下暂无会话记录</p>
-          <p className="mt-1 text-xs">可在「日志设置」中开启完整记录，或切换上方账号与筛选条件</p>
+          <p>{t("emptyTitle")}</p>
+          <p className="mt-1 text-xs">{t("emptyHint")}</p>
         </div>
       )}
 
@@ -432,7 +442,7 @@ export function FullLogsPanel({
       {!selected && !!sessionsQuery.data?.items.length && (
         <div className="overflow-hidden rounded-lg border bg-card divide-y divide-border/60">
           {sessionsQuery.data.items.map((log) => {
-            const title = log.session_title || `对话 · ${new Date(log.started_at).toLocaleString()}`;
+            const title = log.session_title || t("untitled", { time: new Date(log.started_at).toLocaleString() });
             return (
               <article
                 key={log.event_id}
@@ -452,14 +462,15 @@ export function FullLogsPanel({
                       title={log.session_id ?? log.request_id}
                     >
                       <Hash className="size-3 shrink-0 opacity-70" />
-                      {log.session_id ? log.session_id : `单次请求 · ${log.request_id}`}
+                      {log.session_id ? log.session_id : t("singleRequest", { id: log.request_id })}
                     </span>
                     <span className="truncate text-foreground/80">
                       {cardName(log.card_id)}
                     </span>
                     <span className="truncate">{log.model}</span>
                     <span>
-                      {log.requests} 轮{log.attempts > log.requests ? ` · ${log.attempts} 次尝试` : ""}
+                      {t("turnsShort", { count: log.requests })}
+                      {log.attempts > log.requests ? t("attemptsShort", { count: log.attempts }) : ""}
                     </span>
                   </div>
                 </div>
@@ -507,53 +518,54 @@ export function FullLogsPanel({
         <div className="flex min-w-0 items-center gap-2.5">
           <Database className="size-4 shrink-0 opacity-70" />
           <div className="min-w-0">
-            <span className="font-medium text-foreground/80">完整日志存储：</span>
-            <span className="break-all">{storage.data?.location ?? "正在读取存储信息"}</span>
+            <span className="font-medium text-foreground/80">{t("storageLabel")}</span>
+            <span className="break-all">{storage.data?.location ?? t("storageLoading")}</span>
             {storage.data && (
               <span className="ml-2">
-                （{storage.data.row_count} 条 · {(storage.data.allocated_bytes / 1024 / 1024).toFixed(2)} MiB）
+                {t("storageSummary", {
+                  rows: storage.data.row_count,
+                  mb: (storage.data.allocated_bytes / 1024 / 1024).toFixed(2),
+                })}
               </span>
             )}
-            {storage.isError && <span role="alert" className="ml-2 text-destructive">存储信息读取失败</span>}
+            {storage.isError && <span role="alert" className="ml-2 text-destructive">{t("storageError")}</span>}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Select
             value={days}
             items={[
-              ...[7, 14, 30, 45].map((value) => ({ value: String(value), label: `${value} 天以前` })),
-              { value: "all", label: "全部完整日志" },
+              ...[7, 14, 30, 45].map((value) => ({ value: String(value), label: t("olderThanDays", { days: value }) })),
+              { value: "all", label: t("allFullLogs") },
             ]}
             onValueChange={(value) => {
               if (value) setDays(value);
             }}
           >
-            <SelectTrigger size="sm" aria-label="完整日志清理范围" className="min-w-28 bg-background text-xs">
+            <SelectTrigger size="sm" aria-label={t("clearRangeLabel")} className="min-w-28 bg-background text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               {[7, 14, 30, 45].map((value) => (
                 <SelectItem key={value} value={String(value)}>
-                  {value} 天以前
+                  {t("olderThanDays", { days: value })}
                 </SelectItem>
               ))}
-              <SelectItem value="all">全部完整日志</SelectItem>
+              <SelectItem value="all">{t("allFullLogs")}</SelectItem>
             </SelectContent>
           </Select>
           <Button variant="outline" size="sm" className="h-8 rounded-md px-3 text-xs" disabled={busy} onClick={() => setClearConfirmOpen(true)}>
             <Trash2 className="size-3.5" />
-            清理
+            {t("clear")}
           </Button>
         </div>
       </footer>
       <ConfirmActionDialog
         open={clearConfirmOpen}
         onOpenChange={setClearConfirmOpen}
-        title="清理完整日志"
-        description={
-          days === "all" ? "清理全部完整日志？日常日志不受影响。" : `清理 ${days} 天以前的完整日志？日常日志不受影响。`
-        }
-        confirmLabel="确认清理"
+        title={t("confirmTitle")}
+        description={days === "all" ? t("confirmAll") : t("confirmDays", { days })}
+        confirmLabel={t("confirmRun")}
         busy={busy}
         onConfirm={() => {
           setClearConfirmOpen(false);
