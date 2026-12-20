@@ -8,7 +8,7 @@ vi.mock("@/features/account-pool/api/AccountPoolApi", () => ({
 
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, renderWithProviders, screen, testQueryClient, waitFor } from "../../../tests/test-utils";
+import { act, chooseSelectOption, renderWithProviders, screen, testQueryClient, waitFor } from "../../../tests/test-utils";
 import i18next from "@/i18n";
 import type { Team } from "../key_team_helpers/key_list";
 import { keyCreateCall, keyCreateServiceAccountCall, modelAvailableCall, userFilterUICall } from "../networking";
@@ -258,7 +258,7 @@ describe("CreateKey", () => {
 
   it("selects a card in the native key form and shows its models", async () => {
     await openModal();
-    await userEvent.selectOptions(await screen.findByLabelText("指定卡片"), "00000000-0000-4000-8000-000000000001");
+    await chooseSelectOption(userEvent.setup(), await screen.findByLabelText("指定卡片"), /测试卡片/);
     expect(await screen.findByLabelText("卡片已有模型")).toHaveTextContent("gpt-6-astra");
     await nameTheKey();
     await submit();

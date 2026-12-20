@@ -922,25 +922,40 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                     >
                       {(control) => (
                         <>
-                          <select
-                            id={control.id}
-                            className="w-full rounded-md border bg-background px-3 py-2"
+                          <Select
                             value={(control.value as string | undefined) ?? ""}
-                            onChange={(event) => control.onChange(event.target.value)}
                             disabled={accounts.isLoading}
-                          >
-                            <option value="">所有卡片（遵循 LiteLLM 路由）</option>
-                            {typeof control.value === "string" &&
+                            items={[
+                              { value: "", label: "所有卡片（遵循 LiteLLM 路由）" },
+                              ...(typeof control.value === "string" &&
                               control.value &&
-                              !accounts.data?.some((a) => a.id === control.value) && (
-                                <option value={control.value}>{control.value}</option>
-                              )}
-                            {accounts.data?.map((account) => (
-                              <option key={account.id} value={account.id}>
-                                {account.name} · {account.enabled_models.length} 个模型
-                              </option>
-                            ))}
-                          </select>
+                              !accounts.data?.some((a) => a.id === control.value)
+                                ? [{ value: control.value, label: control.value }]
+                                : []),
+                              ...(accounts.data ?? []).map((account) => ({
+                                value: account.id,
+                                label: `${account.name} · ${account.enabled_models.length} 个模型`,
+                              })),
+                            ]}
+                            onValueChange={(value) => control.onChange(value ?? "")}
+                          >
+                            <SelectTrigger id={control.id} className="w-full bg-background">
+                              <SelectValue placeholder="所有卡片（遵循 LiteLLM 路由）" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="">所有卡片（遵循 LiteLLM 路由）</SelectItem>
+                              {typeof control.value === "string" &&
+                                control.value &&
+                                !accounts.data?.some((a) => a.id === control.value) && (
+                                  <SelectItem value={control.value}>{control.value}</SelectItem>
+                                )}
+                              {accounts.data?.map((account) => (
+                                <SelectItem key={account.id} value={account.id}>
+                                  {account.name} · {account.enabled_models.length} 个模型
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
                           {accounts.isError && <p role="alert">账号读取失败，请重新打开表单重试</p>}
                           {selectedAccount && (
                             <div className="space-y-2 text-sm" aria-label="卡片已有模型">

@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import i18n from "@/i18n";
 import { Card } from "@/components/ui/card";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SearchSelect } from "@/components/shared/SearchSelect";
 
 interface ModelGroupInfo {
   model_group: string;
@@ -132,59 +134,60 @@ const ModelFilters: React.FC<ModelFiltersProps> = ({
           placeholder={i18n.t("ui.Search model names...")}
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
-          className="border rounded-sm px-3 py-2 w-64 h-10 text-sm"
+          className="border rounded-md px-3 py-2 w-64 h-9 text-sm bg-background"
         />
       </div>
       <div>
         <p className="text-sm font-medium mb-2">{i18n.t("ui.Provider:")}</p>
-        <select
+        <SearchSelect
+          aria-label={i18n.t("ui.Provider:")}
+          placeholder={i18n.t("ui.All Providers")}
+          options={(modelHubData ? getUniqueProviders(modelHubData) : []).map((provider) => ({
+            value: provider,
+            label: provider,
+          }))}
           value={selectedProvider}
-          onChange={(e) => setSelectedProvider(e.target.value)}
-          className="border rounded-sm px-3 py-2 text-sm text-muted-foreground w-40 h-10"
-        >
-          <option value="" className="text-sm text-muted-foreground">
-            {i18n.t("ui.All Providers")}</option>
-          {modelHubData &&
-            getUniqueProviders(modelHubData).map((provider) => (
-              <option key={provider} value={provider} className="text-sm text-foreground">
-                {provider}
-              </option>
-            ))}
-        </select>
+          onValueChange={setSelectedProvider}
+          className="h-9 w-44"
+        />
       </div>
       <div>
         <p className="text-sm font-medium mb-2">{i18n.t("ui.Mode:")}</p>
-        <select
+        <Select
           value={selectedMode}
-          onChange={(e) => setSelectedMode(e.target.value)}
-          className="border rounded-sm px-3 py-2 text-sm text-muted-foreground w-32 h-10"
+          items={[
+            { value: "", label: i18n.t("ui.All Modes") },
+            ...(modelHubData ? getUniqueModes(modelHubData) : []).map((mode) => ({ value: mode, label: mode })),
+          ]}
+          onValueChange={(value) => setSelectedMode(value ?? "")}
         >
-          <option value="" className="text-sm text-muted-foreground">
-            {i18n.t("ui.All Modes")}</option>
-          {modelHubData &&
-            getUniqueModes(modelHubData).map((mode) => (
-              <option key={mode} value={mode} className="text-sm text-foreground">
-                {mode}
-              </option>
-            ))}
-        </select>
+          <SelectTrigger aria-label={i18n.t("ui.Mode:")} className="w-36 bg-background">
+            <SelectValue placeholder={i18n.t("ui.All Modes")} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="">{i18n.t("ui.All Modes")}</SelectItem>
+            {modelHubData &&
+              getUniqueModes(modelHubData).map((mode) => (
+                <SelectItem key={mode} value={mode}>
+                  {mode}
+                </SelectItem>
+              ))}
+          </SelectContent>
+        </Select>
       </div>
       <div>
         <p className="text-sm font-medium mb-2">{i18n.t("ui.Features:")}</p>
-        <select
+        <SearchSelect
+          aria-label={i18n.t("ui.Features:")}
+          placeholder={i18n.t("ui.All Features")}
+          options={(modelHubData ? getUniqueFeatures(modelHubData) : []).map((feature) => ({
+            value: feature,
+            label: feature,
+          }))}
           value={selectedFeature}
-          onChange={(e) => setSelectedFeature(e.target.value)}
-          className="border rounded-sm px-3 py-2 text-sm text-muted-foreground w-48 h-10"
-        >
-          <option value="" className="text-sm text-muted-foreground">
-            {i18n.t("ui.All Features")}</option>
-          {modelHubData &&
-            getUniqueFeatures(modelHubData).map((feature) => (
-              <option key={feature} value={feature} className="text-sm text-foreground">
-                {feature}
-              </option>
-            ))}
-        </select>
+          onValueChange={setSelectedFeature}
+          className="h-9 w-48"
+        />
       </div>
 
       {/* Clear filters button */}

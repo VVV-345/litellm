@@ -1016,17 +1016,28 @@ export function TeamGuardrailsTab({ accessToken }: TeamGuardrailsTabProps) {
               className="w-full pl-9 pr-4 py-2 border border-border rounded-md text-sm text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-ring focus:border-info"
             />
           </div>
-          <select
-            aria-label={t("ui.Filter by status")}
+          <Select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-            className="border border-border rounded-md px-3 py-2 text-sm text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring focus:border-info bg-background"
+            items={[
+              { value: "all", label: t("ui.All Status") },
+              { value: "pending", label: t("ui.Pending Review") },
+              { value: "active", label: t("ui.Active") },
+              { value: "rejected", label: t("ui.Rejected") },
+            ]}
+            onValueChange={(value) => {
+              if (value) setStatusFilter(value as typeof statusFilter);
+            }}
           >
-            <option value="all">{t("ui.All Status")}</option>
-            <option value="pending">{t("ui.Pending Review")}</option>
-            <option value="active">{t("ui.Active")}</option>
-            <option value="rejected">{t("ui.Rejected")}</option>
-          </select>
+            <SelectTrigger aria-label={t("ui.Filter by status")} className="min-w-36 bg-background">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t("ui.All Status")}</SelectItem>
+              <SelectItem value="pending">{t("ui.Pending Review")}</SelectItem>
+              <SelectItem value="active">{t("ui.Active")}</SelectItem>
+              <SelectItem value="rejected">{t("ui.Rejected")}</SelectItem>
+            </SelectContent>
+          </Select>
           <button
             type="button"
             onClick={() => setIsSubmitModalOpen(true)}

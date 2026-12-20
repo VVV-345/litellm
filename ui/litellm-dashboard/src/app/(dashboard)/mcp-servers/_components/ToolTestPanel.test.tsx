@@ -5,6 +5,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { chooseSelectOption } from "@/../tests/test-utils";
 
 import { ToolTestPanel } from "./ToolTestPanel";
 import { InputSchema, MCPTool } from "@/components/mcp_tools/types";
@@ -281,7 +282,7 @@ describe("ToolTestPanel argument payload", () => {
     const onSubmit = await submitPanel(
       { type: "object", properties: { mode: { type: "string", enum: ["fast", "thorough"] } } },
       async (user) => {
-        await user.selectOptions(screen.getByLabelText("mode"), "thorough");
+        await chooseSelectOption(user, screen.getByLabelText("mode"), "thorough");
       },
     );
 

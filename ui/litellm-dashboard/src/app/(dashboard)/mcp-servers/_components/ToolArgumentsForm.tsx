@@ -75,19 +75,27 @@ const ToolArgumentControl: React.FC<{
   ];
 
   if (prop.type === "string" && prop.enum) {
+    const items = [
+      ...(!field.required ? [{ value: "", label: selectPlaceholder }] : []),
+      ...prop.enum.map((option) => ({ value: option, label: option })),
+    ];
     return (
-      <select
-        {...control}
+      <Select
         value={(control.value as string) ?? ""}
-        className="w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm shadow-xs transition-colors focus:border-ring focus:ring-3 focus:ring-ring/50 focus:outline-hidden"
+        items={items}
+        onValueChange={(value) => control.onChange(value ?? "")}
       >
-        {!field.required && <option value="">{selectPlaceholder}</option>}
-        {prop.enum.map((option) => (
-          <option key={option} value={option}>
-            {option}
-          </option>
-        ))}
-      </select>
+        <SelectTrigger id={control.id} aria-invalid={control["aria-invalid"]} className="w-full bg-background">
+          <SelectValue placeholder={selectPlaceholder} />
+        </SelectTrigger>
+        <SelectContent>
+          {items.map((item) => (
+            <SelectItem key={item.value || "__empty__"} value={item.value}>
+              {item.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     );
   }
 

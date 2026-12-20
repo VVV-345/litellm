@@ -282,7 +282,7 @@ export function FullLogsPanel({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-8 rounded-full px-3 text-sm"
+              className="h-8 rounded-md px-3 text-sm"
               onClick={() => setSelected(null)}
             >
               <ArrowLeft className="size-4" />
@@ -311,33 +311,33 @@ export function FullLogsPanel({
             <div className="relative min-w-0 flex-1 basis-64">
               <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
-                className="h-10 rounded-full bg-background pl-10 pr-4 text-sm"
+                className="h-9 rounded-md bg-background pl-10 pr-4 text-sm"
                 aria-label="会话 ID"
                 placeholder="按会话 ID 搜索对话…"
                 value={session}
                 onChange={(event) => setSession(event.target.value)}
               />
             </div>
-            <Button type="submit" variant="default" className="h-10 rounded-full px-5">
+            <Button type="submit" variant="default" className="h-9 rounded-md px-4">
               查询
             </Button>
             <Button
               type="button"
               variant={showMoreFilters || hasAdvancedFilters ? "secondary" : "outline"}
-              className="h-10 rounded-full px-4"
+              className="h-9 rounded-md px-3.5"
               onClick={() => setShowMoreFilters((current) => !current)}
             >
               <SlidersHorizontal className="size-4" />
               更多筛选
             </Button>
             {hasActiveFilters && (
-              <Button type="button" variant="ghost" className="h-10 rounded-full px-4" onClick={resetFilters}>
+              <Button type="button" variant="ghost" className="h-9 rounded-md px-3.5" onClick={resetFilters}>
                 重置
               </Button>
             )}
           </div>
           {showMoreFilters && (
-            <div className="grid gap-3 rounded-2xl border bg-muted/20 p-4 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid gap-3 rounded-lg border bg-muted/20 p-4 sm:grid-cols-2 lg:grid-cols-5">
               <Input
                 aria-label="完整日志模型"
                 placeholder="模型名称"
@@ -421,7 +421,7 @@ export function FullLogsPanel({
         </p>
       )}
       {query.data?.items.length === 0 && (
-        <div className="rounded-2xl border border-dashed p-12 text-center text-sm text-muted-foreground">
+        <div className="rounded-lg border border-dashed p-12 text-center text-sm text-muted-foreground">
           <MessagesSquare className="mx-auto mb-3 size-8 opacity-60" />
           <p>当前范围下暂无会话记录</p>
           <p className="mt-1 text-xs">可在「日志设置」中开启完整记录，或切换上方账号与筛选条件</p>
@@ -430,7 +430,7 @@ export function FullLogsPanel({
 
       {/* 会话索引列表（按会话 ID 清晰区分） */}
       {!selected && !!sessionsQuery.data?.items.length && (
-        <div className="overflow-hidden rounded-2xl border bg-card divide-y divide-border/60">
+        <div className="overflow-hidden rounded-lg border bg-card divide-y divide-border/60">
           {sessionsQuery.data.items.map((log) => {
             const title = log.session_title || `对话 · ${new Date(log.started_at).toLocaleString()}`;
             return (
@@ -503,7 +503,7 @@ export function FullLogsPanel({
       )}
 
       {/* 底部轻量存储与清理栏（不干扰顶部阅读） */}
-      <footer className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/60 bg-muted/15 px-4 py-3 text-xs text-muted-foreground">
+      <footer className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-muted/15 px-4 py-3 text-xs text-muted-foreground">
         <div className="flex min-w-0 items-center gap-2.5">
           <Database className="size-4 shrink-0 opacity-70" />
           <div className="min-w-0">
@@ -540,7 +540,7 @@ export function FullLogsPanel({
               <SelectItem value="all">全部完整日志</SelectItem>
             </SelectContent>
           </Select>
-          <Button variant="outline" size="sm" className="h-8 rounded-full px-3 text-xs" disabled={busy} onClick={() => setClearConfirmOpen(true)}>
+          <Button variant="outline" size="sm" className="h-8 rounded-md px-3 text-xs" disabled={busy} onClick={() => setClearConfirmOpen(true)}>
             <Trash2 className="size-3.5" />
             清理
           </Button>

@@ -21,6 +21,7 @@ import {
 import { getTransportLabel, MCPServer, MCPSubmissionsSummary } from "@/components/mcp_tools/types";
 import { FIELD_GROUPS, MCP_REQUIRED_FIELD_DEFS, SETTINGS_KEY } from "./MCPStandardsSettings";
 import { toast } from "@/lib/toast";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { translateUiText } from "@/utils/i18nText";
 import { useTranslation } from "react-i18next";
 
@@ -599,16 +600,28 @@ export function MCPSubmissionsTab({ accessToken }: MCPSubmissionsTabProps) {
             className="w-full pl-9 pr-4 py-2 border border-border rounded-md text-sm text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-ring focus:border-info"
           />
         </div>
-        <select
+        <Select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-          className="border border-border rounded-md px-3 py-2 text-sm text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring focus:border-info bg-card"
+          items={[
+            { value: "all", label: t("ui.All Status") },
+            { value: "pending_review", label: t("ui.Pending Review") },
+            { value: "active", label: t("ui.Active") },
+            { value: "rejected", label: t("ui.Rejected") },
+          ]}
+          onValueChange={(value) => {
+            if (value) setStatusFilter(value as typeof statusFilter);
+          }}
         >
-          <option value="all">{t("ui.All Status")}</option>
-          <option value="pending_review">{t("ui.Pending Review")}</option>
-          <option value="active">{t("ui.Active")}</option>
-          <option value="rejected">{t("ui.Rejected")}</option>
-        </select>
+          <SelectTrigger aria-label={t("ui.All Status")} className="min-w-36 bg-background">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t("ui.All Status")}</SelectItem>
+            <SelectItem value="pending_review">{t("ui.Pending Review")}</SelectItem>
+            <SelectItem value="active">{t("ui.Active")}</SelectItem>
+            <SelectItem value="rejected">{t("ui.Rejected")}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       <div className="space-y-3">
