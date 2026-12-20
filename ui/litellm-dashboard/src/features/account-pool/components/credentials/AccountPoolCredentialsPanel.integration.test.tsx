@@ -215,7 +215,6 @@ describe("AccountPoolCredentialsPanel", () => {
 
   it("keeps credential index and card version when deleting a direct API credential", async () => {
     const user = userEvent.setup();
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     listCredentials.mockResolvedValue([
       {
         id: "credential-2",
@@ -235,6 +234,7 @@ describe("AccountPoolCredentialsPanel", () => {
       </QueryClientProvider>,
     );
     await user.click(await screen.findByRole("button", { name: /删除凭据|Remove credential/i }));
+    await user.click(await screen.findByRole("button", { name: /^(确认|Confirm)$/ }));
     await waitFor(() =>
       expect(deleteCredential).toHaveBeenCalledWith("token", environment.id, {
         version: environment.version,
@@ -242,7 +242,6 @@ describe("AccountPoolCredentialsPanel", () => {
       }),
     );
     expect(deleteAuthFile).not.toHaveBeenCalled();
-    confirm.mockRestore();
   });
 
   it("reloads credential data under the new token when authorization changes", async () => {

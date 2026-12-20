@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -72,6 +73,17 @@ export const AccountPoolCredentialsPanel = ({
     mode: "template" | "apply";
     targets: readonly { id: string; name: string }[];
   } | null>(null);
+  const [pendingRemoval, setPendingRemoval] = useState<{
+    kind: "api_key" | "oauth_file";
+    credential: (typeof credentials)[number];
+  } | null>(null);
+  const confirmPendingRemoval = () => {
+    if (!pendingRemoval) return;
+    const target = pendingRemoval;
+    setPendingRemoval(null);
+    if (target.kind === "api_key") removeCredential(target.credential);
+    else void deleteAuthFile(target.credential);
+  };
   const filtered = useMemo(
     () =>
       credentials.filter((credential) => {
@@ -303,7 +315,12 @@ export const AccountPoolCredentialsPanel = ({
                 </div>
                 <div className="flex flex-wrap items-center gap-2 self-start">
                   {credential.kind === "api_key" && (
-                    <Button type="button" variant="ghost" size="sm" onClick={() => removeCredential(credential)}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setPendingRemoval({ kind: "api_key", credential })}
+                    >
                       <Trash2 />
                       {t("accountPool.credentials.remove")}
                     </Button>
@@ -360,7 +377,7 @@ export const AccountPoolCredentialsPanel = ({
                         variant="destructive"
                         size="sm"
                         disabled={accessToken === null || environment.status === "deleting"}
-                        onClick={() => void deleteAuthFile(credential)}
+                        onClick={() => setPendingRemoval({ kind: "oauth_file", credential })}
                       >
                         <Trash2 />
                         {t("accountPool.credentials.remove")}
@@ -554,6 +571,12 @@ export const AccountPoolCredentialsPanel = ({
           }}
         />
       )}
+      <ConfirmActionDialog
+        open={pendingRemoval !== null}
+        onOpenChange={(open) => !open && setPendingRemoval(null)}
+        description={t("accountPool.credentials.removeConfirm")}
+        onConfirm={confirmPendingRemoval}
+      />
     </div>
   );
 };

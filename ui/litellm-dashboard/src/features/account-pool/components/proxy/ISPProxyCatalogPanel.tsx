@@ -5,6 +5,7 @@ import { useEffect, useState, type ChangeEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
+import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
@@ -87,6 +88,7 @@ export const ISPProxyCatalogPanel = ({
   const [subscriptionSaved, setSubscriptionSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedProfileId, setSavedProfileId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<AccountPoolISPProxy | null>(null);
   const [now, setNow] = useState(Date.now);
 
   useEffect(() => {
@@ -410,11 +412,7 @@ export const ISPProxyCatalogPanel = ({
                   aria-label={t("accountPool.proxyGateways.deleteIsp", { name: profile.name })}
                   title={t("accountPool.proxyGateways.deleteIsp", { name: profile.name })}
                   disabled={disabled || profile.bound_ports.length > 0}
-                  onClick={() => {
-                    if (window.confirm(t("accountPool.proxyGateways.deleteIspConfirm", { name: profile.name }))) {
-                      onDelete(profile.id);
-                    }
-                  }}
+                  onClick={() => setPendingDelete(profile)}
                 >
                   <Trash2 className="size-4" />
                 </Button>
@@ -591,6 +589,19 @@ export const ISPProxyCatalogPanel = ({
           );
         })}
       </div>
+      <ConfirmActionDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => !open && setPendingDelete(null)}
+        description={
+          pendingDelete ? t("accountPool.proxyGateways.deleteIspConfirm", { name: pendingDelete.name }) : ""
+        }
+        onConfirm={() => {
+          if (pendingDelete) {
+            onDelete(pendingDelete.id);
+            setPendingDelete(null);
+          }
+        }}
+      />
     </section>
   );
 };

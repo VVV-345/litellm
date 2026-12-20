@@ -13,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -154,6 +155,7 @@ export function FullLogsPanel({
   const [to, setTo] = useState("");
   const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [days, setDays] = useState("30");
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<FullLogSession | null>(null);
   const [detailOffset, setDetailOffset] = useState(0);
@@ -256,12 +258,6 @@ export function FullLogsPanel({
   };
 
   const clear = async () => {
-    if (
-      !window.confirm(
-        days === "all" ? "清理全部完整日志？日常日志不受影响。" : `清理 ${days} 天以前的完整日志？日常日志不受影响。`,
-      )
-    )
-      return;
     setBusy(true);
     try {
       const result = await clearFullLogs(accessToken, days === "all" ? null : Number(days));
@@ -544,12 +540,26 @@ export function FullLogsPanel({
               <SelectItem value="all">全部完整日志</SelectItem>
             </SelectContent>
           </Select>
-          <Button variant="outline" size="sm" className="h-8 rounded-full px-3 text-xs" disabled={busy} onClick={() => void clear()}>
+          <Button variant="outline" size="sm" className="h-8 rounded-full px-3 text-xs" disabled={busy} onClick={() => setClearConfirmOpen(true)}>
             <Trash2 className="size-3.5" />
             清理
           </Button>
         </div>
       </footer>
+      <ConfirmActionDialog
+        open={clearConfirmOpen}
+        onOpenChange={setClearConfirmOpen}
+        title="清理完整日志"
+        description={
+          days === "all" ? "清理全部完整日志？日常日志不受影响。" : `清理 ${days} 天以前的完整日志？日常日志不受影响。`
+        }
+        confirmLabel="确认清理"
+        busy={busy}
+        onConfirm={() => {
+          setClearConfirmOpen(false);
+          void clear();
+        }}
+      />
     </div>
   );
 }

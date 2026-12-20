@@ -224,10 +224,9 @@ describe("ProxyManagerPanel", () => {
       enabled: true,
       clear_credentials: false,
     });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     fireEvent.click(screen.getByRole("button", { name: "删除 Subscription ISP" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^(确认|Confirm)$/ }));
     await waitFor(() => expect(deleteIsp).toHaveBeenCalledWith("token", "subscription-1"));
-    confirm.mockRestore();
   });
 
   it("shows separate front selectors and reports an OpenAI 401 response for each ISP gateway", async () => {

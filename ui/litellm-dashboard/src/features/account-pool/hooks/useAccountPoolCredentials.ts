@@ -135,7 +135,6 @@ export const useAccountPoolCredentials = (
     }
   };
   const deleteAuthFile = async (credential: (typeof credentials)[number]) => {
-    if (!window.confirm(t("accountPool.credentials.removeConfirm"))) return;
     try {
       await deleteAccountPoolAuthFile(accessToken!, credential.card_id);
       toast.success(t("accountPool.credentials.removed"));
@@ -148,7 +147,6 @@ export const useAccountPoolCredentials = (
     const environment = environments.find((item) => item.id === credential.card_id);
     const index = Number.parseInt(credential.auth_index ?? "", 10) - 1;
     if (!environment || !Number.isInteger(index) || index < 0) return;
-    if (!window.confirm(t("accountPool.credentials.removeConfirm"))) return;
     void deleteAccountPoolCredential(accessToken!, environment.id, {
       version: environment.version,
       credential_index: index,

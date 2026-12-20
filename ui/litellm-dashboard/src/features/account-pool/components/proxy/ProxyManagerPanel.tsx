@@ -5,6 +5,7 @@ import { useState, type ChangeEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
+import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog";
 import { AccountPoolWorkspace } from "../shared/AccountPoolWorkspace";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -73,6 +74,7 @@ export const ProxyManagerPanel = ({
     refreshISPSubscriptionMutation,
   } = useProxyGateways(accessToken, enabled);
   const [configurationContent, setConfigurationContent] = useState("");
+  const [pendingConfigDelete, setPendingConfigDelete] = useState<AccountPoolProxyConfigurationProfile | null>(null);
   const [configurationUrl, setConfigurationUrl] = useState("");
   const [configurationName, setConfigurationName] = useState("");
   const [configurationFiles, setConfigurationFiles] = useState<File[]>([]);
@@ -464,15 +466,7 @@ export const ProxyManagerPanel = ({
                           profile={profile}
                           disabled={profileBusy || switching}
                           onActivate={() => void activateConfiguration(profile)}
-                          onDelete={() => {
-                            if (
-                              window.confirm(
-                                t("accountPool.proxyGateways.deleteConfigurationConfirm", { name: profile.name }),
-                              )
-                            ) {
-                              configurationDeleteMutation.mutate(profile.id);
-                            }
-                          }}
+                          onDelete={() => setPendingConfigDelete(profile)}
                         />
                       ))}
                     </div>
@@ -482,6 +476,21 @@ export const ProxyManagerPanel = ({
             ),
           },
         ]}
+      />
+      <ConfirmActionDialog
+        open={pendingConfigDelete !== null}
+        onOpenChange={(open) => !open && setPendingConfigDelete(null)}
+        description={
+          pendingConfigDelete
+            ? t("accountPool.proxyGateways.deleteConfigurationConfirm", { name: pendingConfigDelete.name })
+            : ""
+        }
+        onConfirm={() => {
+          if (pendingConfigDelete) {
+            configurationDeleteMutation.mutate(pendingConfigDelete.id);
+            setPendingConfigDelete(null);
+          }
+        }}
       />
     </div>
   );
@@ -573,6 +582,7 @@ const GatewayRow = ({
   onDelete,
 }: GatewayRowProps) => {
   const { t } = useTranslation();
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const gatewayProbeQuery = useProxyGatewayISPProbe(accessToken, gateway.port);
   const delayStatus = getDelayStatus(delay, delaysLoading, delaysError);
   const delayText =
@@ -683,14 +693,21 @@ const GatewayRow = ({
             size="icon"
             className="shrink-0 text-destructive"
             disabled={disabled}
-            onClick={() => {
-              if (window.confirm(t("accountPool.proxyGateways.deleteConfirm", { name: gateway.name }))) onDelete();
-            }}
+            onClick={() => setConfirmDelete(true)}
             aria-label={t("accountPool.proxyGateways.delete", { name: gateway.name })}
             title={t("accountPool.proxyGateways.delete", { name: gateway.name })}
           >
             <Trash2 className="size-4" />
           </Button>
+          <ConfirmActionDialog
+            open={confirmDelete}
+            onOpenChange={setConfirmDelete}
+            description={t("accountPool.proxyGateways.deleteConfirm", { name: gateway.name })}
+            onConfirm={() => {
+              setConfirmDelete(false);
+              onDelete();
+            }}
+          />
         </div>
         {gateway.isp_profile_id && (
           <div className="flex min-w-0 gap-1">

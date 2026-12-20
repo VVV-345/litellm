@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -87,6 +88,7 @@ export function OperationLogsPanel({
   initialCardId?: string;
 }) {
   const { t, i18n } = useTranslation();
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const pricing = useOperationPrices(accessToken, environments);
   const eventMessage = (event: LogEvent) =>
     event.upstream_code === "upstream_tls_handshake_failed"
@@ -189,10 +191,6 @@ export function OperationLogsPanel({
     }
   };
   const clearLogs = async () => {
-    const prompt = retentionDays === "all"
-      ? t("accountPool.logs.clearConfirm")
-      : t("accountPool.logs.clearOlderConfirm", { days: retentionDays });
-    if (!window.confirm(prompt)) return;
     try {
       const result = await clearOperationLogs(
         accessToken,
@@ -640,7 +638,7 @@ export function OperationLogsPanel({
                   <SelectItem value="all">{t("accountPool.logs.allLogs")}</SelectItem>
                 </SelectContent>
               </Select>
-              <Button type="button" variant="destructive" onClick={() => void clearLogs()}>
+              <Button type="button" variant="destructive" onClick={() => setClearConfirmOpen(true)}>
                 <Trash2 />
                 {t("accountPool.logs.clearSelected")}
               </Button>
@@ -786,6 +784,16 @@ export function OperationLogsPanel({
         </DialogContent>
       </Dialog>
       <FullLogDialog accessToken={accessToken} eventId={fullEventId} onClose={() => setFullEventId(null)} />
+      <ConfirmActionDialog
+        open={clearConfirmOpen}
+        onOpenChange={setClearConfirmOpen}
+        description={
+          retentionDays === "all"
+            ? t("accountPool.logs.clearConfirm")
+            : t("accountPool.logs.clearOlderConfirm", { days: retentionDays })
+        }
+        onConfirm={() => { setClearConfirmOpen(false); void clearLogs(); }}
+      />
     </div>
   );
 }
