@@ -1,5 +1,5 @@
 import { ThemeProvider } from "@/contexts/ThemeContext";
-import { ExternalLinkIcon, SearchIcon } from "@heroicons/react/outline";
+import { ExternalLink as ExternalLinkIcon, Search as SearchIcon } from "lucide-react";
 import { SortingState } from "@tanstack/react-table";
 import { Copy, Inbox, Info } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useState } from "react";

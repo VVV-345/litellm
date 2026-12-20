@@ -3,7 +3,7 @@ import i18n from "@/i18n";
 import { useModelHub, useModelsInfo } from "@/app/(dashboard)/hooks/models/useModels";
 import { useQueryClient } from "@tanstack/react-query";
 import { transformModelData } from "@/app/(dashboard)/models-and-endpoints/utils/modelDataTransformer";
-import { KeyIcon, RefreshIcon, TrashIcon } from "@heroicons/react/outline";
+import { KeyRound as KeyIcon, RefreshCw as RefreshIcon, Trash2 as TrashIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";

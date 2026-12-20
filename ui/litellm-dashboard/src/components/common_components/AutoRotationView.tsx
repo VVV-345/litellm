@@ -1,7 +1,7 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { StatusBadge } from "@/components/shared/table_cells";
-import { RefreshIcon, ClockIcon } from "@heroicons/react/outline";
+import { RefreshCw as RefreshIcon, Clock as ClockIcon } from "lucide-react";
 
 interface AutoRotationViewProps {
   autoRotate?: boolean;

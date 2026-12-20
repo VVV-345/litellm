@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useId } from "react";
 import { useTranslation } from "react-i18next";
-import { PlusCircleIcon, PencilIcon, TrashIcon } from "@heroicons/react/outline";
+import { CirclePlus as PlusCircleIcon, Pencil as PencilIcon, Trash2 as TrashIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";

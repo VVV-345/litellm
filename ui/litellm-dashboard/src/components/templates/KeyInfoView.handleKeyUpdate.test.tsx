@@ -59,24 +59,6 @@ vi.mock("../shared/errorUtils", () => ({
   parseErrorMessage: (e: any) => String(e),
 }));
 
-// Icons -> async factory & local React
-vi.mock("@heroicons/react/outline", async () => {
-  const React = await import("react");
-  function ArrowLeftIcon() {
-    return React.createElement("span");
-  }
-  (ArrowLeftIcon as any).displayName = "ArrowLeftIcon";
-  function TrashIcon() {
-    return React.createElement("span");
-  }
-  (TrashIcon as any).displayName = "TrashIcon";
-  function RefreshIcon() {
-    return React.createElement("span");
-  }
-  (RefreshIcon as any).displayName = "RefreshIcon";
-  return { ArrowLeftIcon, TrashIcon, RefreshIcon };
-});
-
 // Heavy children -> async factories & local React
 vi.mock("../organisms/RegenerateKeyModal", () => {
   function RegenerateKeyModal() {

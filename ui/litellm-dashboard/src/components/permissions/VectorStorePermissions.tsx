@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import i18n from "@/i18n";
-import { DatabaseIcon } from "@heroicons/react/outline";
+import { Database as DatabaseIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { vectorStoreListCall } from "../networking";
 

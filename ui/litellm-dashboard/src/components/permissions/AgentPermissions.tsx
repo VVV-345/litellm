@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import i18n from "@/i18n";
-import { UserGroupIcon } from "@heroicons/react/outline";
+import { Users as UserGroupIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { getAgentsList } from "../networking";

@@ -1,7 +1,7 @@
 import React from "react";
 import i18n from "@/i18n";
 import { Badge } from "@/components/ui/badge";
-import { CogIcon, BanIcon } from "@heroicons/react/outline";
+import { Settings as CogIcon, Ban as BanIcon } from "lucide-react";
 import { callbackInfo, callback_map, reverse_callback_map } from "./callback_info_helpers";
 import { Logo } from "@/components/molecules/logo/Logo";
 

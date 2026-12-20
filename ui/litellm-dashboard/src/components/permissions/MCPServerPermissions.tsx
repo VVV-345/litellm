@@ -1,6 +1,10 @@
 import React, { useState, useEffect } from "react";
 import i18n from "@/i18n";
-import { ServerIcon, ChevronDownIcon, ChevronRightIcon } from "@heroicons/react/outline";
+import {
+  Server as ServerIcon,
+  ChevronDown as ChevronDownIcon,
+  ChevronRight as ChevronRightIcon,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { fetchMCPServers, fetchMCPToolsets } from "../networking";

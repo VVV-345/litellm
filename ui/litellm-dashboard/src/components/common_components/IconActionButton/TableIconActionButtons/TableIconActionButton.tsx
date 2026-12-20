@@ -1,14 +1,14 @@
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
-  PencilAltIcon,
-  PlayIcon,
-  RefreshIcon,
-  TrashIcon,
-  ChevronUpIcon,
-  ChevronDownIcon,
-  ExternalLinkIcon,
-  ClipboardCopyIcon,
-} from "@heroicons/react/outline";
+  SquarePen as PencilAltIcon,
+  Play as PlayIcon,
+  RefreshCw as RefreshIcon,
+  Trash2 as TrashIcon,
+  ChevronUp as ChevronUpIcon,
+  ChevronDown as ChevronDownIcon,
+  ExternalLink as ExternalLinkIcon,
+  ClipboardCopy as ClipboardCopyIcon,
+} from "lucide-react";
 import BaseActionButton from "../BaseActionButton";
 
 export interface TableIconActionButtonProps {

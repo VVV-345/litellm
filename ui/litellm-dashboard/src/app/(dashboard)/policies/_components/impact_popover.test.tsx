@@ -9,12 +9,6 @@ import { PolicyAttachment } from "@/components/policies/types";
 
 vi.mock("@/components/networking");
 
-vi.mock("@heroicons/react/outline", () => ({
-  EyeIcon: function EyeIcon() {
-    return null;
-  },
-}));
-
 const makeAttachment = (overrides: Partial<PolicyAttachment> = {}): PolicyAttachment => ({
   attachment_id: "att-001",
   policy_name: "my-policy",

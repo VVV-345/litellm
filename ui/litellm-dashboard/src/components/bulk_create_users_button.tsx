@@ -6,7 +6,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Download, FileText, FileWarning, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { userCreateCall, invitationCreateCall, getProxyUISettings } from "./networking";
 import Papa from "papaparse";
-import { CheckCircleIcon, XCircleIcon, ExclamationIcon } from "@heroicons/react/outline";
+import {
+  CircleCheck as CheckCircleIcon,
+  CircleX as XCircleIcon,
+  TriangleAlert as ExclamationIcon,
+} from "lucide-react";
 import { copyToClipboard } from "@/utils/dataUtils";
 import { toast } from "@/lib/toast";
 
