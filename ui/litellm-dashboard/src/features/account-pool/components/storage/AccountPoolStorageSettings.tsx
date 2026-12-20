@@ -225,8 +225,8 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
   const usage = storageQuery.data ?? null;
   const shareWidth = usage ? Math.max(0, Math.min(100, usage.disk.project_share_percent)) : 0;
   const categories = usage?.categories ?? [];
-  const cards = useMemo(() => usage?.cards ?? [], [usage?.cards]);
-  const storageItems = useMemo(() => usage?.items ?? [], [usage?.items]);
+  const cards = useMemo(() => [...(usage?.cards ?? [])], [usage?.cards]);
+  const storageItems = useMemo(() => [...(usage?.items ?? [])], [usage?.items]);
   const cardColumns = useMemo<ColumnDef<AccountPoolStorageCardItem>[]>(
     () => [
       {
