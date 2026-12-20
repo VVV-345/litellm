@@ -2,6 +2,7 @@
 "use client";
 
 import { AdminOnlyNotice } from "@/components/shared/AdminOnlyNotice";
+import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -356,6 +357,7 @@ export default function PolicyCenterPage() {
   const [routing, setRouting] = useState<ReturnType<typeof accountPoolRoutingValue> | null>(null);
   const [policyCard, setPolicyCard] = useState<AccountPoolEnvironment | null>(null);
   const [runtimeCard, setRuntimeCard] = useState<AccountPoolEnvironment | null>(null);
+  const [pendingReset, setPendingReset] = useState<{ id: string; name: string } | null>(null);
   const environments = useAccountPoolQuery(accessToken, canManage, false);
   const policies = useQuery({ ...accountPoolPolicyOptions(accessToken), enabled: Boolean(accessToken && canManage) });
   const hasIdentity = Boolean(accessToken && userId && userRole);
@@ -405,8 +407,8 @@ export default function PolicyCenterPage() {
     }
   };
 
-  const resetPolicy = async (cardId: string, name: string) => {
-    if (!accessToken || !window.confirm(`将「${name}」回归全局默认？这会删除这张卡片的独立策略。`)) return;
+  const resetPolicy = async (cardId: string) => {
+    if (!accessToken) return;
     try {
       await resetAccountPolicy(accessToken, cardId);
       toast.success("已回归全局默认");
@@ -418,6 +420,12 @@ export default function PolicyCenterPage() {
     } catch {
       toast.error("回归失败，运行时同步未完成，策略保持不变");
     }
+  };
+  const confirmPendingReset = () => {
+    if (!pendingReset) return;
+    const target = pendingReset;
+    setPendingReset(null);
+    void resetPolicy(target.id);
   };
 
   if (!canManage) return <AdminOnlyNotice pageTitle="策略中心" />;
@@ -548,7 +556,7 @@ export default function PolicyCenterPage() {
                             {independentCard ? "编辑独立配置" : "设为独立配置"}
                           </Button>
                           {independentCard && (
-                            <Button variant="outline" size="sm" onClick={() => resetPolicy(card.id, card.name)}>
+                            <Button variant="outline" size="sm" onClick={() => setPendingReset({ id: card.id, name: card.name })}>
                               回归全局
                             </Button>
                           )}
@@ -602,6 +610,14 @@ export default function PolicyCenterPage() {
           }}
         />
       )}
+      <ConfirmActionDialog
+        open={pendingReset !== null}
+        onOpenChange={(open) => !open && setPendingReset(null)}
+        title="回归全局默认"
+        description={pendingReset ? `将「${pendingReset.name}」回归全局默认？这会删除这张卡片的独立策略。` : ""}
+        confirmLabel="确认回归"
+        onConfirm={confirmPendingReset}
+      />
     </div>
   );
 }

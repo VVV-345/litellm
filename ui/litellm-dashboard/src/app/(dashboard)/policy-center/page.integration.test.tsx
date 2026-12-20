@@ -218,8 +218,8 @@ describe("policy center", () => {
     fireEvent.click(screen.getByRole("tab", { name: /卡片独立配置/ }));
     const reset = await screen.findByRole("button", { name: "回归全局" });
     fireEvent.click(reset);
+    fireEvent.click(await screen.findByRole("button", { name: "确认回归" }));
 
-    expect(window.confirm).toHaveBeenCalled();
     await waitFor(() => expect(resetPolicy).toHaveBeenCalledWith("token", cardIndependent.id));
   });
 });
