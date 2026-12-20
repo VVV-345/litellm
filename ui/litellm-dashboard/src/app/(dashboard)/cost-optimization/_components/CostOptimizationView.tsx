@@ -35,7 +35,7 @@ const CostOptimizationView: React.FC<CostOptimizationViewProps> = ({ accessToken
   };
 
   return (
-    <main className="w-full p-8">
+    <div className="w-full p-8">
       <Tabs defaultValue="usage" onValueChange={handleTabChange} className="gap-6">
         <PageHeader
           icon={<PiggyBank />}
@@ -111,7 +111,7 @@ const CostOptimizationView: React.FC<CostOptimizationViewProps> = ({ accessToken
           </>
         )}
       </Tabs>
-    </main>
+    </div>
   );
 };
 
