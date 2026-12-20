@@ -491,7 +491,7 @@ export function OperationLogsPanel({
       {query.isError && <p role="alert">{t("accountPool.logs.loadFailed")}</p>}
       {query.data && (
         <div className="overflow-x-auto rounded-xl border bg-card">
-          <table className="w-full text-left text-xs @max-xl:block @xl:min-w-[68rem]">
+          <table className="w-full text-left text-xs @max-xl:block">
             <caption className="sr-only">
               {t("accountPool.logs.usageHint")}
             </caption>
@@ -519,10 +519,10 @@ export function OperationLogsPanel({
                   <td className="px-2 py-1.5 tabular-nums text-muted-foreground @xl:whitespace-nowrap">
                     {formatDateTime(event.occurred_at, i18n.language)}
                   </td>
-                  <td className="min-w-48 max-w-56 px-2 py-1.5 @max-xl:row-start-2">
+                  <td className="min-w-28 max-w-44 px-2 py-1.5 @max-xl:row-start-2">
                     <LogModelName model={event.model} missingLabel={t("accountPool.dashboard.unknown")} />
                   </td>
-                  <td className="min-w-40 max-w-60 px-2 py-1.5 [overflow-wrap:anywhere] @max-xl:row-start-3">
+                  <td className="min-w-28 max-w-44 px-2 py-1.5 [overflow-wrap:anywhere] @max-xl:row-start-3">
                     <p className="break-words font-medium">
                       {pricing.cards.get(event.card_id)?.name ?? event.card_id}
                     </p>
@@ -530,7 +530,7 @@ export function OperationLogsPanel({
                       {t(`accountPool.supplier.${event.supplier}`)}
                     </p>
                   </td>
-                  <td className="min-w-44 px-2 py-1.5 @max-xl:col-span-2 @max-xl:row-start-4 @max-xl:rounded-lg @max-xl:bg-muted/40">
+                  <td className="min-w-32 px-2 py-1.5 @max-xl:col-span-2 @max-xl:row-start-4 @max-xl:rounded-lg @max-xl:bg-muted/40">
                     <div className="flex flex-wrap gap-x-2 font-mono tabular-nums @max-xl:px-2 @max-xl:pt-1">
                       {(["input_tokens", "output_tokens", "cache_read_input_tokens"] as const).map((field, index) => (
                         <span key={field} className="whitespace-nowrap" title={t(`accountPool.logs.${field}`)}>
@@ -569,7 +569,7 @@ export function OperationLogsPanel({
                     </Badge>
                     <p className="text-muted-foreground">{event.http_status}</p>
                   </td>
-                  <td className="min-w-48 max-w-80 px-2 py-1.5 @max-xl:col-span-2 @max-xl:flex @max-xl:items-center @max-xl:justify-between @max-xl:gap-3">
+                  <td className="min-w-32 max-w-64 px-2 py-1.5 @max-xl:col-span-2 @max-xl:flex @max-xl:items-center @max-xl:justify-between @max-xl:gap-3">
                     <Button
                       variant="link"
                       className="h-auto min-w-0 max-w-full shrink justify-start p-0 text-left text-xs @max-xl:min-h-8"

@@ -29,8 +29,8 @@ export function CardRankingDetailRow({
   const { t, i18n } = useTranslation();
 
   return (
-    <tr className="border-t bg-muted/20 @max-5xl:block">
-      <td colSpan={colSpan} className="px-3 py-4 wrap-anywhere @max-5xl:block @5xl:px-6">
+    <tr className="border-t bg-muted/20 @max-4xl:block">
+      <td colSpan={colSpan} className="px-3 py-4 wrap-anywhere @max-4xl:block @4xl:px-6">
         <div className="grid gap-4 @3xl:grid-cols-3">
           <div className="space-y-2">
             <div className="text-xs font-semibold text-muted-foreground">{t("cardRanking.allWindows")}</div>
@@ -115,7 +115,7 @@ export function CardRankingDetailRow({
                         model,
                       })}
                       onClick={() => onToggleModel(activeModel ? "" : model)}
-                      className={`max-w-full rounded border px-2 py-0.5 font-mono text-[11px] transition-colors @max-5xl:min-h-9 ${
+                      className={`max-w-full rounded border px-2 py-0.5 font-mono text-[11px] transition-colors @max-4xl:min-h-9 ${
                         activeModel ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted"
                       }`}
                     >

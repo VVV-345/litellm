@@ -237,7 +237,7 @@ export default function CardRankingPage() {
   }
 
   const cell = "min-w-0 px-3 py-2.5 align-middle";
-  const metric = `${cell} @max-5xl:col-span-2 @max-5xl:py-1.5 @max-5xl:before:block @max-5xl:before:text-xs @max-5xl:before:text-muted-foreground @max-5xl:before:content-[attr(data-label)]`;
+  const metric = `${cell} @max-4xl:col-span-2 @max-4xl:py-1.5 @max-4xl:before:block @max-4xl:before:text-xs @max-4xl:before:text-muted-foreground @max-4xl:before:content-[attr(data-label)]`;
   const direction = sort.desc ? "descending" : "ascending";
   const arrow = sort.desc ? "↓" : "↑";
   const totalCols = RANKING_COLUMNS.length + 1;
@@ -252,7 +252,7 @@ export default function CardRankingPage() {
   const refreshing = cards.isFetching || stats.isFetching;
 
   return (
-    <main className="min-w-0 space-y-4 p-3 sm:p-6">
+    <div className="min-w-0 space-y-4 p-3 sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
@@ -518,22 +518,22 @@ export default function CardRankingPage() {
 
       {cards.isSuccess && (
         <div className="@container scroll-fade-e max-h-[72dvh] overflow-auto rounded-lg border bg-card">
-          <table aria-label={title} className="w-full text-left text-sm tabular-nums @max-5xl:block">
-            <thead className="sticky top-0 z-chrome bg-muted/95 text-xs text-muted-foreground backdrop-blur-xs @max-5xl:block">
-              <tr className="@max-5xl:grid @max-5xl:grid-cols-3 @max-5xl:gap-1 @max-5xl:p-2">
-                <th scope="col" className="w-16 px-3 py-2.5 whitespace-nowrap @max-5xl:sr-only">
+          <table aria-label={title} className="w-full text-left text-sm tabular-nums @max-4xl:block">
+            <thead className="sticky top-0 z-chrome bg-muted/95 text-xs text-muted-foreground backdrop-blur-xs @max-4xl:block">
+              <tr className="@max-4xl:grid @max-4xl:grid-cols-3 @max-4xl:gap-1 @max-4xl:p-2">
+                <th scope="col" className="w-16 px-3 py-2.5 whitespace-nowrap @max-4xl:sr-only">
                   {t("cardRanking.rank")}
                 </th>
                 {RANKING_COLUMNS.map((key) => (
                   <th
                     key={key}
                     scope="col"
-                    className={`${cell} @max-5xl:p-0 @5xl:whitespace-nowrap`}
+                    className={`${cell} @max-4xl:p-0 @4xl:whitespace-nowrap`}
                     aria-sort={sort.key === key ? direction : undefined}
                   >
                     <button
                       type="button"
-                      className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary @max-5xl:size-full @max-5xl:min-h-9 @max-5xl:justify-center @max-5xl:rounded-md @max-5xl:hover:bg-muted"
+                      className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary @max-4xl:size-full @max-4xl:min-h-9 @max-4xl:justify-center @max-4xl:rounded-md @max-4xl:hover:bg-muted"
                       onClick={() => toggleSort(key)}
                     >
                       <span className={sort.key === key ? "font-semibold text-primary" : undefined}>{t(`cardRanking.${key}`)}</span>
@@ -545,7 +545,7 @@ export default function CardRankingPage() {
                 ))}
               </tr>
             </thead>
-            <tbody className="@max-5xl:block">
+            <tbody className="@max-4xl:block">
               {visible.map((row, index) => {
                 const isExpanded = expandedIds.has(row.card.id);
                 const prev = index > 0 ? visible[index - 1] : null;
@@ -559,8 +559,8 @@ export default function CardRankingPage() {
                 return (
                   <Fragment key={row.card.id}>
                     {showGroupHeader && (
-                      <tr className="border-t bg-muted/40 @max-5xl:block">
-                        <td colSpan={totalCols} className="px-3 py-1.5 text-xs font-medium text-muted-foreground @max-5xl:block">
+                      <tr className="border-t bg-muted/40 @max-4xl:block">
+                        <td colSpan={totalCols} className="px-3 py-1.5 text-xs font-medium text-muted-foreground @max-4xl:block">
                           <div className="flex items-center justify-between">
                             <span>{row.provider}</span>
                             <span>
@@ -574,11 +574,11 @@ export default function CardRankingPage() {
                       </tr>
                     )}
                     <tr
-                      className={`border-t transition-colors hover:bg-muted/30 @max-5xl:grid @max-5xl:grid-cols-4 @max-5xl:pb-2 ${
+                      className={`border-t transition-colors hover:bg-muted/30 @max-4xl:grid @max-4xl:grid-cols-4 @max-4xl:pb-2 ${
                         row.needsAttention ? "bg-rose-500/[0.02]" : ""
                       }`}
                     >
-                      <td className="w-16 px-3 py-2.5 whitespace-nowrap align-middle @max-5xl:self-center @max-5xl:p-1">
+                      <td className="w-16 px-3 py-2.5 whitespace-nowrap align-middle @max-4xl:self-center @max-4xl:p-1">
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -587,7 +587,7 @@ export default function CardRankingPage() {
                               name: row.name,
                             })}
                             onClick={() => toggleExpanded(row.card.id)}
-                            className="inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-muted @max-5xl:size-9"
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-muted @max-4xl:size-9"
                           >
                             {isExpanded ? (
                               <ChevronDown className="h-3.5 w-3.5" aria-hidden />
@@ -603,14 +603,14 @@ export default function CardRankingPage() {
                         </div>
                       </td>
 
-                      <th scope="row" className={`${cell} @max-5xl:col-span-3 @max-5xl:py-1`}>
+                      <th scope="row" className={`${cell} @max-4xl:col-span-3 @max-4xl:py-1`}>
                         <CellTooltip
                           trigger={
                             <button
                               type="button"
                               aria-expanded={isExpanded}
                               onClick={() => toggleExpanded(row.card.id)}
-                              className="max-w-56 text-left font-medium wrap-anywhere underline decoration-dotted underline-offset-4 hover:text-primary @max-5xl:min-h-9 @max-5xl:w-full @max-5xl:max-w-none"
+                              className="max-w-56 text-left font-medium wrap-anywhere underline decoration-dotted underline-offset-4 hover:text-primary @max-4xl:min-h-9 @max-4xl:w-full @max-4xl:max-w-none"
                             >
                               {row.name}
                             </button>
@@ -725,7 +725,7 @@ export default function CardRankingPage() {
                         {row.tokens == null ? dash : formatCount(row.tokens)}
                       </td>
 
-                      <td className={`${metric} @max-5xl:col-start-3 @max-5xl:row-start-2`} data-label={t("cardRanking.status")}>
+                      <td className={`${metric} @max-4xl:col-start-3 @max-4xl:row-start-2`} data-label={t("cardRanking.status")}>
                         <Badge variant={statusVariant(row.card.status)}>{row.status}</Badge>
                       </td>
                     </tr>
@@ -744,8 +744,8 @@ export default function CardRankingPage() {
               })}
 
               {!visible.length && (
-                <tr className="@max-5xl:block">
-                  <td colSpan={totalCols} className="p-6 text-center text-muted-foreground @max-5xl:block">
+                <tr className="@max-4xl:block">
+                  <td colSpan={totalCols} className="p-6 text-center text-muted-foreground @max-4xl:block">
                     <div className="space-y-2">
                       <p>{t("cardRanking.empty")}</p>
                       {hasFilters && (
@@ -762,6 +762,6 @@ export default function CardRankingPage() {
           </table>
         </div>
       )}
-    </main>
+    </div>
   );
 }
