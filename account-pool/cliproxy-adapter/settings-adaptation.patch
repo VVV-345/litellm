@@ -878,10 +878,10 @@ index 000000000..d2d166555
 +}
 diff --git a/internal/api/handlers/management/quota_recovery_test.go b/internal/api/handlers/management/quota_recovery_test.go
 new file mode 100644
-index 000000000..bb3913474
+index 000000000..f49e99b20
 --- /dev/null
 +++ b/internal/api/handlers/management/quota_recovery_test.go
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,373 @@
 +// 验证使用真实 Codex HTTP 执行器和正常调度器，供应商由本地 HTTP 服务替代。
 +package management
 +
@@ -947,7 +947,7 @@ index 000000000..bb3913474
 +	handler := NewHandlerWithoutConfigFilePath(cfg, manager)
 +	name := "codex-pool.json"
 +	path := filepath.Join(cfg.AuthDir, name)
-+	if err := handler.writeAuthFile(context.Background(), name, []byte(`{"type":"codex","access_token":"old-access","refresh_token":"old-refresh"}`)); err != nil {
++	if err := handler.writeAuthFile(context.Background(), name, []byte(`{"type":"codex","access_token":"old-access","refresh_token":"old-refresh","codex_fingerprint_mode":"managed","proxy_url":"http://proxy.example:8080","weight":5,"notes":"keep-me","custom_flag":true,"siwc":{"refresh_token":"old-siwc"}}`)); err != nil {
 +		t.Fatal(err)
 +	}
 +	old, err := os.ReadFile(path)
@@ -990,11 +990,29 @@ index 000000000..bb3913474
 +	if _, err := manager.Update(auth.WithSkipPersist(context.Background()), oldRuntime); err != nil {
 +		t.Fatal(err)
 +	}
-+	if loaded, _ := manager.GetByID(name); loaded.Metadata["refresh_token"] != "candidate-refresh" {
++	loaded, _ := manager.GetByID(name)
++	if loaded.Metadata["refresh_token"] != "candidate-refresh" {
 +		t.Fatal("stale watcher restored the old runtime credential")
 +	}
-+	if saved, _ := os.ReadFile(path); !bytes.Contains(saved, []byte("candidate-refresh")) {
++	if loaded.Metadata["codex_fingerprint_mode"] != "managed" || loaded.Metadata["proxy_url"] != "http://proxy.example:8080" || loaded.Metadata["notes"] != "keep-me" || loaded.Metadata["custom_flag"] != true {
++		t.Fatalf("activation dropped non-credential runtime metadata: %#v", loaded.Metadata)
++	}
++	if _, leakedSIWC := loaded.Metadata["siwc"]; leakedSIWC {
++		t.Fatalf("activation resurrected old siwc credential: %#v", loaded.Metadata["siwc"])
++	}
++	saved, err := os.ReadFile(path)
++	if err != nil || !bytes.Contains(saved, []byte("candidate-refresh")) {
 +		t.Fatal("successful model verification did not persist the candidate")
++	}
++	var disk map[string]any
++	if err := json.Unmarshal(saved, &disk); err != nil {
++		t.Fatalf("decode persisted auth file: %v", err)
++	}
++	if disk["codex_fingerprint_mode"] != "managed" || disk["proxy_url"] != "http://proxy.example:8080" || disk["weight"] != float64(5) || disk["notes"] != "keep-me" || disk["custom_flag"] != true {
++		t.Fatalf("activation dropped non-credential disk metadata: %#v", disk)
++	}
++	if _, leakedSIWC := disk["siwc"]; leakedSIWC {
++		t.Fatalf("activation persisted old siwc credential: %#v", disk["siwc"])
 +	}
 +	if paths, _ := filepath.Glob(filepath.Join(cfg.AuthDir, "*.json")); len(paths) != 1 {
 +		t.Fatal("activation did not replace the single live credential slot")
@@ -1323,7 +1341,7 @@ index b2ff358e3..9871f5546 100644
  	t.Setenv("MANAGEMENT_PASSWORD", "test-management-key")
  
 diff --git a/internal/auth/codex/openai_auth.go b/internal/auth/codex/openai_auth.go
-index 400f2b634..215bb0bd1 100644
+index 400f2b634..eb901e132 100644
 --- a/internal/auth/codex/openai_auth.go
 +++ b/internal/auth/codex/openai_auth.go
 @@ -276,11 +276,11 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
@@ -1368,7 +1386,27 @@ index 400f2b634..215bb0bd1 100644
  
  	// Extract account ID from ID token
  	claims, errParseJWT := ParseJWTToken(tokenResp.IDToken)
-@@ -388,6 +398,28 @@ func (o *CodexAuth) RefreshTokensWithRetry(ctx context.Context, refreshToken str
+@@ -318,6 +328,10 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
+ 		planType = claims.GetPlanType()
+ 	}
+ 
++	expire := ""
++	if tokenResp.ExpiresIn > 0 {
++		expire = time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339)
++	}
+ 	return &CodexTokenData{
+ 		IDToken:      tokenResp.IDToken,
+ 		AccessToken:  tokenResp.AccessToken,
+@@ -325,7 +339,7 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
+ 		AccountID:    accountID,
+ 		Email:        email,
+ 		PlanType:     planType,
+-		Expire:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
++		Expire:       expire,
+ 	}, nil
+ }
+ 
+@@ -388,6 +402,28 @@ func (o *CodexAuth) RefreshTokensWithRetry(ctx context.Context, refreshToken str
  	return nil, fmt.Errorf("token refresh failed after %d attempts: %w", maxRetries, lastErr)
  }
  
@@ -1397,8 +1435,19 @@ index 400f2b634..215bb0bd1 100644
  func isNonRetryableRefreshErr(err error) bool {
  	if err == nil || IsRefreshPreSendError(err) {
  		return false
+@@ -426,7 +462,9 @@ func (o *CodexAuth) UpdateTokenStorage(storage *CodexTokenStorage, tokenData *Co
+ 	storage.AccountID = tokenData.AccountID
+ 	storage.LastRefresh = time.Now().Format(time.RFC3339)
+ 	storage.Email = tokenData.Email
+-	storage.Expire = tokenData.Expire
++	if tokenData.Expire != "" {
++		storage.Expire = tokenData.Expire
++	}
+ 	planType := DefaultPlanType
+ 	if strings.TrimSpace(tokenData.PlanType) != "" {
+ 		planType = strings.TrimSpace(tokenData.PlanType)
 diff --git a/internal/auth/codex/openai_auth_test.go b/internal/auth/codex/openai_auth_test.go
-index 0928c9be5..5e4505632 100644
+index 0928c9be5..561152fb8 100644
 --- a/internal/auth/codex/openai_auth_test.go
 +++ b/internal/auth/codex/openai_auth_test.go
 @@ -2,7 +2,9 @@ package codex
@@ -1411,7 +1460,7 @@ index 0928c9be5..5e4505632 100644
  	"net/http"
  	"net/url"
  	"strings"
-@@ -407,3 +409,119 @@ func TestRefreshTokensWithRetry_TerminalGrantErrorsOnlyAttemptOnce(t *testing.T)
+@@ -407,3 +409,167 @@ func TestRefreshTokensWithRetry_TerminalGrantErrorsOnlyAttemptOnce(t *testing.T)
  		})
  	}
  }
@@ -1527,6 +1576,54 @@ index 0928c9be5..5e4505632 100644
 +				}
 +			} else if err != nil || data == nil || data.RefreshToken != tc.replacement || calls != 1 {
 +				t.Fatalf("valid refresh response not accepted; requests=%d err=%v", calls, err)
++			}
++		})
++	}
++}
++
++func TestRefreshExpiresInOmissionPreservesPreviousExpiryAndRejectsInvalid(t *testing.T) {
++	for _, tc := range []struct {
++		name      string
++		body      string
++		wantErr   bool
++		wantEmpty bool
++	}{
++		{name: "omitted", body: `{"access_token":"synthetic-access"}`, wantEmpty: true},
++		{name: "zero", body: `{"access_token":"synthetic-access","expires_in":0}`, wantErr: true},
++		{name: "negative", body: `{"access_token":"synthetic-access","expires_in":-1}`, wantErr: true},
++		{name: "string", body: `{"access_token":"synthetic-access","expires_in":"3600"}`, wantErr: true},
++		{name: "null", body: `{"access_token":"synthetic-access","expires_in":null}`, wantErr: true},
++		{name: "valid", body: `{"access_token":"synthetic-access","expires_in":3600}`},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			resetCodexRefreshGroupForTest()
++			t.Cleanup(resetCodexRefreshGroupForTest)
++			auth := &CodexAuth{httpClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
++				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body)), Header: make(http.Header), Request: req}, nil
++			})}}
++			data, err := auth.RefreshTokensWithRetry(context.Background(), "synthetic-exp-"+tc.name, 1)
++			if tc.wantErr {
++				var unknown *RefreshOutcomeUnknownError
++				if !errors.As(err, &unknown) || data != nil {
++					t.Fatalf("expected RefreshOutcomeUnknownError, got data=%#v err=%v", data, err)
++				}
++				return
++			}
++			if err != nil || data == nil {
++				t.Fatalf("unexpected error: data=%#v err=%v", data, err)
++			}
++			if tc.wantEmpty && data.Expire != "" {
++				t.Fatalf("expected empty Expire when expires_in omitted, got %q", data.Expire)
++			}
++			if !tc.wantEmpty && data.Expire == "" {
++				t.Fatal("expected non-empty Expire when expires_in provided")
++			}
++			if tc.wantEmpty {
++				storage := &CodexTokenStorage{Expire: "2099-01-01T00:00:00Z"}
++				auth.UpdateTokenStorage(storage, data)
++				if storage.Expire != "2099-01-01T00:00:00Z" {
++					t.Fatalf("UpdateTokenStorage overwrote previous expiry with %q", storage.Expire)
++				}
 +			}
 +		})
 +	}
@@ -3954,10 +4051,10 @@ index 65f8e3562..12cc256c1 100644
  }
 diff --git a/sdk/cliproxy/auth/codex_oauth_activation.go b/sdk/cliproxy/auth/codex_oauth_activation.go
 new file mode 100644
-index 000000000..784d0aa82
+index 000000000..e4c3eab06
 --- /dev/null
 +++ b/sdk/cliproxy/auth/codex_oauth_activation.go
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,133 @@
 +// 复用单凭据刷新锁，先持久化再注册已验收的新 Codex 凭据。
 +package auth
 +
@@ -3985,6 +4082,59 @@ index 000000000..784d0aa82
 +	}
 +	refresh, _ := auth.Metadata["refresh_token"].(string)
 +	return fmt.Sprintf("%x", sha256.Sum256([]byte(authAccessToken(auth)+"\x00"+refresh)))
++}
++
++var codexOAuthCredentialKeys = map[string]struct{}{
++	"id_token":                      {},
++	"idToken":                       {},
++	"access_token":                  {},
++	"accessToken":                   {},
++	"refresh_token":                 {},
++	"refreshToken":                  {},
++	"account_id":                    {},
++	"accountId":                     {},
++	"last_refresh":                  {},
++	"lastRefresh":                   {},
++	"last_refreshed_at":             {},
++	"lastRefreshedAt":               {},
++	"email":                         {},
++	"expired":                       {},
++	"expires_at":                    {},
++	"expiresAt":                     {},
++	"expires_in":                    {},
++	"expiresIn":                     {},
++	"plan_type":                     {},
++	"planType":                      {},
++	"token":                         {},
++	"api_key":                       {},
++	"apiKey":                        {},
++	"type":                          {},
++	"disabled":                      {},
++	"siwc":                          {},
++	"use_siwc":                      {},
++	CodexOAuthStageMarker:           {},
++	"codex_refresh_outcomes":        {},
++	"codex_access_fallback_version": {},
++}
++
++func preserveNonCredentialCodexMetadata(current, candidate *Auth) {
++	if current == nil || candidate == nil || len(current.Metadata) == 0 {
++		return
++	}
++	if candidate.Metadata == nil {
++		candidate.Metadata = make(map[string]any, len(current.Metadata))
++	}
++	for key, value := range current.Metadata {
++		if _, isCredential := codexOAuthCredentialKeys[key]; isCredential {
++			continue
++		}
++		if _, exists := candidate.Metadata[key]; !exists {
++			candidate.Metadata[key] = cloneMetadataValue(value)
++		}
++	}
++	if candidate.ProxyURL == "" && current.ProxyURL != "" {
++		candidate.ProxyURL = current.ProxyURL
++	}
 +}
 +
 +func (m *Manager) ActivateCodexOAuth(ctx context.Context, candidate *Auth, expected string) error {
@@ -4030,6 +4180,7 @@ index 000000000..784d0aa82
 +	if candidate.RegistrationEpoch < nextEpoch {
 +		candidate.RegistrationEpoch = nextEpoch
 +	}
++	preserveNonCredentialCodexMetadata(current, candidate)
 +	if err := m.persist(WithAuthCreationIntent(ctx), candidate); err != nil {
 +		return err
 +	}

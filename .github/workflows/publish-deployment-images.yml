@@ -110,6 +110,12 @@ jobs:
         run: |
           builder="golang@$(docker buildx imagetools inspect golang:1.26-bookworm --format '{{.Manifest.Digest}}')"
           runtime="debian@$(docker buildx imagetools inspect debian:bookworm --format '{{.Manifest.Digest}}')"
+          go_version="$(docker run --rm "$builder" go version | awk '{print $3}' | sed 's/^go//')"
+          required_go="1.26.10"
+          if [ -z "$go_version" ] || [ "$(printf '%s\n%s\n' "$required_go" "$go_version" | sort -V | head -n1)" != "$required_go" ]; then
+            echo "CPA builder Go version '$go_version' is lower than required '$required_go'" >&2
+            exit 1
+          fi
           python deploy/cpa_build_identity.py --builder "$builder" --runtime "$runtime" --architectures "$(jq -r 'join(",")' <<< "$ARCHITECTURES")" >> "$GITHUB_OUTPUT"
           echo "builder=$builder" >> "$GITHUB_OUTPUT"
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"

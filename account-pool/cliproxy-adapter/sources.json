@@ -15,6 +15,6 @@
   "observed_date": "2026-12-20",
   "patch": {
     "file": "settings-adaptation.patch",
-    "sha256": "52258bafd90f8857e8a4c2877676e9b9847591007394f086854aaf47841bc80c"
+    "sha256": "57765a0af5798873cc9dbe95c6e27dc464c6a43991bdb0e5418ae946ff2691db"
   }
 }

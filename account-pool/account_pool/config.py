@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-DEFAULT_CLI_PROXY_IMAGE: Final = "ghcr.io/vvv-345/cliproxyapi:managed-a628a52688b9-52258bafd90f"
+DEFAULT_CLI_PROXY_IMAGE: Final = "ghcr.io/vvv-345/cliproxyapi:managed-a628a52688b9-57765a0af579"
 
 
 DEFAULT_PROXY_GATEWAY_HOST: Final = "host.docker.internal"
