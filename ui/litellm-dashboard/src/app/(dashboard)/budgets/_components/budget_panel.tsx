@@ -5,7 +5,7 @@
 
 import { Plus, Wallet } from "lucide-react";
 import React, { useCallback, useState } from "react";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
+import { LazySyntaxHighlighter as SyntaxHighlighter } from "@/components/shared/LazySyntaxHighlighter";
 import { prism } from "react-syntax-highlighter/dist/esm/styles/prism";
 
 import { useSyntaxTheme } from "@/hooks/useSyntaxTheme";
