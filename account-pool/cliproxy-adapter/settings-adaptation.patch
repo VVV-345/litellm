@@ -1,8 +1,8 @@
 diff --git a/internal/api/handlers/management/api_tools.go b/internal/api/handlers/management/api_tools.go
-index 29f00100..8392a693 100644
+index c7acaff16..1e3405621 100644
 --- a/internal/api/handlers/management/api_tools.go
 +++ b/internal/api/handlers/management/api_tools.go
-@@ -170,7 +170,8 @@ func (h *Handler) executeAPICall(
+@@ -202,7 +202,8 @@ func (h *Handler) executeAPICallWithAuthIndex(
  	if method == http.MethodGet {
  		maxAttempts = apiCallGETMaxAttempts
  	}
@@ -12,7 +12,7 @@ index 29f00100..8392a693 100644
  	forcedRefresh := false
  	for attempt := 1; attempt <= maxAttempts; attempt++ {
  		result, usedToken, errRequest := h.executeAPICallAttempt(
-@@ -192,7 +193,7 @@ func (h *Handler) executeAPICall(
+@@ -229,7 +230,7 @@ func (h *Handler) executeAPICallWithAuthIndex(
  			return apiCallResponse{}, errRequest
  		}
  		if result.StatusCode == http.StatusUnauthorized && usedToken && forceRefreshAvailable && !forcedRefresh {
@@ -22,21 +22,18 @@ index 29f00100..8392a693 100644
  				return apiCallResponse{}, fmt.Errorf("refresh credential after unauthorized response: %w", errRefresh)
  			}
 diff --git a/internal/api/handlers/management/api_tools_test.go b/internal/api/handlers/management/api_tools_test.go
-index 066b6bd3..fff3a43e 100644
+index b9ad084fd..44b205c4b 100644
 --- a/internal/api/handlers/management/api_tools_test.go
 +++ b/internal/api/handlers/management/api_tools_test.go
-@@ -2,8 +2,10 @@ package management
+@@ -2,6 +2,7 @@ package management
  
  import (
  	"context"
 +	"crypto/sha256"
- 	"encoding/json"
  	"errors"
-+	"fmt"
+ 	"fmt"
  	"io"
- 	"net/http"
- 	"net/http/httptest"
-@@ -23,7 +25,7 @@ func (f managementRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, e
+@@ -32,7 +33,7 @@ func (f managementRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, e
  	return f(req)
  }
  
@@ -45,7 +42,7 @@ index 066b6bd3..fff3a43e 100644
  
  func (*managementRefreshExecutor) Identifier() string { return "test-refresh" }
  
-@@ -35,7 +37,8 @@ func (*managementRefreshExecutor) ExecuteStream(context.Context, *coreauth.Auth,
+@@ -44,7 +45,8 @@ func (*managementRefreshExecutor) ExecuteStream(context.Context, *coreauth.Auth,
  	return nil, nil
  }
  
@@ -55,8 +52,8 @@ index 066b6bd3..fff3a43e 100644
  	auth.Metadata["access_token"] = "new-token"
  	auth.Metadata["key"] = "new-token"
  	return auth, nil
-@@ -447,3 +450,133 @@ func TestAuthByIndexDistinguishesSharedAPIKeysAcrossProviders(t *testing.T) {
- 		t.Fatalf("authByIndex(compat) returned %q, want %q", gotCompat.ID, compatAuth.ID)
+@@ -1620,3 +1622,133 @@ func TestAPICallRejectsWhenOnlyIDTokenPresentWithoutRefreshToken(t *testing.T) {
+ 		t.Fatal("upstream must not be hit when access token cannot be resolved")
  	}
  }
 +
@@ -186,22 +183,14 @@ index 066b6bd3..fff3a43e 100644
 +		t.Fatal(err)
 +	}
 +	if recorder.Code != 200 || result.Saved || result.Reason != "persistence_unavailable" || exec.calls != 0 {
-+		t.Fatalf("refresh sent or falsely reported: %s calls=%d", recorder.Body.String(), exec.calls)
++		t.Fatalf("unsent guard failed: %s calls=%d", recorder.Body.String(), exec.calls)
 +	}
 +}
 diff --git a/internal/api/handlers/management/auth_files.go b/internal/api/handlers/management/auth_files.go
-index 38b94c80..f4337581 100644
+index 79c50c503..c23e518d5 100644
 --- a/internal/api/handlers/management/auth_files.go
 +++ b/internal/api/handlers/management/auth_files.go
-@@ -4,6 +4,7 @@ import (
- 	"encoding/json"
- 	"errors"
- 	"fmt"
-+	"net/http"
- 	"os"
- 	"path/filepath"
- 	"sort"
-@@ -213,6 +214,42 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
+@@ -383,6 +383,42 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
  	c.JSON(200, gin.H{"models": result})
  }
  
@@ -242,9 +231,9 @@ index 38b94c80..f4337581 100644
 +}
 +
  // List auth files from disk when the auth manager is unavailable.
- func (h *Handler) listAuthFilesFromDisk(c *gin.Context) {
- 	nameFilter := strings.TrimSpace(c.Query("name"))
-@@ -341,11 +378,18 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth) gin.H {
+ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, pagination authFilesPagination) {
+ 	observedAt := time.Now().UTC()
+@@ -708,11 +744,18 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
  		"source":         "memory",
  		"size":           int64(0),
  	}
@@ -264,47 +253,34 @@ index 38b94c80..f4337581 100644
  		entry["model_quotas"] = modelQuotas
  	}
 diff --git a/internal/api/handlers/management/auth_files_fields.go b/internal/api/handlers/management/auth_files_fields.go
-index bbe12e54..75e5e3b2 100644
+index 373b51321..7824fc78e 100644
 --- a/internal/api/handlers/management/auth_files_fields.go
 +++ b/internal/api/handlers/management/auth_files_fields.go
-@@ -108,6 +108,10 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
- 
- 	applyAuthDisabledState(targetAuth, *req.Disabled)
- 	if _, err := h.authManager.Update(ctx, targetAuth); err != nil {
-+		if errors.Is(err, coreauth.ErrRefreshStale) {
+@@ -131,6 +131,10 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
+ 		return nil
+ 	})
+ 	if errModify != nil {
++		if errors.Is(errModify, coreauth.ErrRefreshStale) {
 +			c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reload before editing"})
 +			return
 +		}
- 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth: %v", err)})
+ 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth: %v", errModify)})
  		return
  	}
-@@ -344,6 +348,10 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
- 	targetAuth.UpdatedAt = time.Now()
- 
- 	if _, err := h.authManager.Update(ctx, targetAuth); err != nil {
-+		if errors.Is(err, coreauth.ErrRefreshStale) {
+@@ -327,6 +331,10 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
+ 		return nil
+ 	})
+ 	if errModify != nil {
++		if errors.Is(errModify, coreauth.ErrRefreshStale) {
 +			c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reload before editing"})
 +			return
 +		}
- 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth: %v", err)})
+ 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth: %v", errModify)})
  		return
  	}
-@@ -540,6 +548,12 @@ func syncAuthFileMetadataFields(auth *coreauth.Auth, touchedRoots map[string]str
- 	if auth == nil || len(touchedRoots) == 0 {
- 		return
- 	}
-+	if _, ok := touchedRoots["fingerprint_profile"]; ok {
-+		synthesizer.ApplyClaudePolicyAttributes(auth, auth.Metadata)
-+	}
-+	if _, ok := touchedRoots["rebuild_mid_system_message"]; ok {
-+		synthesizer.ApplyClaudePolicyAttributes(auth, auth.Metadata)
-+	}
- 	if _, ok := touchedRoots["prefix"]; ok {
- 		if prefix, okString := auth.Metadata["prefix"].(string); okString {
- 			auth.Prefix = strings.TrimSpace(prefix)
 diff --git a/internal/api/handlers/management/auth_files_model_catalog_test.go b/internal/api/handlers/management/auth_files_model_catalog_test.go
 new file mode 100644
-index 00000000..de6eb961
+index 000000000..fac6142ad
 --- /dev/null
 +++ b/internal/api/handlers/management/auth_files_model_catalog_test.go
 @@ -0,0 +1,69 @@
@@ -320,9 +296,9 @@ index 00000000..de6eb961
 +	"testing"
 +
 +	"github.com/gin-gonic/gin"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 +)
 +
 +func TestCodexModelCatalogUsesBoundPlanWithoutUnregisteringExclusions(t *testing.T) {
@@ -378,12 +354,12 @@ index 00000000..de6eb961
 +	}
 +}
 diff --git a/internal/api/handlers/management/auth_files_patch_fields_test.go b/internal/api/handlers/management/auth_files_patch_fields_test.go
-index 16368fd5..9ecb69da 100644
+index 3b8d58a63..5f0c9a6b9 100644
 --- a/internal/api/handlers/management/auth_files_patch_fields_test.go
 +++ b/internal/api/handlers/management/auth_files_patch_fields_test.go
-@@ -598,3 +598,55 @@ func TestSetSourceAuthFileDisabledNormalizesLegacyMetadata(t *testing.T) {
- 		}
+@@ -1647,3 +1647,55 @@ func mustGetAuthByID(t *testing.T, manager *coreauth.Manager, id string) *coreau
  	}
+ 	return got
  }
 +
 +func TestPatchAuthFileFields_ClaudePolicyAttributesFollowMetadata(t *testing.T) {
@@ -438,10 +414,10 @@ index 16368fd5..9ecb69da 100644
 +	}
 +}
 diff --git a/internal/api/handlers/management/auth_files_provider_oauth.go b/internal/api/handlers/management/auth_files_provider_oauth.go
-index 278eeaf2..05c6f229 100644
+index d76a0d8fe..8a69cb2c3 100644
 --- a/internal/api/handlers/management/auth_files_provider_oauth.go
 +++ b/internal/api/handlers/management/auth_files_provider_oauth.go
-@@ -229,6 +229,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
+@@ -302,6 +302,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
  func (h *Handler) RequestCodexToken(c *gin.Context) {
  	ctx := context.Background()
  	ctx = PopulateAuthContext(ctx, c)
@@ -449,10 +425,10 @@ index 278eeaf2..05c6f229 100644
  
  	fmt.Println("Initializing Codex authentication...")
  
-@@ -343,6 +344,14 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
- 
+@@ -440,6 +441,14 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
  		// Create token storage and persist
  		tokenStorage := openaiAuth.CreateTokenStorage(bundle)
+ 		tokenStorage.PlanType = planType
 +		if staged {
 +			if err := h.stageCodexOAuth(state, tokenStorage); err != nil {
 +				SetOAuthSessionError(state, "Could not stage Codex OAuth credential")
@@ -466,7 +442,7 @@ index 278eeaf2..05c6f229 100644
  			ID:       fileName,
 diff --git a/internal/api/handlers/management/codex_oauth_stage.go b/internal/api/handlers/management/codex_oauth_stage.go
 new file mode 100644
-index 00000000..e0da9b1b
+index 000000000..8b69a3e6b
 --- /dev/null
 +++ b/internal/api/handlers/management/codex_oauth_stage.go
 @@ -0,0 +1,264 @@
@@ -485,10 +461,10 @@ index 00000000..e0da9b1b
 +	"time"
 +
 +	"github.com/gin-gonic/gin"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor"
-+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 +)
 +
 +func (h *Handler) stagedCodexPath(state string) string {
@@ -736,7 +712,7 @@ index 00000000..e0da9b1b
 +}
 diff --git a/internal/api/handlers/management/credential_refresh.go b/internal/api/handlers/management/credential_refresh.go
 new file mode 100644
-index 00000000..b3e55139
+index 000000000..f0afd9558
 --- /dev/null
 +++ b/internal/api/handlers/management/credential_refresh.go
 @@ -0,0 +1,51 @@
@@ -746,7 +722,7 @@ index 00000000..b3e55139
 +import (
 +	"errors"
 +	"github.com/gin-gonic/gin"
-+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 +	"net/http"
 +)
 +
@@ -792,31 +768,23 @@ index 00000000..b3e55139
 +	c.JSON(http.StatusConflict, gin.H{"error": "credential binding changed"})
 +}
 diff --git a/internal/api/handlers/management/handler.go b/internal/api/handlers/management/handler.go
-index 78fd505d..b1ba2cec 100644
+index f10b429da..38eb0cf1d 100644
 --- a/internal/api/handlers/management/handler.go
 +++ b/internal/api/handlers/management/handler.go
-@@ -41,6 +41,7 @@ type Handler struct {
+@@ -40,6 +40,7 @@ type Handler struct {
  	cfg                     *config.Config
  	configFilePath          string
  	mu                      sync.Mutex
 +	stagedOAuthMu           sync.Mutex
+ 	authStatusMu            sync.Mutex
  	reloadMu                sync.Mutex
  	reloadGeneration        uint64
- 	appliedReloadGeneration uint64
 diff --git a/internal/api/handlers/management/oauth_codex_concurrency_test.go b/internal/api/handlers/management/oauth_codex_concurrency_test.go
-index 8d1e3a95..68f04364 100644
+index 7cc8a4124..9406625af 100644
 --- a/internal/api/handlers/management/oauth_codex_concurrency_test.go
 +++ b/internal/api/handlers/management/oauth_codex_concurrency_test.go
-@@ -5,6 +5,7 @@ import (
- 	"encoding/json"
- 	"net/http"
- 	"net/http/httptest"
-+	"os"
- 	"path/filepath"
- 	"testing"
- 	"time"
-@@ -14,6 +15,37 @@ import (
- 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+@@ -19,6 +19,37 @@ import (
+ 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
  )
  
 +func TestManagedCodexOAuthDoesNotPublishBeforeCommit(t *testing.T) {
@@ -855,7 +823,7 @@ index 8d1e3a95..68f04364 100644
  func (f *fakeCodexOAuthService) GenerateAuthURL(state string, pkceCodes *codex.PKCECodes) (string, error) {
 diff --git a/internal/api/handlers/management/quota_recovery.go b/internal/api/handlers/management/quota_recovery.go
 new file mode 100644
-index 00000000..d2d16655
+index 000000000..d2d166555
 --- /dev/null
 +++ b/internal/api/handlers/management/quota_recovery.go
 @@ -0,0 +1,49 @@
@@ -910,10 +878,10 @@ index 00000000..d2d16655
 +}
 diff --git a/internal/api/handlers/management/quota_recovery_test.go b/internal/api/handlers/management/quota_recovery_test.go
 new file mode 100644
-index 00000000..eae764fd
+index 000000000..bb3913474
 --- /dev/null
 +++ b/internal/api/handlers/management/quota_recovery_test.go
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,355 @@
 +// 验证使用真实 Codex HTTP 执行器和正常调度器，供应商由本地 HTTP 服务替代。
 +package management
 +
@@ -932,14 +900,14 @@ index 00000000..eae764fd
 +	"time"
 +
 +	"github.com/gin-gonic/gin"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-+	runtime "github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/synthesizer"
-+	sdkauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
-+	auth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-+	exec "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
++	runtime "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/watcher/synthesizer"
++	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
++	auth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
++	exec "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 +)
 +
 +type stagedCodexProbe struct {
@@ -1124,9 +1092,6 @@ index 00000000..eae764fd
 +	}
 +	entry := entries[0]
 +	entry.Attributes["base_url"] = upstream.URL
-+	if entry.FileName != "" {
-+		t.Fatal("file loader unexpectedly populated FileName")
-+	}
 +	if _, err := manager.Register(context.Background(), entry); err != nil {
 +		t.Fatal(err)
 +	}
@@ -1135,7 +1100,7 @@ index 00000000..eae764fd
 +	_, _ = manager.RefreshAuth(context.Background(), entry.ID)
 +	fp := fmt.Sprintf("%x", sha256.Sum256([]byte("fixture-access")))
 +	handler := &Handler{cfg: cfg, authManager: manager}
-+	listed := handler.buildAuthFileEntry(entry)
++	listed := handler.buildAuthFileEntry(entry, authFileQuotaContext{})
 +	requestBody, err := json.Marshal(map[string]any{"name": listed["name"], "auth_index": listed["auth_index"], "model": "gpt-6-astra", "token_fingerprint": fp})
 +	if err != nil {
 +		t.Fatal(err)
@@ -1224,7 +1189,7 @@ index 00000000..eae764fd
 +					t.Fatal(err)
 +				}
 +				handler := &Handler{cfg: &config.Config{}, authManager: manager}
-+				listed := handler.buildAuthFileEntry(entry)
++				listed := handler.buildAuthFileEntry(entry, authFileQuotaContext{})
 +				body := map[string]any{"name": listed["name"], "auth_index": listed["auth_index"], "model": "gpt-6-astra", "token_fingerprint": fmt.Sprintf("%064d", 0)}
 +				switch test.change {
 +				case "ID-alias":
@@ -1273,10 +1238,10 @@ index 00000000..eae764fd
 +	}
 +}
 diff --git a/internal/api/server_management.go b/internal/api/server_management.go
-index fef08895..858ef47e 100644
+index 6aef0b396..a4aca7e05 100644
 --- a/internal/api/server_management.go
 +++ b/internal/api/server_management.go
-@@ -27,6 +27,16 @@ func (s *Server) registerManagementRoutes() {
+@@ -28,6 +28,16 @@ func (s *Server) registerManagementRoutes() {
  	mgmt := s.engine.Group("/v0/management")
  	mgmt.Use(s.managementAvailabilityMiddleware(), s.mgmt.Middleware())
  	{
@@ -1293,7 +1258,7 @@ index fef08895..858ef47e 100644
  		mgmt.GET("/config", s.mgmt.GetConfig)
  		mgmt.GET("/config.yaml", s.mgmt.GetConfigYAML)
  		mgmt.PUT("/config.yaml", s.mgmt.PutConfigYAML)
-@@ -165,6 +175,7 @@ func (s *Server) registerManagementRoutes() {
+@@ -179,6 +189,7 @@ func (s *Server) registerManagementRoutes() {
  
  		mgmt.GET("/auth-files", s.mgmt.ListAuthFiles)
  		mgmt.GET("/auth-files/models", s.mgmt.GetAuthFileModels)
@@ -1301,7 +1266,7 @@ index fef08895..858ef47e 100644
  		mgmt.GET("/model-definitions/:channel", s.mgmt.GetStaticModelDefinitions)
  		mgmt.GET("/auth-files/download", s.mgmt.DownloadAuthFile)
  		mgmt.POST("/auth-files", s.mgmt.UploadAuthFile)
-@@ -175,6 +186,9 @@ func (s *Server) registerManagementRoutes() {
+@@ -190,6 +201,9 @@ func (s *Server) registerManagementRoutes() {
  
  		mgmt.GET("/anthropic-auth-url", s.mgmt.RequestAnthropicToken)
  		mgmt.GET("/codex-auth-url", s.mgmt.RequestCodexToken)
@@ -1310,12 +1275,12 @@ index fef08895..858ef47e 100644
 +		mgmt.DELETE("/codex/oauth-stage", s.mgmt.DiscardStagedCodexOAuth)
  		mgmt.GET("/antigravity-auth-url", s.mgmt.RequestAntigravityToken)
  		mgmt.GET("/kimi-auth-url", s.mgmt.RequestKimiToken)
- 		mgmt.GET("/xai-auth-url", s.mgmt.RequestXAIToken)
+ 		mgmt.GET("/kimi-ai-auth-url", s.mgmt.RequestKimiAIToken)
 diff --git a/internal/api/server_test.go b/internal/api/server_test.go
-index 8eb33721..f480637c 100644
+index b2ff358e3..9871f5546 100644
 --- a/internal/api/server_test.go
 +++ b/internal/api/server_test.go
-@@ -1521,6 +1521,41 @@ func TestNewServerWithoutPluginHostLeavesHandlerInterceptorsDisabled(t *testing.
+@@ -1653,6 +1653,41 @@ func TestNewServerWithoutPluginHostLeavesHandlerInterceptorsDisabled(t *testing.
  	}
  }
  
@@ -1358,104 +1323,53 @@ index 8eb33721..f480637c 100644
  	t.Setenv("MANAGEMENT_PASSWORD", "test-management-key")
  
 diff --git a/internal/auth/codex/openai_auth.go b/internal/auth/codex/openai_auth.go
-index 074146ff..504d0902 100644
+index 400f2b634..215bb0bd1 100644
 --- a/internal/auth/codex/openai_auth.go
 +++ b/internal/auth/codex/openai_auth.go
-@@ -7,8 +7,10 @@ package codex
- import (
- 	"context"
- 	"encoding/json"
-+	"errors"
- 	"fmt"
- 	"io"
-+	"net"
- 	"net/http"
- 	"net/url"
- 	"strings"
-@@ -39,6 +41,13 @@ type CodexAuth struct {
- 
- var codexRefreshGroup singleflight.Group
- 
-+type RefreshOutcomeUnknownError struct{ Stage string }
-+
-+func (e *RefreshOutcomeUnknownError) Error() string {
-+	return "refresh_outcome_unknown: " + e.Stage
-+}
-+func (*RefreshOutcomeUnknownError) RefreshOutcomeUnknown() bool { return true }
-+
- // NewCodexAuth creates a new CodexAuth service instance.
- // It initializes an HTTP client with proxy settings from the provided configuration.
- func NewCodexAuth(cfg *config.Config) *CodexAuth {
-@@ -230,7 +239,12 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
- 
- 	resp, errDo := o.httpClient.Do(req)
- 	if errDo != nil {
--		return nil, fmt.Errorf("token refresh request failed: %w", errDo)
-+		var connection *net.OpError
-+		var dns *net.DNSError
-+		if (errors.As(errDo, &connection) && connection.Op == "dial") || errors.As(errDo, &dns) {
-+			return nil, fmt.Errorf("token refresh connection failed: %w", errDo)
-+		}
-+		return nil, &RefreshOutcomeUnknownError{Stage: "request interrupted"}
- 	}
- 	defer func() {
- 		if errClose := resp.Body.Close(); errClose != nil {
-@@ -240,23 +254,37 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
- 
- 	body, errRead := io.ReadAll(resp.Body)
- 	if errRead != nil {
--		return nil, fmt.Errorf("failed to read refresh response: %w", errRead)
-+		return nil, &RefreshOutcomeUnknownError{Stage: "response incomplete"}
+@@ -276,11 +276,11 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
  	}
  
-+	if resp.StatusCode >= http.StatusInternalServerError {
-+		return nil, &RefreshOutcomeUnknownError{Stage: "upstream unavailable"}
-+	}
  	if resp.StatusCode != http.StatusOK {
--		return nil, fmt.Errorf("token refresh failed with status %d: %s", resp.StatusCode, string(body))
-+		return nil, redactedRefreshError(resp.StatusCode, body)
+-		errResponse := fmt.Errorf("token refresh failed with status %d: %s", resp.StatusCode, string(body))
+-		if isNonRetryableRefreshErr(errResponse) {
+-			return nil, errResponse
++		errResponse := redactedRefreshError(resp.StatusCode, body)
++		if resp.StatusCode >= http.StatusInternalServerError || !isNonRetryableRefreshErr(errResponse) {
++			return nil, &RefreshOutcomeUnknownError{Stage: "response-status", Cause: errResponse}
+ 		}
+-		return nil, &RefreshOutcomeUnknownError{Stage: "response-status", Cause: errResponse}
++		return nil, errResponse
  	}
  
  	var tokenResp struct {
--		AccessToken  string `json:"access_token"`
--		RefreshToken string `json:"refresh_token"`
--		IDToken      string `json:"id_token"`
--		TokenType    string `json:"token_type"`
--		ExpiresIn    int    `json:"expires_in"`
-+		AccessToken  string          `json:"access_token"`
-+		RefreshToken json.RawMessage `json:"refresh_token"`
-+		IDToken      string          `json:"id_token"`
-+		TokenType    string          `json:"token_type"`
-+		ExpiresIn    int             `json:"expires_in"`
+@@ -296,12 +296,22 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
  	}
- 
- 	if errUnmarshal := json.Unmarshal(body, &tokenResp); errUnmarshal != nil {
--		return nil, fmt.Errorf("failed to parse refresh response: %w", errUnmarshal)
-+		return nil, &RefreshOutcomeUnknownError{Stage: "response invalid"}
-+	}
-+
-+	if strings.TrimSpace(tokenResp.AccessToken) == "" {
-+		return nil, &RefreshOutcomeUnknownError{Stage: "access token missing"}
-+	}
-+
-+	var replacement string
-+	if tokenResp.RefreshToken != nil {
-+		if err := json.Unmarshal(tokenResp.RefreshToken, &replacement); err != nil || strings.TrimSpace(replacement) == "" {
-+			return nil, &RefreshOutcomeUnknownError{Stage: "refresh token invalid"}
+ 	response := ojson.ParseBytes(body)
+ 	tokenResp.AccessToken = response.Get("access_token").String()
+-	tokenResp.RefreshToken = response.Get("refresh_token").String()
+ 	tokenResp.IDToken = response.Get("id_token").String()
+-	tokenResp.ExpiresIn = int(response.Get("expires_in").Int())
+-	if response.Get("access_token").Type != ojson.String || strings.TrimSpace(tokenResp.AccessToken) == "" || response.Get("expires_in").Type != ojson.Number || tokenResp.ExpiresIn <= 0 || response.Get("refresh_token").Type != ojson.String || strings.TrimSpace(tokenResp.RefreshToken) == "" {
++	if response.Get("access_token").Type != ojson.String || strings.TrimSpace(tokenResp.AccessToken) == "" {
+ 		return nil, &RefreshOutcomeUnknownError{Stage: "response-decode"}
+ 	}
++	if expiresField := response.Get("expires_in"); expiresField.Exists() {
++		tokenResp.ExpiresIn = int(expiresField.Int())
++		if expiresField.Type != ojson.Number || tokenResp.ExpiresIn <= 0 {
++			return nil, &RefreshOutcomeUnknownError{Stage: "response-decode"}
 +		}
- 	}
++	}
++	if refreshField := response.Get("refresh_token"); refreshField.Exists() {
++		tokenResp.RefreshToken = refreshField.String()
++		if refreshField.Type != ojson.String || strings.TrimSpace(tokenResp.RefreshToken) == "" {
++			return nil, &RefreshOutcomeUnknownError{Stage: "response-decode"}
++		}
++	}
  
  	// Extract account ID from ID token
-@@ -275,13 +303,34 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
- 	return &CodexTokenData{
- 		IDToken:      tokenResp.IDToken,
- 		AccessToken:  tokenResp.AccessToken,
--		RefreshToken: tokenResp.RefreshToken,
-+		RefreshToken: replacement,
- 		AccountID:    accountID,
- 		Email:        email,
- 		Expire:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
- 	}, nil
+ 	claims, errParseJWT := ParseJWTToken(tokenResp.IDToken)
+@@ -388,6 +398,28 @@ func (o *CodexAuth) RefreshTokensWithRetry(ctx context.Context, refreshToken str
+ 	return nil, fmt.Errorf("token refresh failed after %d attempts: %w", maxRetries, lastErr)
  }
  
 +func redactedRefreshError(status int, body []byte) error {
@@ -1472,34 +1386,19 @@ index 074146ff..504d0902 100644
 +	_ = json.Unmarshal(payload.Error, &name)
 +	for _, code := range []string{payload.Code, nested.Code, name} {
 +		switch code {
-+		case "refresh_token_reused", "refresh_token_expired", "refresh_token_revoked", "invalid_grant":
++		case "refresh_token_reused", "refresh_token_expired", "refresh_token_revoked",
++			"refresh_token_invalidated", "token_revoked", "invalid_grant", "invalid_client":
 +			return fmt.Errorf("token refresh failed with status %d: %s", status, code)
 +		}
 +	}
 +	return fmt.Errorf("token refresh failed with status %d", status)
 +}
 +
- // CreateTokenStorage creates a new CodexTokenStorage from a CodexAuthBundle.
- // It populates the storage struct with token data, user information, and timestamps.
- func (o *CodexAuth) CreateTokenStorage(bundle *CodexAuthBundle) *CodexTokenStorage {
-@@ -334,8 +383,14 @@ func isNonRetryableRefreshErr(err error) bool {
- 	if err == nil {
+ func isNonRetryableRefreshErr(err error) bool {
+ 	if err == nil || IsRefreshPreSendError(err) {
  		return false
- 	}
-+	var unknown *RefreshOutcomeUnknownError
-+	if errors.As(err, &unknown) {
-+		return true
-+	}
- 	raw := strings.ToLower(err.Error())
--	return strings.Contains(raw, "refresh_token_reused")
-+	return strings.Contains(raw, "refresh_token_reused") || strings.Contains(raw, "refresh_token_expired") ||
-+		strings.Contains(raw, "refresh_token_revoked") || strings.Contains(raw, "invalid_grant") ||
-+		strings.Contains(raw, "status 401")
- }
- 
- // UpdateTokenStorage updates an existing CodexTokenStorage with new token data.
 diff --git a/internal/auth/codex/openai_auth_test.go b/internal/auth/codex/openai_auth_test.go
-index 6144f0e5..d538bc9b 100644
+index 0928c9be5..5e4505632 100644
 --- a/internal/auth/codex/openai_auth_test.go
 +++ b/internal/auth/codex/openai_auth_test.go
 @@ -2,7 +2,9 @@ package codex
@@ -1512,12 +1411,14 @@ index 6144f0e5..d538bc9b 100644
  	"net/http"
  	"net/url"
  	"strings"
-@@ -223,3 +225,115 @@ func TestNewCodexAuthWithProxyURL_OverrideProxyTakesPrecedence(t *testing.T) {
- 		t.Fatalf("proxy URL = %v, want http://override.example.com:8081", proxyURL)
+@@ -407,3 +409,119 @@ func TestRefreshTokensWithRetry_TerminalGrantErrorsOnlyAttemptOnce(t *testing.T)
+ 		})
  	}
  }
 +
 +func TestRefreshErrorDoesNotExposeProviderBody(t *testing.T) {
++	resetCodexRefreshGroupForTest()
++	t.Cleanup(resetCodexRefreshGroupForTest)
 +	auth := &CodexAuth{httpClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 +		return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"refresh_token_reused","message":"synthetic-secret"}}`)), Header: make(http.Header), Request: req}, nil
 +	})}}
@@ -1611,6 +1512,8 @@ index 6144f0e5..d538bc9b 100644
 +		{"valid", `{"access_token":"synthetic-access","refresh_token":"synthetic-refresh"}`, "synthetic-refresh", false},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
++			resetCodexRefreshGroupForTest()
++			t.Cleanup(resetCodexRefreshGroupForTest)
 +			calls := 0
 +			auth := &CodexAuth{httpClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 +				calls++
@@ -1620,19 +1523,32 @@ index 6144f0e5..d538bc9b 100644
 +			var unknown *RefreshOutcomeUnknownError
 +			if tc.unknown {
 +				if !errors.As(err, &unknown) || data != nil || calls != 1 {
-+					t.Fatalf("untrusted token response: accepted=%t unknown=%t requests=%d", data != nil, unknown != nil, calls)
++					t.Fatalf("untrusted token response: accepted=%t unknown=%t requests=%d err=%v", data != nil, unknown != nil, calls, err)
 +				}
 +			} else if err != nil || data == nil || data.RefreshToken != tc.replacement || calls != 1 {
-+				t.Fatalf("valid refresh response not accepted; requests=%d", calls)
++				t.Fatalf("valid refresh response not accepted; requests=%d err=%v", calls, err)
 +			}
 +		})
 +	}
 +}
+diff --git a/internal/auth/codex/refresh_journal.go b/internal/auth/codex/refresh_journal.go
+index a46f58af9..83d073bda 100644
+--- a/internal/auth/codex/refresh_journal.go
++++ b/internal/auth/codex/refresh_journal.go
+@@ -100,6 +100,8 @@ func (e *RefreshOutcomeUnknownError) Error() string {
+ 
+ func (e *RefreshOutcomeUnknownError) Unwrap() error { return e.Cause }
+ 
++func (*RefreshOutcomeUnknownError) RefreshOutcomeUnknown() bool { return true }
++
+ // IsRefreshOutcomeUnknown also recognizes wrapped partition errors.
+ func IsRefreshOutcomeUnknown(err error) bool {
+ 	var outcome *RefreshOutcomeUnknownError
 diff --git a/internal/registry/model_definitions.go b/internal/registry/model_definitions.go
-index 649888ef..f5edf6a5 100644
+index 6d6c29451..a08695f19 100644
 --- a/internal/registry/model_definitions.go
 +++ b/internal/registry/model_definitions.go
-@@ -332,6 +332,23 @@ func GetStaticModelDefinitionsByChannel(channel string) []*ModelInfo {
+@@ -774,6 +774,23 @@ func defaultGoogleUltraModels() []*ModelInfo {
  	}
  }
  
@@ -1657,68 +1573,36 @@ index 649888ef..f5edf6a5 100644
  // Returns nil if no matching model is found.
  func LookupStaticModelInfo(modelID string) *ModelInfo {
 diff --git a/internal/runtime/executor/codex_executor_auth.go b/internal/runtime/executor/codex_executor_auth.go
-index e200d690..0e77505c 100644
+index 5990947d6..b36d03370 100644
 --- a/internal/runtime/executor/codex_executor_auth.go
 +++ b/internal/runtime/executor/codex_executor_auth.go
-@@ -34,24 +34,35 @@ func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
- 	if err != nil {
- 		return nil, err
- 	}
-+	applyCodexRefreshTokens(auth, td)
-+	return auth, nil
-+}
-+
-+func applyCodexRefreshTokens(auth *cliproxyauth.Auth, td *codexauth.CodexTokenData) {
- 	if auth.Metadata == nil {
- 		auth.Metadata = make(map[string]any)
- 	}
--	auth.Metadata["id_token"] = td.IDToken
--	auth.Metadata["access_token"] = td.AccessToken
-+	if td.IDToken != "" {
-+		auth.Metadata["id_token"] = td.IDToken
-+	}
-+	if td.AccessToken != "" {
-+		auth.Metadata["access_token"] = td.AccessToken
-+	}
- 	if td.RefreshToken != "" {
- 		auth.Metadata["refresh_token"] = td.RefreshToken
- 	}
- 	if td.AccountID != "" {
- 		auth.Metadata["account_id"] = td.AccountID
- 	}
--	auth.Metadata["email"] = td.Email
-+	if td.Email != "" {
-+		auth.Metadata["email"] = td.Email
-+	}
- 	// Use unified key in files
--	auth.Metadata["expired"] = td.Expire
-+	if td.Expire != "" {
-+		auth.Metadata["expired"] = td.Expire
-+	}
- 	auth.Metadata["type"] = "codex"
--	now := time.Now().Format(time.RFC3339)
--	auth.Metadata["last_refresh"] = now
--	return auth, nil
-+	auth.Metadata["last_refresh"] = time.Now().UTC().Format(time.RFC3339Nano)
+@@ -455,6 +455,10 @@ func codexPluginOverrodeDiskAPIKey(auth *cliproxyauth.Auth) bool {
+ 	return auth.Attributes != nil && strings.EqualFold(strings.TrimSpace(auth.Attributes["plugin_oauth_override"]), "true")
  }
  
++func applyCodexRefreshTokens(auth *cliproxyauth.Auth, td *codexauth.CodexTokenData) {
++	sdkauth.ApplyCodexRefreshTokens(auth, td)
++}
++
  func codexCreds(a *cliproxyauth.Auth) (apiKey, baseURL string) {
+ 	return codexCredsForRequest(context.Background(), a)
+ }
 diff --git a/internal/runtime/executor/codex_executor_execute.go b/internal/runtime/executor/codex_executor_execute.go
-index d7c6dbd7..a2d8a69d 100644
+index 5b99d6312..a2db2816d 100644
 --- a/internal/runtime/executor/codex_executor_execute.go
 +++ b/internal/runtime/executor/codex_executor_execute.go
-@@ -19,6 +19,10 @@ import (
- )
+@@ -117,6 +117,10 @@ func (e *CodexExecutor) shouldCompactCompatResponsesTrigger(isCompat bool, req c
+ }
  
  func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
 +	auth, err = e.managedAuth(auth)
 +	if err != nil {
 +		return resp, err
 +	}
- 	if opts.Alt == "responses/compact" {
- 		return e.executeCompact(ctx, auth, req, opts)
- 	}
-@@ -197,6 +201,10 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
+ 	ctx = e.withCodexExtraUserAgents(ctx)
+ 	if codexvideo.File(ctx) == nil {
+ 		return e.executeTurn(ctx, auth, req, opts, nil)
+@@ -537,6 +541,10 @@ func (e *CodexExecutor) executeCodexResponsesCompactionStream(ctx context.Contex
  }
  
  func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
@@ -1726,12 +1610,12 @@ index d7c6dbd7..a2d8a69d 100644
 +	if err != nil {
 +		return resp, err
 +	}
- 	baseModel := thinking.ParseSuffix(req.Model).ModelName
- 
- 	apiKey, baseURL := codexCreds(auth)
+ 	if errExpand := helps.ExpandRecognizedResponsesCompactionCapsulesWithContext(ctx, &req, &opts, e.Identifier()); errExpand != nil {
+ 		return resp, compactionExpandError(errExpand)
+ 	}
 diff --git a/internal/runtime/executor/codex_executor_refresh_test.go b/internal/runtime/executor/codex_executor_refresh_test.go
 new file mode 100644
-index 00000000..c9f9d92c
+index 000000000..5a4a3b977
 --- /dev/null
 +++ b/internal/runtime/executor/codex_executor_refresh_test.go
 @@ -0,0 +1,20 @@
@@ -1739,8 +1623,8 @@ index 00000000..c9f9d92c
 +package executor
 +
 +import (
-+	codexauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
-+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
++	codexauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
++	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 +	"testing"
 +)
 +
@@ -1756,10 +1640,10 @@ index 00000000..c9f9d92c
 +	}
 +}
 diff --git a/internal/runtime/executor/codex_executor_request.go b/internal/runtime/executor/codex_executor_request.go
-index 88f2d40f..430f253a 100644
+index 9083ba811..92cc6e8a6 100644
 --- a/internal/runtime/executor/codex_executor_request.go
 +++ b/internal/runtime/executor/codex_executor_request.go
-@@ -54,6 +54,11 @@ func (e *CodexExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Aut
+@@ -120,6 +120,11 @@ func (e *CodexExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Aut
  	if req == nil {
  		return nil
  	}
@@ -1768,48 +1652,83 @@ index 88f2d40f..430f253a 100644
 +	if identityErr != nil {
 +		return identityErr
 +	}
- 	apiKey, _ := codexCreds(auth)
- 	if strings.TrimSpace(apiKey) != "" {
- 		req.Header.Set("Authorization", "Bearer "+apiKey)
-@@ -65,7 +70,7 @@ func (e *CodexExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Aut
- 		attrs = auth.Attributes
+ 	reqCtx := e.withCodexExtraUserAgents(req.Context())
+ 	apiKey, _ := codexCredsForRequest(reqCtx, auth, req.Header)
+ 	if codexUseSIWCForRequest(reqCtx, auth, req.Header) && req.URL != nil && req.URL.Scheme == "https" &&
+@@ -143,7 +148,7 @@ func (e *CodexExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Aut
  	}
  	util.ApplyCustomHeadersFromAttrs(req, attrs)
+ 	alignCodexContentEncoding(req)
 -	return nil
 +	return helps.ApplyManagedIdentityRequest(req, auth)
  }
  
  // HttpRequest injects Codex credentials into the request and executes it.
-@@ -85,6 +90,8 @@ func (e *CodexExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.Auth
- }
- 
- type codexIdentityConfuseState struct {
-+	managedAuth             *cliproxyauth.Auth
-+	managedSkipInstallation bool
- 	enabled                 bool
- 	authID                  string
- 	originalPromptCacheKey  string
-@@ -147,6 +154,16 @@ func (e *CodexExecutor) cacheHelper(ctx context.Context, from sdktranslator.Form
- 	var identityState codexIdentityConfuseState
- 	rawJSON, identityState = applyCodexIdentityConfuseBody(e.cfg, auth, userPayload, rawJSON)
- 	rawJSON, identityState = applyCodexFingerprintBody(auth, userPayload, rawJSON, identityState)
-+	identityState.managedAuth = auth
-+	identityState.managedSkipInstallation = !helps.ManagedIdentityProtocolApplies(auth, url)
-+	if !identityState.managedSkipInstallation {
+@@ -264,6 +269,15 @@ func (e *CodexExecutor) cacheHelperDocWithInputItemsAndFingerprint(ctx context.C
+ 	}
+ 	var fpState codexFingerprintState
+ 	rawJSON, fpState = applyCodexFingerprintBody(auth, req.Payload, rawJSON, fpState)
++	fpState.managedAuth = auth
++	fpState.managedSkipInstallation = !helps.ManagedIdentityProtocolApplies(auth, url)
++	if !fpState.managedSkipInstallation {
 +		var identityErr error
 +		rawJSON, identityErr = helps.ApplyManagedIdentity(auth, nil, rawJSON)
 +		if identityErr != nil {
-+			return nil, nil, codexIdentityConfuseState{}, identityErr
++			return nil, nil, codexFingerprintState{}, identityErr
 +		}
 +	}
-+
- 	if identityState.promptCacheKey != "" {
- 		cache.ID = identityState.promptCacheKey
+ 	if fpState.fingerprintMode == codexFingerprintModeFull {
+ 		if promptCacheKey := strings.TrimSpace(ojson.GetBytes(rawJSON, "prompt_cache_key").String()); promptCacheKey != "" {
+ 			cacheID = promptCacheKey
+diff --git a/internal/runtime/executor/codex_executor_stream.go b/internal/runtime/executor/codex_executor_stream.go
+index 7c89b4d99..1175eabc0 100644
+--- a/internal/runtime/executor/codex_executor_stream.go
++++ b/internal/runtime/executor/codex_executor_stream.go
+@@ -20,6 +20,10 @@ import (
+ )
+ 
+ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
++	auth, err = e.managedAuth(auth)
++	if err != nil {
++		return nil, err
++	}
+ 	ctx = e.withCodexExtraUserAgents(ctx)
+ 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
+ 	ctx = helps.WithCodexCommentaryPolicy(ctx, e.cfg)
+@@ -137,7 +141,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
+ 		inputItems = nil
  	}
-@@ -192,6 +209,16 @@ func applyCodexIdentityConfuseBody(cfg *config.Config, auth *cliproxyauth.Auth,
+ 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
+-	httpReq, upstreamBody, err := e.cacheHelperDocWithInputItems(ctx, from, url, req, doc, inputItems, auth, opts.Headers)
++	httpReq, upstreamBody, fpState, err := e.cacheHelperDocWithInputItemsAndFingerprint(ctx, from, url, req, doc, inputItems, auth, opts.Headers)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -152,6 +156,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
+ 	reporter.SetTranslatedReasoningEffort(upstreamBody, to.String())
+ 	prepareHeaders := func(request *http.Request) {
+ 		applyCodexHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
++		applyCodexFingerprintHeaders(request.Header, &fpState)
+ 		applyCodexRoutingHint(ctx, request.Header, auth, upstreamModel, upstreamBody, opts.Headers)
+ 		applyModelHeaderOverrides(request.Header, upstreamModel)
+ 		alignCodexContentEncoding(request)
+diff --git a/internal/runtime/executor/codex_fingerprint.go b/internal/runtime/executor/codex_fingerprint.go
+index 774ccc6f0..48732ae43 100644
+--- a/internal/runtime/executor/codex_fingerprint.go
++++ b/internal/runtime/executor/codex_fingerprint.go
+@@ -12,6 +12,8 @@ import (
+ )
+ 
+ type codexFingerprintState struct {
++	managedAuth             *cliproxyauth.Auth
++	managedSkipInstallation bool
+ 	fingerprintMode         codexFingerprintMode
+ 	fingerprintSeed         string
+ 	fingerprintReplacements []codexFingerprintReplacement
+@@ -188,6 +190,15 @@ func rewriteCodexFingerprintPath(userPayload []byte, rawJSON []byte, kind string
  }
  
- func applyCodexIdentityConfuseHeaders(headers http.Header, state *codexIdentityConfuseState) {
+ func applyCodexFingerprintHeaders(headers http.Header, state *codexFingerprintState) {
 +	if state != nil && state.managedAuth != nil {
 +		defer func() {
 +			if state.managedSkipInstallation {
@@ -1819,28 +1738,12 @@ index 88f2d40f..430f253a 100644
 +			}
 +		}()
 +	}
-+
- 	if headers == nil {
+ 	if headers == nil || state == nil || state.fingerprintMode == codexFingerprintModeOff {
  		return
- 	}
-diff --git a/internal/runtime/executor/codex_executor_stream.go b/internal/runtime/executor/codex_executor_stream.go
-index b51e273c..645c0836 100644
---- a/internal/runtime/executor/codex_executor_stream.go
-+++ b/internal/runtime/executor/codex_executor_stream.go
-@@ -21,6 +21,10 @@ import (
- )
- 
- func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
-+	auth, err = e.managedAuth(auth)
-+	if err != nil {
-+		return nil, err
-+	}
- 	if opts.Alt == "responses/compact" {
- 		return nil, statusErr{code: http.StatusBadRequest, msg: "streaming not supported for /responses/compact"}
  	}
 diff --git a/internal/runtime/executor/codex_managed_identity.go b/internal/runtime/executor/codex_managed_identity.go
 new file mode 100644
-index 00000000..4f3c7dcf
+index 000000000..ca4e92202
 --- /dev/null
 +++ b/internal/runtime/executor/codex_managed_identity.go
 @@ -0,0 +1,18 @@
@@ -1848,8 +1751,8 @@ index 00000000..4f3c7dcf
 +package executor
 +
 +import (
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
-+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 +	"strings"
 +)
 +
@@ -1864,23 +1767,22 @@ index 00000000..4f3c7dcf
 +}
 diff --git a/internal/runtime/executor/codex_managed_identity_test.go b/internal/runtime/executor/codex_managed_identity_test.go
 new file mode 100644
-index 00000000..7efa0dd1
+index 000000000..4b9f51a08
 --- /dev/null
 +++ b/internal/runtime/executor/codex_managed_identity_test.go
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,200 @@
 +package executor
 +
 +import (
 +	"bytes"
 +	"context"
-+	"fmt"
++	"github.com/MoeForge/moego/ojson"
 +	"github.com/gorilla/websocket"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
-+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
-+	"github.com/tidwall/gjson"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
++	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
++	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 +	"io"
 +	"net/http"
 +	"net/http/httptest"
@@ -1900,11 +1802,11 @@ index 00000000..7efa0dd1
 +	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 +		data, _ := io.ReadAll(r.Body)
 +		observed = r.Header.Get("X-Codex-Installation-Id")
-+		if observed == "" || gjson.GetBytes(data, "installation_id").String() != observed {
++		if observed == "" || ojson.GetBytes(data, "installation_id").String() != observed {
 +			t.Error("missing managed identity")
 +		}
 +		for _, path := range []string{"session_id", "tools", "input"} {
-+			if gjson.GetBytes(data, path).Raw != gjson.Get(raw, path).Raw {
++			if ojson.GetBytes(data, path).Raw != ojson.Get(raw, path).Raw {
 +				t.Error("changed opaque/session payload")
 +			}
 +		}
@@ -1938,23 +1840,23 @@ index 00000000..7efa0dd1
 +	}
 +}
 +func TestManagedCacheAndWebsocketOverrideConfuse(t *testing.T) {
-+	e := NewCodexExecutor(&config.Config{AuthDir: t.TempDir(), Routing: config.RoutingConfig{SessionAffinity: true}, Codex: config.CodexConfig{IdentityConfuse: true}})
++	e := NewCodexExecutor(&config.Config{AuthDir: t.TempDir(), Routing: config.RoutingConfig{SessionAffinity: true}})
 +	a, err := e.managedAuth(managedExecutorFixture())
 +	if err != nil {
 +		t.Fatal(err)
 +	}
 +	raw := []byte(`{"client_metadata":{"x-codex-installation-id":"client","session_id":"keep"},"input":[{"encrypted_content":"opaque"}]}`)
-+	request, body, _, err := e.cacheHelper(context.Background(), sdktranslator.FormatOpenAIResponse, "http://localhost/responses", a, cliproxyexecutor.Request{Payload: raw}, raw, raw)
++	request, body, err := e.cacheHelper(context.Background(), sdktranslator.FormatOpenAIResponse, "http://localhost/responses", cliproxyexecutor.Request{Payload: raw}, raw, a)
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	if gjson.GetBytes(body, "client_metadata.x-codex-installation-id").String() != a.Attributes[helps.InstallationIDAttribute] {
-+		t.Fatal("confuse overrode managed installation")
++	if ojson.GetBytes(body, "client_metadata.x-codex-installation-id").String() != a.Attributes[helps.InstallationIDAttribute] {
++		t.Fatal("cacheHelper overrode managed installation")
 +	}
 +	if !bytes.Contains(body, []byte(`"encrypted_content":"opaque"`)) {
 +		t.Fatal("opaque changed")
 +	}
-+	request.Header = applyCodexWebsocketHeaders(context.Background(), http.Header{}, a, "fixture-token", e.cfg)
++	request.Header = applyCodexWebsocketHeaders(context.Background(), http.Header{}, a, "fixture-token", e.cfg, false)
 +	_, err = helps.ApplyManagedIdentity(a, request.Header, body)
 +	if err != nil || request.Header.Get("X-Codex-Installation-Id") != a.Attributes[helps.InstallationIDAttribute] {
 +		t.Fatal("websocket installation missing")
@@ -1963,123 +1865,117 @@ index 00000000..7efa0dd1
 +
 +func TestManagedIdentityRealHTTPAndWebsocketPaths(t *testing.T) {
 +	for _, protocol := range []string{"http", "sse", "compact", "ws", "ws-stream"} {
-+		for _, confuse := range []bool{false, true} {
-+			t.Run(protocol+"/confuse="+fmt.Sprint(confuse), func(t *testing.T) {
-+				type captured struct {
-+					header http.Header
-+					body   []byte
++		t.Run(protocol, func(t *testing.T) {
++			type captured struct {
++				header http.Header
++				body   []byte
++			}
++			observed := make(chan captured, 1)
++			completed := []byte(`{"type":"response.completed","response":{"id":"fixture-response","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`)
++			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if strings.HasPrefix(protocol, "ws") {
++					upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
++					conn, err := upgrader.Upgrade(w, r, nil)
++					if err != nil {
++						t.Error(err)
++						return
++					}
++					defer conn.Close()
++					_, body, err := conn.ReadMessage()
++					if err != nil {
++						t.Error(err)
++						return
++					}
++					observed <- captured{r.Header.Clone(), body}
++					if err := conn.WriteMessage(websocket.TextMessage, completed); err != nil {
++						t.Error(err)
++					}
++				} else {
++					body, err := io.ReadAll(r.Body)
++					if err != nil {
++						t.Error(err)
++						return
++					}
++					observed <- captured{r.Header.Clone(), body}
++					if protocol == "compact" {
++						w.Header().Set("Content-Type", "application/json")
++						_, _ = w.Write([]byte(`{"id":"fixture-response","output":[]}`))
++					} else {
++						w.Header().Set("Content-Type", "text/event-stream")
++						_, _ = w.Write(append(append([]byte("data: "), completed...), []byte("\n\n")...))
++					}
 +				}
-+				observed := make(chan captured, 1)
-+				completed := []byte(`{"type":"response.completed","response":{"id":"fixture-response","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`)
-+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-+					if strings.HasPrefix(protocol, "ws") {
-+						upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-+						conn, err := upgrader.Upgrade(w, r, nil)
-+						if err != nil {
-+							t.Error(err)
-+							return
-+						}
-+						defer conn.Close()
-+						_, body, err := conn.ReadMessage()
-+						if err != nil {
-+							t.Error(err)
-+							return
-+						}
-+						observed <- captured{r.Header.Clone(), body}
-+						if err := conn.WriteMessage(websocket.TextMessage, completed); err != nil {
-+							t.Error(err)
-+						}
-+					} else {
-+						body, err := io.ReadAll(r.Body)
-+						if err != nil {
-+							t.Error(err)
-+							return
-+						}
-+						observed <- captured{r.Header.Clone(), body}
-+						if protocol == "compact" {
-+							w.Header().Set("Content-Type", "application/json")
-+							_, _ = w.Write([]byte(`{"id":"fixture-response","output":[]}`))
-+						} else {
-+							w.Header().Set("Content-Type", "text/event-stream")
-+							_, _ = w.Write(append(append([]byte("data: "), completed...), []byte("\n\n")...))
-+						}
-+					}
-+				}))
-+				defer server.Close()
-+				cfg := &config.Config{AuthDir: t.TempDir(), Routing: config.RoutingConfig{SessionAffinity: true}, Codex: config.CodexConfig{IdentityConfuse: confuse}}
-+				cfg.DisableImageGeneration = config.DisableImageGenerationAll
-+				auth := managedExecutorFixture()
-+				auth.Attributes = map[string]string{"base_url": server.URL}
-+				encrypted := validOpenAIResponsesReasoningEncryptedContentForTest()
-+				raw := []byte(`{"model":"fixture-model","prompt_cache_key":"fixture-cache","client_metadata":{"x-codex-installation-id":"caller","session_id":"keep"},"input":[{"type":"reasoning","id":"rs_fixture","summary":[],"encrypted_content":"` + encrypted + `"},{"role":"user","content":"hello"}]}`)
-+				req := cliproxyexecutor.Request{Model: "fixture-model", Payload: raw}
-+				opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("codex"), Headers: http.Header{"Cookie": {"caller"}}}
-+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-+				defer cancel()
-+				httpExec := NewCodexExecutor(cfg)
-+				wsExec := NewCodexWebsocketsExecutor(cfg)
-+				var err error
-+				switch protocol {
-+				case "http":
-+					_, err = httpExec.Execute(ctx, auth, req, opts)
-+				case "compact":
-+					opts.Alt = "responses/compact"
-+					_, err = httpExec.Execute(ctx, auth, req, opts)
-+				case "ws":
-+					_, err = wsExec.Execute(ctx, auth, req, opts)
-+				default:
-+					var result *cliproxyexecutor.StreamResult
-+					if protocol == "sse" {
-+						result, err = httpExec.ExecuteStream(ctx, auth, req, opts)
-+					} else {
-+						result, err = wsExec.ExecuteStream(ctx, auth, req, opts)
-+					}
-+					if err == nil {
-+						for chunk := range result.Chunks {
-+							if chunk.Err != nil {
-+								err = chunk.Err
-+							}
++			}))
++			defer server.Close()
++			cfg := &config.Config{AuthDir: t.TempDir(), Routing: config.RoutingConfig{SessionAffinity: true}}
++			cfg.DisableImageGeneration = config.DisableImageGenerationAll
++			auth := managedExecutorFixture()
++			auth.Attributes = map[string]string{"base_url": server.URL}
++			encrypted := validOpenAIResponsesReasoningEncryptedContentForTest()
++			raw := []byte(`{"model":"fixture-model","prompt_cache_key":"fixture-cache","client_metadata":{"x-codex-installation-id":"caller","session_id":"keep"},"input":[{"type":"reasoning","id":"rs_fixture","summary":[],"encrypted_content":"` + encrypted + `"},{"role":"user","content":"hello"}]}`)
++			req := cliproxyexecutor.Request{Model: "fixture-model", Payload: raw}
++			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("codex"), Headers: http.Header{"Cookie": {"caller"}}}
++			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++			defer cancel()
++			httpExec := NewCodexExecutor(cfg)
++			wsExec := NewCodexWebsocketsExecutor(cfg)
++			var err error
++			switch protocol {
++			case "http":
++				_, err = httpExec.Execute(ctx, auth, req, opts)
++			case "compact":
++				opts.Alt = "responses/compact"
++				_, err = httpExec.Execute(ctx, auth, req, opts)
++			case "ws":
++				_, err = wsExec.Execute(ctx, auth, req, opts)
++			default:
++				var result *cliproxyexecutor.StreamResult
++				if protocol == "sse" {
++					result, err = httpExec.ExecuteStream(ctx, auth, req, opts)
++				} else {
++					result, err = wsExec.ExecuteStream(ctx, auth, req, opts)
++				}
++				if err == nil {
++					for chunk := range result.Chunks {
++						if chunk.Err != nil {
++							err = chunk.Err
 +						}
 +					}
 +				}
++			}
++			if err != nil {
++				t.Fatal(err)
++			}
++			select {
++			case got := <-observed:
++				bound, err := httpExec.managedAuth(auth)
 +				if err != nil {
 +					t.Fatal(err)
 +				}
-+				select {
-+				case got := <-observed:
-+					bound, err := httpExec.managedAuth(auth)
-+					if err != nil {
-+						t.Fatal(err)
-+					}
-+					installation := bound.Attributes[helps.InstallationIDAttribute]
-+					if got.header.Get("X-Codex-Installation-Id") != installation || gjson.GetBytes(got.body, "client_metadata.x-codex-installation-id").String() != installation {
-+						t.Fatal("request installation differs from durable account identity")
-+					}
-+					if got.header.Get("Cookie") != "" {
-+						t.Fatal("caller cookie leaked")
-+					}
-+					wantCache := "fixture-cache"
-+					if confuse {
-+						wantCache = codexIdentityConfuseUUID(auth.ID, "prompt-cache", wantCache)
-+					}
-+					if gjson.GetBytes(got.body, "prompt_cache_key").String() != wantCache {
-+						t.Fatal("cache mapping does not match explicit confusion setting")
-+					}
-+					if gjson.GetBytes(got.body, "client_metadata.session_id").String() != "keep" || gjson.GetBytes(got.body, "input.0.encrypted_content").String() != encrypted {
-+						t.Fatal("managed identity changed conversation or encrypted history")
-+					}
-+				case <-ctx.Done():
-+					t.Fatal("upstream request not observed")
++				installation := bound.Attributes[helps.InstallationIDAttribute]
++				if got.header.Get("X-Codex-Installation-Id") != installation || ojson.GetBytes(got.body, "client_metadata.x-codex-installation-id").String() != installation {
++					t.Fatal("request installation differs from durable account identity")
 +				}
-+			})
-+		}
++				if got.header.Get("Cookie") != "" {
++					t.Fatal("caller cookie leaked")
++				}
++				if ojson.GetBytes(got.body, "prompt_cache_key").String() != "fixture-cache" {
++					t.Fatalf("prompt_cache_key = %q, want fixture-cache", ojson.GetBytes(got.body, "prompt_cache_key").String())
++				}
++				if ojson.GetBytes(got.body, "client_metadata.session_id").String() != "keep" || ojson.GetBytes(got.body, "input.0.encrypted_content").String() != encrypted {
++					t.Fatal("managed identity changed conversation or encrypted history")
++				}
++			case <-ctx.Done():
++				t.Fatal("upstream request not observed")
++			}
++		})
 +	}
 +}
 diff --git a/internal/runtime/executor/codex_websockets_execute.go b/internal/runtime/executor/codex_websockets_execute.go
-index 664daffe..e91c2eea 100644
+index 166ce0d70..ac856d858 100644
 --- a/internal/runtime/executor/codex_websockets_execute.go
 +++ b/internal/runtime/executor/codex_websockets_execute.go
-@@ -20,6 +20,10 @@ import (
+@@ -18,6 +18,10 @@ import (
  )
  
  func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
@@ -2087,26 +1983,26 @@ index 664daffe..e91c2eea 100644
 +	if err != nil {
 +		return resp, err
 +	}
- 	if ctx == nil {
- 		ctx = context.Background()
- 	}
-@@ -85,6 +89,11 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
- 	var identityState codexIdentityConfuseState
- 	upstreamBody, identityState := applyCodexIdentityConfuseBody(e.cfg, auth, originalPayloadSource, body)
- 	upstreamBody, identityState = applyCodexFingerprintBody(auth, originalPayloadSource, upstreamBody, identityState)
-+	identityState.managedAuth = auth
-+	upstreamBody, err = helps.ApplyManagedIdentity(auth, nil, upstreamBody)
+ 	ctx = e.withCodexExtraUserAgents(ctx)
+ 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
+ 	ctx = helps.WithCodexCommentaryPolicy(ctx, e.cfg)
+@@ -179,6 +183,11 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
+ 	body = doc.Bytes()
+ 	var fpState codexFingerprintState
+ 	body, fpState = applyCodexFingerprintBody(auth, req.Payload, body, fpState)
++	fpState.managedAuth = auth
++	body, err = helps.ApplyManagedIdentity(auth, nil, body)
 +	if err != nil {
 +		return resp, err
 +	}
- 	reporter.SetTranslatedReasoningEffort(clientBody, to.String())
- 	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, opts.Headers)
- 	applyModelHeaderOverrides(wsHeaders, baseModel)
+ 	if errMarker := helps.ValidateCodexSessionInstructionMarker(body, from); errMarker != nil {
+ 		return resp, errMarker
+ 	}
 diff --git a/internal/runtime/executor/codex_websockets_stream.go b/internal/runtime/executor/codex_websockets_stream.go
-index 589e3c55..f3ade6bc 100644
+index 311af0272..ae575134d 100644
 --- a/internal/runtime/executor/codex_websockets_stream.go
 +++ b/internal/runtime/executor/codex_websockets_stream.go
-@@ -19,6 +19,10 @@ import (
+@@ -20,6 +20,10 @@ import (
  )
  
  func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
@@ -2114,24 +2010,24 @@ index 589e3c55..f3ade6bc 100644
 +	if err != nil {
 +		return nil, err
 +	}
- 	log.Debugf("Executing Codex Websockets stream request with auth ID: %s, model: %s", auth.ID, req.Model)
- 	if ctx == nil {
- 		ctx = context.Background()
-@@ -82,6 +86,11 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
- 	var identityState codexIdentityConfuseState
- 	upstreamBody, identityState := applyCodexIdentityConfuseBody(e.cfg, auth, originalPayloadSource, body)
- 	upstreamBody, identityState = applyCodexFingerprintBody(auth, originalPayloadSource, upstreamBody, identityState)
-+	identityState.managedAuth = auth
-+	upstreamBody, err = helps.ApplyManagedIdentity(auth, nil, upstreamBody)
+ 	authID := ""
+ 	if auth != nil {
+ 		authID = auth.ID
+@@ -1092,6 +1096,11 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
+ 	body = doc.Bytes()
+ 	var fpState codexFingerprintState
+ 	body, fpState = applyCodexFingerprintBody(auth, req.Payload, body, fpState)
++	fpState.managedAuth = auth
++	body, err = helps.ApplyManagedIdentity(auth, nil, body)
 +	if err != nil {
 +		return nil, err
 +	}
- 	reporter.SetTranslatedReasoningEffort(clientBody, to.String())
- 	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, opts.Headers)
- 	applyModelHeaderOverrides(wsHeaders, baseModel)
+ 	if errMarker := helps.ValidateCodexSessionInstructionMarker(body, from); errMarker != nil {
+ 		return nil, errMarker
+ 	}
 diff --git a/internal/runtime/executor/helps/managed_identity.go b/internal/runtime/executor/helps/managed_identity.go
 new file mode 100644
-index 00000000..65cae545
+index 000000000..7b2600f30
 --- /dev/null
 +++ b/internal/runtime/executor/helps/managed_identity.go
 @@ -0,0 +1,353 @@
@@ -2143,6 +2039,7 @@ index 00000000..65cae545
 +	"encoding/hex"
 +	"encoding/json"
 +	"fmt"
++	"github.com/MoeForge/moego/ojson"
 +	"io"
 +	"net/http"
 +	"net/url"
@@ -2151,8 +2048,7 @@ index 00000000..65cae545
 +	"strings"
 +
 +	"github.com/google/uuid"
-+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-+	"github.com/tidwall/gjson"
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 +)
 +
 +const (
@@ -2281,7 +2177,7 @@ index 00000000..65cae545
 +// Replace only the known schema's values, including duplicate known keys. This
 +// leaves every byte outside those values (especially encrypted history) intact.
 +func rewriteInstallationObject(raw, installation string, containers, turnMetadata bool) string {
-+	if !gjson.Valid(raw) || !gjson.Parse(raw).IsObject() {
++	if !ojson.Valid(raw) || !ojson.Parse(raw).IsObject() {
 +		return raw
 +	}
 +	type replacement struct {
@@ -2290,14 +2186,14 @@ index 00000000..65cae545
 +	}
 +	var replacements []replacement
 +	encoded, _ := json.Marshal(installation)
-+	gjson.Parse(raw).ForEach(func(key, value gjson.Result) bool {
++	ojson.Parse(raw).ForEach(func(key, value ojson.Result) bool {
 +		updated := value.Raw
 +		switch {
 +		case key.String() == "installation_id" || key.String() == "x-codex-installation-id":
 +			updated = string(encoded)
 +		case containers && key.String() == "client_metadata" && value.IsObject():
 +			updated = rewriteInstallationObject(value.Raw, installation, false, true)
-+		case turnMetadata && key.String() == "x-codex-turn-metadata" && value.Type == gjson.String:
++		case turnMetadata && key.String() == "x-codex-turn-metadata" && value.Type == ojson.String:
 +			rewritten := rewriteInstallationObject(value.String(), installation, false, false)
 +			if rewritten != value.String() {
 +				b, _ := json.Marshal(rewritten)
@@ -2490,7 +2386,7 @@ index 00000000..65cae545
 +}
 diff --git a/internal/runtime/executor/helps/managed_identity_host.go b/internal/runtime/executor/helps/managed_identity_host.go
 new file mode 100644
-index 00000000..f972c6f5
+index 000000000..6d6d090ce
 --- /dev/null
 +++ b/internal/runtime/executor/helps/managed_identity_host.go
 @@ -0,0 +1,132 @@
@@ -2509,7 +2405,7 @@ index 00000000..f972c6f5
 +	"sync"
 +
 +	"github.com/google/uuid"
-+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 +)
 +
 +var managedIdentityStoreMu sync.Mutex
@@ -2628,7 +2524,7 @@ index 00000000..f972c6f5
 +}
 diff --git a/internal/runtime/executor/helps/managed_identity_host_test.go b/internal/runtime/executor/helps/managed_identity_host_test.go
 new file mode 100644
-index 00000000..6f536001
+index 000000000..84d3e887f
 --- /dev/null
 +++ b/internal/runtime/executor/helps/managed_identity_host_test.go
 @@ -0,0 +1,117 @@
@@ -2637,7 +2533,7 @@ index 00000000..6f536001
 +
 +import (
 +	"fmt"
-+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 +	"os"
 +	"os/exec"
 +	"path/filepath"
@@ -2751,7 +2647,7 @@ index 00000000..6f536001
 +}
 diff --git a/internal/runtime/executor/helps/managed_identity_test.go b/internal/runtime/executor/helps/managed_identity_test.go
 new file mode 100644
-index 00000000..5ffedab0
+index 000000000..68339b0e6
 --- /dev/null
 +++ b/internal/runtime/executor/helps/managed_identity_test.go
 @@ -0,0 +1,161 @@
@@ -2761,13 +2657,13 @@ index 00000000..5ffedab0
 +	"bytes"
 +	"encoding/base64"
 +	"encoding/json"
++	"github.com/MoeForge/moego/ojson"
 +	"io"
 +	"net/http"
 +	"strings"
 +	"testing"
 +
-+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-+	"github.com/tidwall/gjson"
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 +)
 +
 +func managedFixture(t *testing.T, account string) *coreauth.Auth {
@@ -2803,12 +2699,12 @@ index 00000000..5ffedab0
 +		t.Fatal(err)
 +	}
 +	for _, path := range []string{"installation_id", "client_metadata.x-codex-installation-id"} {
-+		if gjson.GetBytes(got, path).String() != a.Attributes[InstallationIDAttribute] {
++		if ojson.GetBytes(got, path).String() != a.Attributes[InstallationIDAttribute] {
 +			t.Fatal(path)
 +		}
 +	}
 +	for _, path := range []string{"prompt_cache_key", "previous_response_id", "input", "tools", "metadata", "client_metadata.session_id"} {
-+		if gjson.GetBytes(got, path).Raw != gjson.GetBytes(raw, path).Raw {
++		if ojson.GetBytes(got, path).Raw != ojson.GetBytes(raw, path).Raw {
 +			t.Fatal("opaque path changed", path)
 +		}
 +	}
@@ -2917,10 +2813,10 @@ index 00000000..5ffedab0
 +	}
 +}
 diff --git a/internal/runtime/executor/helps/utls_client.go b/internal/runtime/executor/helps/utls_client.go
-index 95083201..07ade532 100644
+index bbb35e64b..9dd9a28fb 100644
 --- a/internal/runtime/executor/helps/utls_client.go
 +++ b/internal/runtime/executor/helps/utls_client.go
-@@ -29,6 +29,10 @@ type utlsRoundTripper struct {
+@@ -31,6 +31,10 @@ type utlsRoundTripper struct {
  	dialer proxy.Dialer
  }
  
@@ -2931,7 +2827,7 @@ index 95083201..07ade532 100644
  type closeConnectionBody struct {
  	io.ReadCloser
  	closeConnection func() error
-@@ -85,9 +89,9 @@ func (t *utlsRoundTripper) createConnection(ctx context.Context, host, addr stri
+@@ -90,9 +94,9 @@ func (t *utlsRoundTripper) createConnection(ctx context.Context, host, addr stri
  			return nil, fmt.Errorf("utls: TLS handshake: %w", errHandshake)
  		}
  		if errClose := conn.Close(); errClose != nil {
@@ -2942,22 +2838,22 @@ index 95083201..07ade532 100644
 +		return nil, &UpstreamTLSHandshakeError{fmt.Errorf("utls: TLS handshake: %w", errHandshake)}
  	}
  
- 	tr := &http2.Transport{}
+ 	return tlsConn, nil
 diff --git a/internal/watcher/synthesizer/file_test.go b/internal/watcher/synthesizer/file_test.go
-index 24e343d9..b78dc306 100644
+index 11eefd3e1..2457aee89 100644
 --- a/internal/watcher/synthesizer/file_test.go
 +++ b/internal/watcher/synthesizer/file_test.go
 @@ -3,6 +3,7 @@ package synthesizer
  import (
  	"context"
- 	"encoding/json"
+ 	"errors"
 +	"fmt"
+ 	"io/fs"
  	"os"
  	"path/filepath"
- 	"testing"
-@@ -830,3 +831,38 @@ func TestFileSynthesizer_Synthesize_NoteParsing(t *testing.T) {
- 		})
- 	}
+@@ -1280,3 +1281,38 @@ func TestFileSynthesizerRecordsIncompleteFiles(t *testing.T) {
+ 		}
+ 	})
  }
 +
 +func TestFileSynthesizer_ClaudePolicyAttributes(t *testing.T) {
@@ -2994,60 +2890,8 @@ index 24e343d9..b78dc306 100644
 +		}
 +	}
 +}
-diff --git a/internal/watcher/synthesizer/helpers.go b/internal/watcher/synthesizer/helpers.go
-index 98202e83..4467f3c9 100644
---- a/internal/watcher/synthesizer/helpers.go
-+++ b/internal/watcher/synthesizer/helpers.go
-@@ -5,6 +5,7 @@ import (
- 	"encoding/hex"
- 	"fmt"
- 	"sort"
-+	"strconv"
- 	"strings"
- 
- 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-@@ -137,17 +138,33 @@ func fingerprintProfileFromMetadata(metadata map[string]any) string {
- // file (Kimi, Claude, etc.) onto auth attributes so Claude Messages opt-in works
- // the same way as claude-api-key config.
- func applyFingerprintProfileAttribute(auth *coreauth.Auth, metadata map[string]any) {
--	if auth == nil {
--		return
--	}
--	profile := fingerprintProfileFromMetadata(metadata)
--	if profile == "" {
-+	ApplyClaudePolicyAttributes(auth, metadata)
-+}
-+
-+// ApplyClaudePolicyAttributes keeps OAuth policy attributes consistent on patch and file reload.
-+func ApplyClaudePolicyAttributes(auth *coreauth.Auth, metadata map[string]any) {
-+	if auth == nil || (auth.Provider != "claude" && auth.Provider != "kimi") {
- 		return
- 	}
- 	if auth.Attributes == nil {
- 		auth.Attributes = make(map[string]string)
- 	}
--	auth.Attributes["fingerprint_profile"] = profile
-+	if profile := fingerprintProfileFromMetadata(metadata); profile != "" {
-+		auth.Attributes["fingerprint_profile"] = profile
-+	} else {
-+		delete(auth.Attributes, "fingerprint_profile")
-+	}
-+	if auth.Provider != "claude" {
-+		return
-+	}
-+	switch value := metadata["rebuild_mid_system_message"].(type) {
-+	case bool:
-+		auth.Attributes["rebuild_mid_system_message"] = strconv.FormatBool(value)
-+	case string:
-+		auth.Attributes["rebuild_mid_system_message"] = strings.ToLower(strings.TrimSpace(value))
-+	default:
-+		delete(auth.Attributes, "rebuild_mid_system_message")
-+	}
- }
- 
- // addConfigHeadersToAttrs adds header configuration to auth attributes.
 diff --git a/sdk/api/handlers/handlers_error_response_test.go b/sdk/api/handlers/handlers_error_response_test.go
-index 8a5b1b4e..4e488128 100644
+index 5ac66d50a..921a5f2c4 100644
 --- a/sdk/api/handlers/handlers_error_response_test.go
 +++ b/sdk/api/handlers/handlers_error_response_test.go
 @@ -3,6 +3,7 @@ package handlers
@@ -3058,14 +2902,20 @@ index 8a5b1b4e..4e488128 100644
  	"errors"
  	"net/http"
  	"net/http/httptest"
-@@ -15,10 +16,64 @@ import (
+@@ -13,16 +14,70 @@ import (
+ 	"time"
+ 
+ 	"github.com/MoeForge/moego/json"
++	"github.com/MoeForge/moego/ojson"
  	"github.com/gin-gonic/gin"
- 	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
- 	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
- 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
- 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
-+	"github.com/tidwall/gjson"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+ 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
+ 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+ 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+ 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
  )
  
 +func TestUpstreamTLSHandshakeDiagnostic(t *testing.T) {
@@ -3111,10 +2961,10 @@ index 8a5b1b4e..4e488128 100644
 +	NewBaseAPIHandlers(nil, nil).WriteErrorResponse(c, ExecutionErrorMessage(err))
 +	body := recorder.Body.Bytes()
 +	if recorder.Code != http.StatusInternalServerError ||
-+		gjson.GetBytes(body, "error.code").String() != "internal_server_error" ||
-+		gjson.GetBytes(body, "error.type").String() != "server_error" ||
-+		gjson.GetBytes(body, "error.transport_error").String() != "upstream_tls_handshake_failed" ||
-+		gjson.GetBytes(body, "error.message").String() != "TLS handshake with the upstream service failed" ||
++		ojson.GetBytes(body, "error.code").String() != "internal_server_error" ||
++		ojson.GetBytes(body, "error.type").String() != "server_error" ||
++		ojson.GetBytes(body, "error.transport_error").String() != "upstream_tls_handshake_failed" ||
++		ojson.GetBytes(body, "error.message").String() != "TLS handshake with the upstream service failed" ||
 +		bytes.Contains(body, []byte("private-fixture")) || bytes.Contains(body, []byte("chatgpt.com")) {
 +		t.Fatalf("unexpected TLS diagnostic: HTTP %d %s", recorder.Code, body)
 +	}
@@ -3124,11 +2974,11 @@ index 8a5b1b4e..4e488128 100644
  	status int
  	body   []byte
 diff --git a/sdk/api/handlers/handlers_execution.go b/sdk/api/handlers/handlers_execution.go
-index 79632acc..3f0fb985 100644
+index b19ffc22a..fb9c78d08 100644
 --- a/sdk/api/handlers/handlers_execution.go
 +++ b/sdk/api/handlers/handlers_execution.go
-@@ -359,6 +359,10 @@ func executionErrorMessage(err error) *interfaces.ErrorMessage {
- 			addon = hdr.Clone()
+@@ -524,6 +524,10 @@ func executionErrorMessage(err error) *interfaces.ErrorMessage {
+ 			Addon:          stripOverlappingHeaders(addon, headers),
  		}
  	}
 +	var handshake *helps.UpstreamTLSHandshakeError
@@ -3138,45 +2988,182 @@ index 79632acc..3f0fb985 100644
  	return &interfaces.ErrorMessage{StatusCode: status, Error: err, Addon: addon}
  }
  
+diff --git a/sdk/auth/codex_grant.go b/sdk/auth/codex_grant.go
+index 198b58570..4a476575a 100644
+--- a/sdk/auth/codex_grant.go
++++ b/sdk/auth/codex_grant.go
+@@ -31,6 +31,33 @@ func NewCodexGrantClient(cfg *config.Config, proxy string, client *http.Client)
+ 	return svc
+ }
+ 
++// ApplyCodexRefreshTokens writes non-empty rotated token fields without clearing omitted values.
++func ApplyCodexRefreshTokens(auth *cliproxyauth.Auth, td *codexauth.CodexTokenData) {
++	if auth.Metadata == nil {
++		auth.Metadata = make(map[string]any)
++	}
++	if td.IDToken != "" {
++		auth.Metadata["id_token"] = td.IDToken
++	}
++	if td.AccessToken != "" {
++		auth.Metadata["access_token"] = td.AccessToken
++	}
++	if td.RefreshToken != "" {
++		auth.Metadata["refresh_token"] = td.RefreshToken
++	}
++	if td.AccountID != "" {
++		auth.Metadata["account_id"] = td.AccountID
++	}
++	if td.Email != "" {
++		auth.Metadata["email"] = td.Email
++	}
++	if td.Expire != "" {
++		auth.Metadata["expired"] = td.Expire
++	}
++	auth.Metadata["type"] = "codex"
++	auth.Metadata["last_refresh"] = time.Now().UTC().Format(time.RFC3339Nano)
++}
++
+ // RefreshCodexOuter rotates one outer grant and applies the same metadata and storage patch in both hosts.
+ func RefreshCodexOuter(ctx context.Context, svc *codexauth.CodexAuth, auth *cliproxyauth.Auth, refreshToken string) (bool, error) {
+ 	if strings.TrimSpace(refreshToken) == "" {
+@@ -43,21 +70,7 @@ func RefreshCodexOuter(ctx context.Context, svc *codexauth.CodexAuth, auth *clip
+ 	if err != nil || td == nil {
+ 		return false, err
+ 	}
+-	if auth.Metadata == nil {
+-		auth.Metadata = make(map[string]any)
+-	}
+-	auth.Metadata["id_token"] = td.IDToken
+-	auth.Metadata["access_token"] = td.AccessToken
+-	if td.RefreshToken != "" {
+-		auth.Metadata["refresh_token"] = td.RefreshToken
+-	}
+-	if td.AccountID != "" {
+-		auth.Metadata["account_id"] = td.AccountID
+-	}
+-	auth.Metadata["email"] = td.Email
+-	auth.Metadata["expired"] = td.Expire
+-	auth.Metadata["type"] = "codex"
+-	auth.Metadata["last_refresh"] = time.Now().Format(time.RFC3339)
++	ApplyCodexRefreshTokens(auth, td)
+ 
+ 	planType := strings.TrimSpace(td.PlanType)
+ 	if planType == "" && td.IDToken != "" {
+diff --git a/sdk/auth/credential_patch.go b/sdk/auth/credential_patch.go
+index d6c722a9d..77f0ac4fd 100644
+--- a/sdk/auth/credential_patch.go
++++ b/sdk/auth/credential_patch.go
+@@ -204,16 +204,33 @@ func (p *CredentialFieldPatch) Apply(a *coreauth.Auth) {
+ 			} else {
+ 				delete(a.Attributes, root)
+ 			}
+-		case "note", "fingerprint_profile":
++		case "note":
+ 			value := grantString(a.Metadata, root)
+-			if root == "fingerprint_profile" {
+-				value = strings.ToLower(value)
+-			}
+ 			if value == "" {
+ 				delete(a.Attributes, root)
+ 			} else {
+ 				a.Attributes[root] = value
+ 			}
++		case "fingerprint_profile":
++			if strings.EqualFold(a.Provider, "claude") || strings.EqualFold(a.Provider, "kimi") {
++				value := strings.ToLower(grantString(a.Metadata, root))
++				if value == "" {
++					delete(a.Attributes, root)
++				} else {
++					a.Attributes[root] = value
++				}
++			}
++		case "rebuild_mid_system_message":
++			if strings.EqualFold(a.Provider, "claude") {
++				switch value := a.Metadata[root].(type) {
++				case bool:
++					a.Attributes[root] = strconv.FormatBool(value)
++				case string:
++					a.Attributes[root] = strings.ToLower(strings.TrimSpace(value))
++				default:
++					delete(a.Attributes, root)
++				}
++			}
+ 		case "disabled":
+ 			if disabled, ok := coreauth.ParseCredentialBool(a.Metadata[root]); ok {
+ 				SetCredentialDisabled(a, disabled)
+diff --git a/sdk/auth/file_metadata.go b/sdk/auth/file_metadata.go
+index 48854c898..b6277adb6 100644
+--- a/sdk/auth/file_metadata.go
++++ b/sdk/auth/file_metadata.go
+@@ -176,10 +176,22 @@ func ApplyOAuthFileMetadata(a *coreauth.Auth, metadata map[string]any, plugin bo
+ 	}
+ 	applyVertexOpenAPISettingsAttribute(a, metadata)
+ 	coreauth.ApplyCustomHeadersFromMetadata(a)
+-	for _, key := range []string{"fingerprint_profile", "fingerprint-profile"} {
+-		if profile := strings.ToLower(grantString(metadata, key)); profile != "" {
+-			a.Attributes["fingerprint_profile"] = profile
+-			break
++	if strings.EqualFold(a.Provider, "claude") || strings.EqualFold(a.Provider, "kimi") {
++		for _, key := range []string{"fingerprint_profile", "fingerprint-profile"} {
++			if profile := strings.ToLower(grantString(metadata, key)); profile != "" {
++				a.Attributes["fingerprint_profile"] = profile
++				break
++			}
++		}
++	}
++	if strings.EqualFold(a.Provider, "claude") {
++		switch value := metadata["rebuild_mid_system_message"].(type) {
++		case bool:
++			a.Attributes["rebuild_mid_system_message"] = strconv.FormatBool(value)
++		case string:
++			a.Attributes["rebuild_mid_system_message"] = strings.ToLower(strings.TrimSpace(value))
++		default:
++			delete(a.Attributes, "rebuild_mid_system_message")
+ 		}
+ 	}
+ 	if plugin {
 diff --git a/sdk/auth/filestore.go b/sdk/auth/filestore.go
-index c9c4dee9..ba8c9abb 100644
+index 02f5406b6..9c8d1c264 100644
 --- a/sdk/auth/filestore.go
 +++ b/sdk/auth/filestore.go
-@@ -117,7 +117,7 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
- 		if setter, ok := auth.Storage.(metadataSetter); ok {
- 			setter.SetMetadata(auth.Metadata)
+@@ -14,7 +14,6 @@ import (
+ 
+ 	"github.com/MoeForge/moego/json"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/antigravity"
+-	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
+ 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+ )
+@@ -123,6 +122,9 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
+ 		if errCodex != nil {
+ 			return "", errCodex
  		}
--		if err = auth.Storage.SaveTokenToFile(path); err != nil {
-+		if err = atomicTokenSave(path, auth.Storage.SaveTokenToFile); err != nil {
- 			return "", err
- 		}
- 	case auth.Metadata != nil:
-@@ -130,22 +130,10 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
- 			if jsonEqual(existing, raw) {
- 				break
++		if errSync := syncTokenDir(filepath.Dir(path)); errSync != nil {
++			return "", errSync
++		}
+ 	} else {
+ 		switch {
+ 		case auth.Storage != nil:
+@@ -133,7 +135,7 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
+ 			if setter, ok := auth.Storage.(metadataSetter); ok {
+ 				setter.SetMetadata(auth.Metadata)
  			}
--			file, errOpen := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
--			if errOpen != nil {
--				return "", fmt.Errorf("auth filestore: open existing failed: %w", errOpen)
--			}
--			if _, errWrite := file.Write(raw); errWrite != nil {
--				_ = file.Close()
--				return "", fmt.Errorf("auth filestore: write existing failed: %w", errWrite)
--			}
--			if errClose := file.Close(); errClose != nil {
--				return "", fmt.Errorf("auth filestore: close existing failed: %w", errClose)
--			}
--			break
- 		} else if !os.IsNotExist(errRead) {
- 			return "", fmt.Errorf("auth filestore: read existing failed: %w", errRead)
- 		}
--		if errWrite := os.WriteFile(path, raw, 0o600); errWrite != nil {
-+		if errWrite := atomicTokenSave(path, func(stage string) error { return os.WriteFile(stage, raw, 0o600) }); errWrite != nil {
- 			return "", fmt.Errorf("auth filestore: write file failed: %w", errWrite)
- 		}
- 	default:
-@@ -166,6 +154,58 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
- 	return path, nil
+-			if err = auth.Storage.SaveTokenToFile(path); err != nil {
++			if err = atomicTokenSave(path, auth.Storage.SaveTokenToFile); err != nil {
+ 				return "", err
+ 			}
+ 		case auth.Metadata != nil:
+@@ -149,7 +151,7 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
+ 			} else if !os.IsNotExist(errRead) {
+ 				return "", fmt.Errorf("auth filestore: read existing failed: %w", errRead)
+ 			}
+-			if errWrite := misc.WriteFileAtomic(path, raw, 0o600); errWrite != nil {
++			if errWrite := atomicTokenSave(path, func(stage string) error { return os.WriteFile(stage, raw, 0o600) }); errWrite != nil {
+ 				return "", fmt.Errorf("auth filestore: write file failed: %w", errWrite)
+ 			}
+ 		default:
+@@ -230,6 +232,58 @@ func matchesAntigravitySnapshot(existing map[string]any, snapshotJSON []byte) bo
+ 	return deepEqualJSON(existing, expected)
  }
  
 +func atomicTokenSave(path string, write func(string) error) error {
@@ -3234,7 +3221,7 @@ index c9c4dee9..ba8c9abb 100644
  // List enumerates all auth JSON files under the configured directory.
  func (s *FileTokenStore) List(ctx context.Context) ([]*cliproxyauth.Auth, error) {
  	dir := s.baseDirSnapshot()
-@@ -178,6 +218,9 @@ func (s *FileTokenStore) List(ctx context.Context) ([]*cliproxyauth.Auth, error)
+@@ -242,6 +296,9 @@ func (s *FileTokenStore) List(ctx context.Context) ([]*cliproxyauth.Auth, error)
  			return walkErr
  		}
  		if d.IsDir() {
@@ -3245,22 +3232,19 @@ index c9c4dee9..ba8c9abb 100644
  		}
  		if !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
 diff --git a/sdk/auth/filestore_test.go b/sdk/auth/filestore_test.go
-index 4ce9883f..8b93283b 100644
+index ce8eb3938..24a46aa73 100644
 --- a/sdk/auth/filestore_test.go
 +++ b/sdk/auth/filestore_test.go
-@@ -2,14 +2,116 @@ package auth
+@@ -2,6 +2,7 @@ package auth
  
  import (
  	"context"
 +	"errors"
+ 	"io"
  	"os"
  	"path/filepath"
- 	"testing"
- 
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
-+
- 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
- 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+@@ -14,6 +15,149 @@ import (
+ 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
  )
  
 +type partialTokenStorage struct{}
@@ -3296,8 +3280,13 @@ index 4ce9883f..8b93283b 100644
 +				t.Fatalf("original file damaged: %q, %v", got, err)
 +			}
 +			files, err := os.ReadDir(dir)
-+			if err != nil || len(files) != 1 {
-+				t.Fatalf("staging file leaked: %v", err)
++			if err != nil {
++				t.Fatalf("read dir failed: %v", err)
++			}
++			for _, f := range files {
++				if f.Name() != "auth.json" && f.Name() != "auth.json.lock" {
++					t.Fatalf("staging file leaked: %s", f.Name())
++				}
 +			}
 +		})
 +	}
@@ -3310,14 +3299,15 @@ index 4ce9883f..8b93283b 100644
 +			s := NewFileTokenStore()
 +			s.SetBaseDir(dir)
 +			a := &cliproxyauth.Auth{ID: "auth.json", Metadata: map[string]any{"type": "codex", "refresh_token": "synthetic-old"}}
-+			if _, err := s.Save(context.Background(), a); err != nil {
++			saveCtx := cliproxyauth.WithAuthCreationIntent(context.Background())
++			if _, err := s.Save(saveCtx, a); err != nil {
 +				t.Fatal(err)
 +			}
 +			a.Metadata["refresh_token"] = "synthetic-new"
 +			if storage {
 +				a.Storage = &codex.CodexTokenStorage{RefreshToken: "synthetic-new"}
 +			}
-+			if _, err := s.Save(context.Background(), a); err != nil {
++			if _, err := s.Save(saveCtx, a); err != nil {
 +				t.Fatal(err)
 +			}
 +			restarted := NewFileTokenStore()
@@ -3362,14 +3352,6 @@ index 4ce9883f..8b93283b 100644
 +	}
 +}
 +
- func TestExtractAccessToken(t *testing.T) {
- 	t.Parallel()
- 
-@@ -401,3 +503,41 @@ func (f fileStoreMultiAuthParserFunc) ParseAuth(context.Context, pluginapi.AuthP
- func (f fileStoreMultiAuthParserFunc) ParseAuths(ctx context.Context, req pluginapi.AuthParseRequest) ([]*cliproxyauth.Auth, bool, error) {
- 	return f(ctx, req)
- }
-+
 +func TestFileTokenStoreListExcludesManagedIdentity(t *testing.T) {
 +	dir := t.TempDir()
 +	identityDir := filepath.Join(dir, ".codex-managed-identity")
@@ -3407,12 +3389,16 @@ index 4ce9883f..8b93283b 100644
 +		t.Fatal("internal identity was modified")
 +	}
 +}
++
+ func TestExtractAccessToken(t *testing.T) {
+ 	t.Parallel()
+ 
 diff --git a/sdk/cliproxy/auth/access_token_fallback.go b/sdk/cliproxy/auth/access_token_fallback.go
 new file mode 100644
-index 00000000..51a21de1
+index 000000000..413e1c529
 --- /dev/null
 +++ b/sdk/cliproxy/auth/access_token_fallback.go
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,244 @@
 +// 仅允许经过完整推理验证的现有访问令牌降级，不解除独立额度和人工限制。
 +package auth
 +
@@ -3427,7 +3413,7 @@ index 00000000..51a21de1
 +	"strings"
 +	"time"
 +
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 +)
 +
 +const accessFallbackSetting = "codex_allow_valid_access_after_refresh_failure"
@@ -3585,9 +3571,8 @@ index 00000000..51a21de1
 +		}
 +		return result
 +	}
-+	lock := m.authRefreshLock(id)
-+	lock.commitMu.Lock()
-+	defer lock.commitMu.Unlock()
++	releaseMutation := m.lockAuthMutation(id)
++	defer releaseMutation()
 +	m.configCooldownMu.Lock()
 +	defer m.configCooldownMu.Unlock()
 +	m.mu.Lock()
@@ -3660,7 +3645,7 @@ index 00000000..51a21de1
 +}
 diff --git a/sdk/cliproxy/auth/access_token_fallback_test.go b/sdk/cliproxy/auth/access_token_fallback_test.go
 new file mode 100644
-index 00000000..753b574e
+index 000000000..753b574eb
 --- /dev/null
 +++ b/sdk/cliproxy/auth/access_token_fallback_test.go
 @@ -0,0 +1,277 @@
@@ -3942,14 +3927,16 @@ index 00000000..753b574e
 +	}
 +}
 diff --git a/sdk/cliproxy/auth/auto_refresh_loop.go b/sdk/cliproxy/auth/auto_refresh_loop.go
-index b4217b31..e6e74d56 100644
+index 65f8e3562..12cc256c1 100644
 --- a/sdk/cliproxy/auth/auto_refresh_loop.go
 +++ b/sdk/cliproxy/auth/auto_refresh_loop.go
-@@ -339,7 +339,16 @@ func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time
- 	if auth == nil {
- 		return time.Time{}, false
- 	}
--	if hasUnauthorizedAuthFailure(auth) {
+@@ -413,6 +413,21 @@ func (m *Manager) nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Du
+ }
+ 
+ func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time.Time, bool) {
++	if auth == nil {
++		return time.Time{}, false
++	}
 +	if auth.refreshSavePending {
 +		if auth.NextRefreshAfter.After(now) {
 +			return auth.NextRefreshAfter, true
@@ -3959,16 +3946,18 @@ index b4217b31..e6e74d56 100644
 +	if auth.refreshLastResult == "pending" || auth.refreshLastResult == "unknown_outcome" {
 +		return time.Time{}, false
 +	}
-+	if hasUnauthorizedAuthFailure(auth) || (accessFallbackBound(auth) && auth.AccessFallback.RefreshRejected) {
- 		return time.Time{}, false
- 	}
- 
++	if accessFallbackBound(auth) && auth.AccessFallback.RefreshRejected {
++		return time.Time{}, false
++	}
+ 	check := (RefreshPolicy{}).CredentialCheck(auth, now, interval, true, standaloneRefreshCapabilities(auth))
+ 	return check.Next, !check.Next.IsZero()
+ }
 diff --git a/sdk/cliproxy/auth/codex_oauth_activation.go b/sdk/cliproxy/auth/codex_oauth_activation.go
 new file mode 100644
-index 00000000..04e8d4d2
+index 000000000..784d0aa82
 --- /dev/null
 +++ b/sdk/cliproxy/auth/codex_oauth_activation.go
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,79 @@
 +// 复用单凭据刷新锁，先持久化再注册已验收的新 Codex 凭据。
 +package auth
 +
@@ -4002,11 +3991,23 @@ index 00000000..04e8d4d2
 +	if candidate == nil || candidate.ID == "" || candidate.Provider != "codex" || candidate.Disabled || m.store == nil {
 +		return ErrCodexOAuthBindingChanged
 +	}
-+	lock := m.authRefreshLock(candidate.ID)
-+	lock.mu.Lock()
-+	defer lock.mu.Unlock()
-+	lock.commitMu.Lock()
-+	defer lock.commitMu.Unlock()
++	releaseRefresh, errRefreshLock := m.lockRefreshContext(ctx, candidate.ID)
++	if errRefreshLock != nil {
++		return errRefreshLock
++	}
++	defer releaseRefresh()
++	releaseMutation, errMutationLock := m.lockAuthMutationContext(ctx, candidate.ID)
++	if errMutationLock != nil {
++		return errMutationLock
++	}
++	mutationReleased := false
++	releaseOnce := func() {
++		if !mutationReleased {
++			mutationReleased = true
++			releaseMutation()
++		}
++	}
++	defer releaseOnce()
 +	current, _ := m.GetByID(candidate.ID)
 +	if current != nil && (current.Provider != "codex" || current.Disabled || current.refreshSavePending) {
 +		return ErrCodexOAuthBindingChanged
@@ -4020,18 +4021,27 @@ index 00000000..04e8d4d2
 +	if err := ctx.Err(); err != nil {
 +		return err
 +	}
-+	if err := m.persist(ctx, candidate); err != nil {
++	m.mu.RLock()
++	nextEpoch := m.authEpochs[candidate.ID] + 1
++	if current != nil && current.RegistrationEpoch >= nextEpoch {
++		nextEpoch = current.RegistrationEpoch + 1
++	}
++	m.mu.RUnlock()
++	if candidate.RegistrationEpoch < nextEpoch {
++		candidate.RegistrationEpoch = nextEpoch
++	}
++	if err := m.persist(WithAuthCreationIntent(ctx), candidate); err != nil {
 +		return err
 +	}
-+	// 新注册代际不接受上一次请求或刷新结果；文件写失败时旧实例原样保留。
-+	_, err := m.registerAuth(WithSkipPersist(ctx), candidate)
++	// New registration epoch rejects previous requests/refreshes; disk write failure leaves old entry intact.
++	_, err := m.registerLocked(WithSkipPersist(ctx), candidate, releaseOnce)
 +	return err
 +}
 diff --git a/sdk/cliproxy/auth/conductor.go b/sdk/cliproxy/auth/conductor.go
-index c245ff37..fbbf3663 100644
+index ec5c865ea..e0c2d16d6 100644
 --- a/sdk/cliproxy/auth/conductor.go
 +++ b/sdk/cliproxy/auth/conductor.go
-@@ -44,6 +44,7 @@ type ExecutionSessionCloser interface {
+@@ -79,6 +79,7 @@ type AuthExecutionSessionCloser interface {
  
  // Result captures execution outcome used to adjust auth state.
  type Result struct {
@@ -4040,23 +4050,25 @@ index c245ff37..fbbf3663 100644
  	AuthID string
  	// Provider is copied for convenience when emitting hooks.
 diff --git a/sdk/cliproxy/auth/conductor_cooldown.go b/sdk/cliproxy/auth/conductor_cooldown.go
-index d69cd991..9075b235 100644
+index 81f153763..1f7534db7 100644
 --- a/sdk/cliproxy/auth/conductor_cooldown.go
 +++ b/sdk/cliproxy/auth/conductor_cooldown.go
-@@ -7,6 +7,7 @@ import (
- 	"fmt"
- 	"io"
+@@ -9,6 +9,7 @@ import (
+ 	"net"
  	"net/http"
+ 	"net/url"
 +	"reflect"
+ 	"runtime"
  	"sort"
  	"strings"
- 	"sync/atomic"
-@@ -334,6 +335,31 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
+@@ -766,7 +767,31 @@ func (m *Manager) restoreCooldownRecordLocked(record CooldownStateRecord, now ti
+ }
  
- func (m *Manager) restoreCooldownRecordLocked(record CooldownStateRecord, now time.Time) bool {
- 	authID := strings.TrimSpace(record.AuthID)
+ func (m *Manager) restoreCooldownRecordWithOptionsLocked(record CooldownStateRecord, now time.Time, refreshedOrReplaced bool) bool {
+-	auth := m.auths[strings.TrimSpace(record.AuthID)]
++	authID := strings.TrimSpace(record.AuthID)
++	auth := m.auths[authID]
 +	if state := record.CredentialRefresh; state != nil {
-+		auth := m.auths[authID]
 +		if auth == nil || state.Credential != refreshCredentialFingerprint(auth) {
 +			return false
 +		}
@@ -4072,7 +4084,6 @@ index d69cd991..9075b235 100644
 +		return true
 +	}
 +	if record.AccessFallback != nil {
-+		auth := m.auths[authID]
 +		if auth == nil || record.AccessFallback.Credential != refreshCredentialFingerprint(auth) {
 +			return false
 +		}
@@ -4080,220 +4091,197 @@ index d69cd991..9075b235 100644
 +		auth.Generation++
 +		return true
 +	}
- 	if authID == "" || record.NextRetryAfter.IsZero() || !record.NextRetryAfter.After(now) {
- 		return false
- 	}
-@@ -604,10 +630,27 @@ func (m *Manager) cooldownStateRecordsSnapshot() []CooldownStateRecord {
+ 	return restoreCredentialCooldown(auth, record, now, refreshedOrReplaced, m.cooldownDisabledForAuth(auth), false)
  }
  
- func (m *Manager) cooldownStateRecordsForAuthLocked(auth *Auth, now time.Time) []CooldownStateRecord {
--	if auth == nil || auth.ID == "" || auth.Disabled || auth.Status == StatusDisabled || m.cooldownDisabledForAuth(auth) {
-+	if auth == nil || auth.ID == "" {
- 		return nil
- 	}
--	records := make([]CooldownStateRecord, 0, 1+len(auth.ModelStates))
-+	records := make([]CooldownStateRecord, 0, 2+len(auth.ModelStates))
-+	if !auth.refreshAttemptedAt.IsZero() && auth.refreshLastResult != "" {
-+		state := &CredentialRefreshState{Credential: refreshCredentialFingerprint(auth), AttemptedAt: auth.refreshAttemptedAt, SuccessAt: auth.LastRefreshedAt, RetryAt: auth.NextRefreshAfter, Result: auth.refreshLastResult}
-+		if auth.Provider == "codex" && auth.refreshSavePending && auth.refreshConsumedCredential != "" {
-+			// 新凭据尚未落盘，重启可能只读到旧凭据；保留针对旧指纹的防重放记录。
-+			state.Credential = auth.refreshConsumedCredential
-+			state.Result = "pending"
-+			state.SuccessAt = time.Time{}
-+			state.RetryAt = time.Time{}
-+		}
-+		records = append(records, CooldownStateRecord{Provider: auth.Provider, AuthID: auth.ID, AuthFile: cooldownAuthFile(auth), Model: "$credential_refresh", CredentialRefresh: state})
-+	}
-+	if accessFallbackBound(auth) {
-+		records = append(records, CooldownStateRecord{Provider: auth.Provider, AuthID: auth.ID, AuthFile: cooldownAuthFile(auth), Model: "$access_token_fallback", AccessFallback: auth.AccessFallback.Clone()})
-+	}
-+	if auth.Disabled || auth.Status == StatusDisabled || m.cooldownDisabledForAuth(auth) {
-+		return records
-+	}
- 	if record, ok := authCooldownStateRecord(auth, now); ok {
- 		records = append(records, record)
- 	}
-@@ -635,7 +678,7 @@ func cooldownStateRecordsEqual(a, b []CooldownStateRecord) bool {
+@@ -2004,6 +2029,9 @@ func cooldownStateRecordsEqual(a, b []CooldownStateRecord) bool {
  }
  
  func cooldownStateRecordEqual(a, b CooldownStateRecord) bool {
--	if a.Provider != b.Provider ||
-+	if !reflect.DeepEqual(a.CredentialRefresh, b.CredentialRefresh) || !reflect.DeepEqual(a.AccessFallback, b.AccessFallback) || a.Provider != b.Provider ||
- 		a.AuthID != b.AuthID ||
- 		a.AuthFile != b.AuthFile ||
- 		a.Model != b.Model ||
-@@ -749,6 +792,15 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
++	if !reflect.DeepEqual(a.CredentialRefresh, b.CredentialRefresh) || !reflect.DeepEqual(a.AccessFallback, b.AccessFallback) {
++		return false
++	}
+ 	if a.CredentialQuotaPropagated != b.CredentialQuotaPropagated || !equalFailureObservation(a.NonQuota, b.NonQuota) {
+ 		return false
+ 	}
+@@ -2425,6 +2453,15 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
  		if trackCooldownState {
  			cooldownRecordsBefore = m.cooldownStateRecordsForAuthLocked(auth, now)
  		}
 +		if result.CredentialFingerprint != "" && result.CredentialFingerprint != refreshCredentialFingerprint(auth) {
 +			m.mu.Unlock()
-+			return
++			return false
 +		}
 +		if accessFallbackBound(auth) && !result.Success && result.Error != nil && result.Error.HTTPStatus == 401 && !shouldSkipCredentialCooldown(result.Error) && !isModelSupportResultError(result.Error) {
 +			auth.AccessFallback = auth.AccessFallback.Clone()
 +			auth.AccessFallback.AccessRejected = true
 +			result.Error = cloneError(result.Error)
 +		}
- 		auth.recordRecentRequest(now, result.Success)
- 		if result.Success {
- 			auth.Success++
-@@ -1493,7 +1545,10 @@ func isUnauthorizedError(err error) bool {
+ 		if m != nil {
+ 			_ = m.migrateAuthAliasModelStatesLocked(auth, nil, now, false)
+ 			if modelKey != "" && (routedModel == "" || modelKey != routedModel) {
+@@ -4501,14 +4538,16 @@ func isTransientTransportMessage(message string) bool {
+ }
+ 
+ func isUnauthorizedError(err error) bool {
+-	if err == nil || codex.IsRefreshPreSendError(err) {
++	if err == nil || codex.IsRefreshPreSendError(err) || codex.IsRefreshOutcomeUnknown(err) {
+ 		return false
+ 	}
+ 	if statusCodeFromError(err) == http.StatusUnauthorized {
  		return true
  	}
  	raw := strings.ToLower(err.Error())
--	return strings.Contains(raw, "status 401") || strings.Contains(raw, "401 unauthorized")
-+	return strings.Contains(raw, "status 401") || strings.Contains(raw, "401 unauthorized") ||
+-	return strings.Contains(raw, "status 401") || strings.Contains(raw, "401 unauthorized") || strings.Contains(raw, "(401)")
++	return strings.Contains(raw, "status 401") || strings.Contains(raw, "401 unauthorized") || strings.Contains(raw, "(401)") ||
 +		strings.Contains(raw, "refresh_token_reused") || strings.Contains(raw, "refresh_token_expired") ||
-+		strings.Contains(raw, "refresh_token_revoked") ||
-+		(strings.Contains(raw, "token refresh failed") && strings.Contains(raw, "invalid_grant"))
++		strings.Contains(raw, "refresh_token_revoked")
  }
  
  func hasUnauthorizedAuthFailure(auth *Auth) bool {
-@@ -1512,7 +1567,7 @@ func refreshErrorFromError(err error) *Error {
- 		statusCode = http.StatusUnauthorized
- 	}
- 	authErr := &Error{Message: err.Error(), HTTPStatus: statusCode}
--	if statusCode == http.StatusUnauthorized {
-+	if isUnauthorizedError(err) {
- 		authErr.Code = "unauthorized"
- 		authErr.Retryable = false
- 	}
 diff --git a/sdk/cliproxy/auth/conductor_execution.go b/sdk/cliproxy/auth/conductor_execution.go
-index 3aa1f67d..30ba6102 100644
+index 75eecb920..3ebd76bfb 100644
 --- a/sdk/cliproxy/auth/conductor_execution.go
 +++ b/sdk/cliproxy/auth/conductor_execution.go
-@@ -479,7 +479,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req
+@@ -2063,7 +2063,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req
  			if stateModel == "" {
  				stateModel = canonicalModelKey(routeModel)
  			}
--			result := Result{AuthID: auth.ID, Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts}
-+			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts}
- 			m.MarkResult(execCtx, result)
- 			lastErr = errPrepare
- 			continue
-@@ -539,7 +539,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req
+-			result := Result{AuthID: auth.ID, Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts, AccessToken: authAccessTokenForRequest(execCtx, auth, pickOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch}
++			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts, AccessToken: authAccessTokenForRequest(execCtx, auth, pickOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch}
+ 			if ra := retryAfterFromError(errPrepare); ra != nil {
+ 				result.RetryAfter = ra
+ 			}
+@@ -2214,7 +2214,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req
  			if errCancel := claudeOAuthRequestCancellation(execCtx, auth, errExec); errCancel != nil {
  				return cliproxyexecutor.Response{}, errCancel
  			}
--			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: errExec == nil, Options: execOpts}
-+			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: errExec == nil, Options: execOpts}
+-			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: errExec == nil, CompletedResponse: errExec == nil && !resp.Incomplete && isCompletedExecutionPayload(resp.Payload), Options: execOpts, startedAt: attemptStart, AccessToken: authAccessTokenForRequest(execCtx, auth, execOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
++			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: errExec == nil, CompletedResponse: errExec == nil && !resp.Incomplete && isCompletedExecutionPayload(resp.Payload), Options: execOpts, startedAt: attemptStart, AccessToken: authAccessTokenForRequest(execCtx, auth, execOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
  			if errExec != nil {
+ 				recordAntigravityAttemptedModelFromAttempt(ctx, execCtx, provider, auth.ID, resultModel, errExec)
  				result.Error = resultErrorFromError(errExec)
- 				if ra := retryAfterFromError(errExec); ra != nil {
-@@ -670,7 +670,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
+@@ -2422,7 +2422,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
  			if stateModel == "" {
  				stateModel = canonicalModelKey(routeModel)
  			}
--			result := Result{AuthID: auth.ID, Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts, SkipQuotaObservation: true}
-+			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts, SkipQuotaObservation: true}
- 			m.MarkResult(execCtx, result)
- 			lastErr = errPrepare
- 			continue
-@@ -730,7 +730,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
+-			result := Result{AuthID: auth.ID, Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts, SkipQuotaObservation: true, AccessToken: authAccessTokenForRequest(execCtx, auth, pickOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch}
++			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts, SkipQuotaObservation: true, AccessToken: authAccessTokenForRequest(execCtx, auth, pickOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch}
+ 			if ra := retryAfterFromError(errPrepare); ra != nil {
+ 				result.RetryAfter = ra
+ 			}
+@@ -2571,7 +2571,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
  			if errCancel := claudeOAuthRequestCancellation(execCtx, auth, errExec); errCancel != nil {
  				return cliproxyexecutor.Response{}, errCancel
  			}
--			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: errExec == nil, Options: execOpts, SkipQuotaObservation: true}
-+			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: errExec == nil, Options: execOpts, SkipQuotaObservation: true}
+-			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: errExec == nil, Options: execOpts, SkipQuotaObservation: true, startedAt: attemptStart, AccessToken: authAccessTokenForRequest(execCtx, auth, execOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
++			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: errExec == nil, Options: execOpts, SkipQuotaObservation: true, startedAt: attemptStart, AccessToken: authAccessTokenForRequest(execCtx, auth, execOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
  			if errExec != nil {
+ 				recordAntigravityAttemptedModelFromAttempt(ctx, execCtx, provider, auth.ID, resultModel, errExec)
  				result.Error = resultErrorFromError(errExec)
- 				if ra := retryAfterFromError(errExec); ra != nil {
-@@ -994,7 +994,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
- 			if stateModel == "" {
- 				stateModel = canonicalModelKey(routeModel)
- 			}
--			result := Result{AuthID: auth.ID, Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts}
-+			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts}
+@@ -3014,7 +3014,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
  			if selection != nil {
- 				m.reportHomeResult(execCtx, result, auth)
- 				releaseAttempt()
+ 				prepareOpts.Metadata = applyHomeSelectionSessionMetadata(pickOpts.Metadata, selection)
+ 			}
+-			result := Result{AuthID: auth.ID, Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: prepareOpts, AccessToken: authAccessTokenForRequest(execCtx, auth, prepareOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch}
++			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: prepareOpts, AccessToken: authAccessTokenForRequest(execCtx, auth, prepareOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch}
+ 			if ra := retryAfterFromError(errPrepare); ra != nil {
+ 				result.RetryAfter = ra
+ 			}
 diff --git a/sdk/cliproxy/auth/conductor_lifecycle.go b/sdk/cliproxy/auth/conductor_lifecycle.go
-index d14b6615..23c81beb 100644
+index 522b2834e..79b20ead6 100644
 --- a/sdk/cliproxy/auth/conductor_lifecycle.go
 +++ b/sdk/cliproxy/auth/conductor_lifecycle.go
-@@ -3,6 +3,7 @@ package auth
- import (
+@@ -4,6 +4,7 @@ import (
  	"context"
  	"fmt"
-+	"reflect"
+ 	"math"
++	"net/http"
+ 	"reflect"
  	"strings"
- 	"time"
- 
-@@ -76,6 +77,13 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
- 	if auth.ID == "" {
- 		auth.ID = uuid.NewString()
- 	}
-+	lock := m.authRefreshLock(auth.ID)
-+	lock.commitMu.Lock()
-+	defer lock.commitMu.Unlock()
-+	return m.registerAuth(ctx, auth)
-+}
-+
-+func (m *Manager) registerAuth(ctx context.Context, auth *Auth) (*Auth, error) {
- 	now := time.Now()
- 	if auth.Generation == 0 {
- 		auth.Generation = 1
-@@ -85,6 +93,7 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
+ 	"sync"
+@@ -255,6 +256,7 @@ func (m *Manager) registerLocked(ctx context.Context, auth *Auth, releaseMutatio
  	}
  	auth.UpdatedAt = now
  	cooldownStateChanged := normalizeModelStates(auth)
 +	cooldownStateChanged = initializeAccessOnlyFallback(auth, now) || cooldownStateChanged
- 	if m.cooldownDisabledForAuth(auth) || auth.Disabled || auth.Status == StatusDisabled {
+ 	seedInitialForceCooldownDeadlines(auth)
+ 	if auth.Disabled || auth.Status == StatusDisabled {
  		cooldownStateChanged = clearCooldownStateForAuth(auth, now) || cooldownStateChanged
- 	}
-@@ -122,6 +131,16 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
- 
- // Update replaces an existing auth entry and notifies hooks.
- func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
-+	if auth == nil || auth.ID == "" {
-+		return nil, nil
-+	}
-+	lock := m.authRefreshLock(auth.ID)
-+	lock.commitMu.Lock()
-+	defer lock.commitMu.Unlock()
-+	return m.updateAuth(ctx, auth, false)
-+}
-+
-+func (m *Manager) updateAuth(ctx context.Context, auth *Auth, refreshCommit bool) (*Auth, error) {
- 	if auth == nil || auth.ID == "" {
- 		return nil, nil
- 	}
-@@ -135,6 +154,33 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
+@@ -522,6 +524,42 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
  		m.mu.Unlock()
- 		return nil, nil
+ 		return nil, false, false, false, nil
  	}
-+	if shouldSkipPersist(ctx) && existing.refreshConsumedCredential == refreshCredentialFingerprint(auth) && !sameRefreshCredential(existing, auth) {
-+		current := existing.Clone()
-+		m.mu.Unlock()
-+		return current, nil
-+	}
-+	if marker, ok := existing.Metadata[CodexOAuthStageMarker].(string); ok && marker != "" &&
-+		shouldSkipPersist(ctx) && auth.Metadata[CodexOAuthStageMarker] != marker {
-+		current := existing.Clone()
-+		m.mu.Unlock()
-+		return current, nil
++	refreshCommit := mode == updateModeRefresh || isRefreshCommitContext(ctx)
++	if !refreshCommit && shouldSkipPersist(ctx) {
++		if existing.refreshConsumedCredential != "" && existing.refreshConsumedCredential == refreshCredentialFingerprint(auth) && !sameRefreshCredential(existing, auth) {
++			current := existing.Clone()
++			m.mu.Unlock()
++			return current, false, false, false, nil
++		}
++		if marker, okMarker := existing.Metadata[CodexOAuthStageMarker].(string); okMarker && marker != "" &&
++			auth.Metadata[CodexOAuthStageMarker] != marker {
++			current := existing.Clone()
++			m.mu.Unlock()
++			return current, false, false, false, nil
++		}
 +	}
 +	if !refreshCommit && existing.Provider == "codex" && refreshCredentialFingerprint(existing) != refreshCredentialFingerprint(auth) {
 +		if shouldSkipPersist(ctx) {
-+			incomingAt, hasIncomingTime := authLastRefreshTimestamp(auth)
-+			currentAt, hasCurrentTime := authLastRefreshTimestamp(existing)
-+			// 监听事件可能跨过不止一次轮换；只接收比当前凭据更新的文件快照。
-+			if existing.refreshSavePending || (hasCurrentTime && (!hasIncomingTime || !incomingAt.After(currentAt))) {
++			if existing.refreshSavePending {
 +				current := existing.Clone()
 +				m.mu.Unlock()
-+				return current, nil
++				return current, false, false, false, nil
 +			}
-+		}
-+		if auth.Generation > 0 && auth.Generation < existing.Generation {
++			if auth.Generation < existing.Generation {
++				incomingAt, hasIncomingTime := authLastRefreshTimestamp(auth)
++				currentAt, hasCurrentTime := authLastRefreshTimestamp(existing)
++				// File watcher events may lag behind multiple rotations; only accept a newer snapshot.
++				if hasCurrentTime && (!hasIncomingTime || !incomingAt.After(currentAt)) {
++					current := existing.Clone()
++					m.mu.Unlock()
++					return current, false, false, false, nil
++				}
++			}
++		} else if auth.Generation > 0 && auth.Generation < existing.Generation && existing.refreshConsumedCredential != "" {
 +			m.mu.Unlock()
-+			return nil, ErrRefreshStale
++			return nil, false, false, false, ErrRefreshStale
 +		}
 +	}
  	if m.authEpochs == nil {
  		m.authEpochs = make(map[string]uint64)
  	}
-@@ -154,6 +200,48 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
+@@ -559,12 +597,29 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
+ 		m.mu.Unlock()
+ 		return current, false, true, false, nil
+ 	}
++	incomingSavePending := auth.refreshSavePending
++	incomingConsumed := auth.refreshConsumedCredential
++	incomingAttempted := auth.refreshAttemptedAt
++	incomingResult := auth.refreshLastResult
++	incomingFallback := auth.AccessFallback.Clone()
++	preservePendingReplaceErr := mode == updateModeReplace && auth.refreshSavePending && existing.LastError != nil && existing.LastError.HTTPStatus != http.StatusUnauthorized
+ 	if mode == updateModeRefresh {
+ 		merged := MergeRefreshedAuth(base, existing, auth)
+ 		if merged != nil {
+ 			if merged.Disabled || merged.Status == StatusDisabled {
+ 				merged.RefreshFailures = auth.RefreshFailures
+ 			}
++			merged.refreshSavePending = incomingSavePending
++			if incomingConsumed != "" {
++				merged.refreshConsumedCredential = incomingConsumed
++			}
++			if !incomingAttempted.IsZero() {
++				merged.refreshAttemptedAt = incomingAttempted
++			}
++			if incomingResult != "" {
++				merged.refreshLastResult = incomingResult
++			}
++			merged.AccessFallback = incomingFallback
+ 			auth = merged
+ 			NormalizeCredentialMetadata(auth.Metadata)
+ 		}
+@@ -592,6 +647,48 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
  		auth.Index = existing.Index
  		auth.indexAssigned = existing.indexAssigned
  	}
@@ -4326,7 +4314,7 @@ index d14b6615..23c81beb 100644
 +		if auth.Metadata == nil {
 +			auth.Metadata = make(map[string]any)
 +		}
-+		// 将失效代际一并保存到认证文件，独立状态文件写失败也不能恢复旧证明。
++		// Persist the invalidation generation inside the auth file so a failed cooldown store write cannot resurrect old proof.
 +		auth.Metadata[accessFallbackVersion] = time.Now().UTC().Format(time.RFC3339Nano)
 +	}
 +	if sameRefreshCredential(existing, auth) && existing.AccessFallback != nil {
@@ -4339,76 +4327,84 @@ index d14b6615..23c81beb 100644
 +	}
 +	initializeAccessOnlyFallback(auth, time.Now())
 +	fallbackChanged := !reflect.DeepEqual(existing.AccessFallback, auth.AccessFallback)
- 	auth.Success = existing.Success
- 	auth.Failed = existing.Failed
- 	auth.recentRequests = existing.recentRequests
-@@ -177,7 +265,7 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
+ 	if isFileSnapshot && auth.CreatedAt.IsZero() {
+ 		auth.CreatedAt = existing.CreatedAt
  	}
- 	now := time.Now()
+@@ -701,7 +798,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
+ 					if reconcileAuthGrantCooldownAfterRefresh(auth, existing, preserveNonAuth, now) {
+ 						clearedAuthGrantRetry = true
+ 						cooldownStateChanged = true
+-					} else if !auth.Quota.NextRecoverAt.After(now) && auth.Unavailable && !auth.NextRetryAfter.After(now) && !auth.credentialRetryAfter.After(now) && !effectiveAuthForceUntil(auth).After(now) {
++					} else if !preservePendingReplaceErr && !auth.Quota.NextRecoverAt.After(now) && auth.Unavailable && !auth.NextRetryAfter.After(now) && !auth.credentialRetryAfter.After(now) && !effectiveAuthForceUntil(auth).After(now) {
+ 						auth.Unavailable = false
+ 						auth.NextRetryAfter = time.Time{}
+ 						auth.cooldownRecordedSeq = 0
+@@ -844,7 +941,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
+ 		}
+ 	}
  	auth.UpdatedAt = now
--	cooldownStateChanged := normalizeModelStates(auth)
-+	cooldownStateChanged := normalizeModelStates(auth) || fallbackChanged
- 	if m.cooldownDisabledForAuth(auth) || auth.Disabled || auth.Status == StatusDisabled {
+-	cooldownStateChanged = m.migrateAuthAliasModelStatesLocked(auth, nil, now, false) || cooldownStateChanged
++	cooldownStateChanged = m.migrateAuthAliasModelStatesLocked(auth, nil, now, false) || cooldownStateChanged || fallbackChanged
+ 	seedInitialForceCooldownDeadlines(auth)
+ 	if auth.Disabled || auth.Status == StatusDisabled {
  		cooldownStateChanged = clearCooldownStateForAuth(auth, now) || cooldownStateChanged
- 	}
-@@ -192,12 +280,24 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
- 		m.scheduler.upsertAuth(authClone.Clone())
- 	}
- 	m.queueRefreshReschedule(auth.ID)
--	_ = m.persist(ctx, auth)
-+	errPersist := m.persist(ctx, auth)
-+	if auth.refreshSavePending && !shouldSkipPersist(ctx) {
-+		m.mu.Lock()
-+		if current := m.auths[auth.ID]; current != nil {
-+			current.refreshSavePending = errPersist != nil
-+			if errPersist != nil {
-+				current.NextRefreshAfter = time.Now().Add(refreshFailureBackoff)
-+			}
-+			auth = current.Clone()
+@@ -867,14 +964,23 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
+ 	existingBeforeSave := existing.Clone()
+ 	refreshPatchBeforeSave := auth.CodexRefreshPatch
+ 	persistMetaMint := (mode == updateModePrepare || mode == updateModeRefresh) && strings.EqualFold(strings.TrimSpace(auth.Provider), "meta")
++	var retPersistErr error
++	trackPendingSave := (auth.refreshSavePending || existing.refreshSavePending) && !shouldSkipPersist(ctx) && !(isForceRefreshContext(ctx) && !strings.EqualFold(auth.Provider, "codex"))
+ 	if errPersist := m.persistLocked(ctx, auth); errPersist != nil {
+ 		// A minted Meta key must reach the store before requests can use it.
+ 		if persistMetaMint {
+ 			m.mu.Unlock()
+ 			return nil, false, baseSuperseded, false, fmt.Errorf("persist meta auth: %w", errPersist)
+ 		}
++		if trackPendingSave {
++			auth.refreshSavePending = true
++			auth.NextRefreshAfter = time.Now().Add(refreshFailureBackoff)
++			retPersistErr = errPersist
 +		}
-+		m.mu.Unlock()
-+		m.queueRefreshReschedule(auth.ID)
-+	}
- 	m.hook.OnAuthUpdated(ctx, auth.Clone())
- 	if cooldownStateChanged {
- 		m.persistCooldownStates(context.Background())
+ 		// Ordinary persistence failures remain non-fatal, but never silent.
+ 		log.WithFields(log.Fields{"auth_id": auth.ID, "credential": auth.ID, "provider": auth.Provider}).Warnf("failed to persist updated auth %s (%s): %v", auth.Provider, auth.ID, errPersist)
++	} else if !shouldSkipPersist(ctx) {
++		auth.refreshSavePending = false
  	}
--	return auth.Clone(), nil
-+	return auth.Clone(), errPersist
+ 	if m.authEpochs[auth.ID] != auth.RegistrationEpoch {
+ 		m.mu.Unlock()
+@@ -960,7 +1066,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
+ 	if shouldForgetWeighted {
+ 		m.forgetWeightedAuthUpTo(authClone.ID, forgetEpoch, forgetGen)
+ 	}
+-	return auth.Clone(), true, baseSuperseded, cooldownStateChanged, nil
++	return auth.Clone(), true, baseSuperseded, cooldownStateChanged, retPersistErr
  }
  
- // Remove deletes an auth from runtime state without persisting.
-@@ -211,6 +311,9 @@ func (m *Manager) Remove(ctx context.Context, id string) {
- 		return
- 	}
- 	_ = ctx
-+	lock := m.authRefreshLock(id)
-+	lock.commitMu.Lock()
-+	defer lock.commitMu.Unlock()
- 
- 	m.mu.Lock()
- 	existing := m.auths[id]
+ // reconcileReenabledAuthState reconciles availability and status when a
 diff --git a/sdk/cliproxy/auth/conductor_refresh.go b/sdk/cliproxy/auth/conductor_refresh.go
-index aedd26f3..344e2680 100644
+index 3113d72be..f3f77017c 100644
 --- a/sdk/cliproxy/auth/conductor_refresh.go
 +++ b/sdk/cliproxy/auth/conductor_refresh.go
-@@ -2,9 +2,12 @@ package auth
+@@ -2,9 +2,11 @@ package auth
  
  import (
  	"context"
 +	"crypto/sha256"
- 	"encoding/json"
  	"errors"
-+	"fmt"
+ 	"fmt"
  	"net/http"
 +	"reflect"
  	"strconv"
  	"strings"
  	"sync"
-@@ -115,6 +118,15 @@ func (m *Manager) shouldRefresh(a *Auth, now time.Time) bool {
- 	if a == nil {
- 		return false
- 	}
+@@ -204,7 +206,21 @@ func (m *Manager) codexAutoRefreshUnavailable(a *Auth, now time.Time) bool {
+ }
+ 
+ func (m *Manager) shouldRefresh(a *Auth, now time.Time) bool {
+-	if a == nil || m.codexAutoRefreshUnavailable(a, now) || m.shouldSkipAntigravityTOSRefresh(a) {
++	if a == nil {
++		return false
++	}
 +	if a.refreshSavePending {
 +		return !now.Before(a.NextRefreshAfter)
 +	}
@@ -4416,25 +4412,61 @@ index aedd26f3..344e2680 100644
 +		return false
 +	}
 +	if accessFallbackBound(a) && a.AccessFallback.RefreshRejected {
-+		return false
++		if _, hasSIWC, _ := CodexSIWCNeedsRefresh(a, now); !hasSIWC {
++			return false
++		}
 +	}
- 	if hasUnauthorizedAuthFailure(a) {
++	if m.codexAutoRefreshUnavailable(a, now) || m.shouldSkipAntigravityTOSRefresh(a) {
  		return false
  	}
-@@ -341,7 +353,45 @@ func (m *Manager) markRefreshPending(id string, now time.Time) bool {
+ 	check := m.antigravityRefreshPolicy(a).CredentialCheck(a, now, refreshCheckInterval, true, standaloneRefreshCapabilities(a))
+@@ -507,6 +523,92 @@ func (m *Manager) finishRefreshJob(job *authRefreshJob, retryAt time.Time, queue
+ 	m.queueRefreshReschedule(job.id)
  }
  
- type authRefreshLock struct {
--	mu sync.Mutex
-+	mu       sync.Mutex
-+	commitMu sync.Mutex
-+}
-+
 +var ErrRefreshPersistence = errors.New("refreshed credentials retained in memory; persistence pending")
 +
-+func (m *Manager) authRefreshLock(id string) *authRefreshLock {
-+	lock, _ := m.refreshLocks.LoadOrStore(id, &authRefreshLock{})
-+	return lock.(*authRefreshLock)
++type refreshCommitContextKey struct{}
++type requireRefreshJournalContextKey struct{}
++type expectedRefreshFingerprintContextKey struct{}
++
++func withRefreshCommit(ctx context.Context) context.Context {
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	return context.WithValue(ctx, refreshCommitContextKey{}, true)
++}
++
++func isRefreshCommitContext(ctx context.Context) bool {
++	if ctx == nil {
++		return false
++	}
++	v, _ := ctx.Value(refreshCommitContextKey{}).(bool)
++	return v
++}
++
++func withExpectedRefreshFingerprint(ctx context.Context, fp string) context.Context {
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	ctx = context.WithValue(ctx, requireRefreshJournalContextKey{}, true)
++	return context.WithValue(ctx, expectedRefreshFingerprintContextKey{}, fp)
++}
++
++func requireRefreshJournal(ctx context.Context) bool {
++	if ctx == nil {
++		return false
++	}
++	v, _ := ctx.Value(requireRefreshJournalContextKey{}).(bool)
++	return v
++}
++
++func expectedRefreshFingerprint(ctx context.Context) (string, bool) {
++	if ctx == nil {
++		return "", false
++	}
++	v, ok := ctx.Value(expectedRefreshFingerprintContextKey{}).(string)
++	return v, ok
 +}
 +
 +func sameRefreshCredential(a, b *Auth) bool {
@@ -4450,49 +4482,67 @@ index aedd26f3..344e2680 100644
 +}
 +
 +func refreshCredentialFingerprint(auth *Auth) string {
++	if auth == nil {
++		return ""
++	}
 +	raw, _ := json.Marshal([]string{auth.Provider, authAccessToken(auth), authMetadataString(auth, "refresh_token"), authMetadataString(auth, "refreshToken")})
 +	return fmt.Sprintf("%x", sha256.Sum256(raw))
 +}
 +
-+func (m *Manager) persistRefreshedAuth(ctx context.Context, auth *Auth) (*Auth, error) {
-+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-+	defer cancel()
-+	saveCtx = context.WithValue(saveCtx, skipPersistContextKey{}, false)
-+	auth.refreshSavePending = true
-+	saved, err := m.updateAuth(saveCtx, auth, true)
-+	if err != nil {
-+		log.Warn("refreshed credential persistence pending")
-+		return saved, ErrRefreshPersistence
++func (m *Manager) persistRefreshedAuth(ctx context.Context, base, auth *Auth, onPersistDone func()) (*Auth, bool, bool, error) {
++	saveCtx := context.WithoutCancel(ctx)
++	saveCtx = withRefreshCommit(context.WithValue(saveCtx, skipPersistContextKey{}, false))
++	if onPersistDone != nil {
++		saveCtx = withAutoRefreshPersistDone(saveCtx, onPersistDone)
 +	}
-+	return saved, nil
- }
- 
- func authAccessToken(auth *Auth) string {
-@@ -413,9 +463,13 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, auth *Auth, e
- 	if !isUnauthorizedError(execErr) || !authHasRefreshCredential(auth) {
- 		return auth, false
++	auth.refreshSavePending = true
++	saved, committed, baseSuperseded, err := m.updateRefreshedAuthWithStatus(saveCtx, base, auth)
++	if err != nil {
++		if isForceRefreshContext(ctx) && !strings.EqualFold(auth.Provider, "codex") {
++			return saved, committed, baseSuperseded, err
++		}
++		if strings.Contains(err.Error(), "stale registration epoch") || strings.EqualFold(strings.TrimSpace(auth.Provider), "meta") {
++			return saved, committed, baseSuperseded, err
++		}
++		log.Warn("refreshed credential persistence pending")
++		return saved, committed, baseSuperseded, ErrRefreshPersistence
++	}
++	return saved, committed, baseSuperseded, nil
++}
++
+ type authRefreshLock struct {
+ 	gate    chan struct{}
+ 	waiters atomic.Int32
+@@ -1852,6 +1954,10 @@ func (m *Manager) refreshAfterUnauthorizedForRequest(ctx context.Context, auth *
+ 	if alreadyTried || !authHasRefreshCredential(auth) || hasUnauthorizedAuthFailure(auth) {
+ 		return auth, false, nil
  	}
 +	if accessFallbackBound(auth) && auth.AccessFallback.RefreshRejected {
 +		m.rejectFallbackAccess(ctx, auth)
-+		return auth, false
++		return auth, false, nil
 +	}
  	log.Debugf("unauthorized response for %s (%s), refreshing credentials before fallback", auth.Provider, auth.ID)
- 	refreshed, errRefresh := m.refreshAuthForRequest(ctx, auth.ID, authAccessToken(auth))
+ 	refreshed, errRefresh := m.refreshAuthForRequest(ctx, auth.ID, failedToken)
+ 	if isAntigravityProvider(auth.Provider) && isAntigravityRevokedGrantError(errRefresh) {
+@@ -1860,7 +1966,7 @@ func (m *Manager) refreshAfterUnauthorizedForRequest(ctx context.Context, auth *
+ 	if isRequestStopError(errRefresh) || classifyAntigravityPolicyStopForProvider(auth.Provider, errRefresh) != antigravityPolicyStopNone {
+ 		return auth, false, wrapRequestStopError(errRefresh)
+ 	}
 -	if errRefresh != nil || refreshed == nil {
 +	if (errRefresh != nil && !errors.Is(errRefresh, ErrRefreshPersistence)) || refreshed == nil {
  		log.Debugf("credential refresh before fallback failed for %s (%s): %v", auth.Provider, auth.ID, errRefresh)
- 		return auth, false
+ 		return auth, false, nil
  	}
-@@ -423,7 +477,7 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, auth *Auth, e
+@@ -1889,7 +1995,7 @@ func invalidGrantBackoffDuration(failures int) time.Duration {
  }
  
  func (m *Manager) refreshAuth(ctx context.Context, id string) {
--	_, _ = m.refreshAuthForRequest(ctx, id, "")
+-	_, _ = m.refreshAuthForRequest(withBackgroundRefresh(ctx), id, "")
 +	_, _ = m.refreshAuthCoordinated(ctx, id, "", true)
  }
  
  // RefreshAuth forces one provider credential refresh and persists the result.
-@@ -431,10 +485,18 @@ func (m *Manager) RefreshAuth(ctx context.Context, id string) (*Auth, error) {
+@@ -1897,10 +2003,39 @@ func (m *Manager) RefreshAuth(ctx context.Context, id string) (*Auth, error) {
  	return m.refreshAuthForRequest(ctx, id, "")
  }
  
@@ -4507,38 +4557,44 @@ index aedd26f3..344e2680 100644
 +	return m.refreshAuthCoordinated(ctx, id, failedAccessToken, false)
 +}
 +
++func isSIWCOnlyRefreshError(err error) bool {
++	var siwc *codex.SIWCRefreshError
++	if errors.As(err, &siwc) {
++		return true
++	}
++	var partitions interface {
++		OuterRefreshError() error
++		SIWCRefreshError() error
++	}
++	if errors.As(err, &partitions) && partitions != nil {
++		return partitions.OuterRefreshError() == nil && partitions.SIWCRefreshError() != nil
++	}
++	return false
++}
++
 +func (m *Manager) refreshAuthCoordinated(ctx context.Context, id, failedAccessToken string, background bool, expected ...string) (*Auth, error) {
- 	if m == nil {
- 		return nil, errors.New("auth manager is nil")
- 	}
-@@ -446,17 +508,13 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
- 		return nil, errors.New("auth id is empty")
++	if background {
++		ctx = withBackgroundRefresh(ctx)
++	}
++	if len(expected) > 0 {
++		ctx = withExpectedRefreshFingerprint(ctx, expected[0])
++	}
+ 	return m.refreshAuthForRequestAtEpoch(ctx, id, failedAccessToken, 0)
+ }
+ 
+@@ -2084,6 +2219,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
+ 		m.markRejectedAccessToken(id, failedAccessToken)
  	}
  
--	lockValue, _ := m.refreshLocks.LoadOrStore(id, &authRefreshLock{})
--	lock, _ := lockValue.(*authRefreshLock)
--	if lock == nil {
--		lock = &authRefreshLock{}
--		m.refreshLocks.Store(id, lock)
--	}
 +	started := time.Now()
-+	lock := m.authRefreshLock(id)
- 	lock.mu.Lock()
- 	defer lock.mu.Unlock()
- 
- 	m.mu.RLock()
--	auth := m.auths[id]
-+	auth := m.auths[id].Clone()
- 	var exec ProviderExecutor
- 	if auth != nil {
- 		// Use the same effective provider key as request execution so OpenAI-compat
-@@ -468,37 +526,136 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
+ 	releaseRefresh, errLock := m.lockRefreshContext(ctx, id)
+ 	if errLock != nil {
+ 		return nil, errLock
+@@ -2108,6 +2244,63 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
+ 		}
  		return nil, errors.New("auth or executor not found")
  	}
- 
 +	if auth.refreshSavePending {
-+		lock.commitMu.Lock()
-+		defer lock.commitMu.Unlock()
 +		current, ok := m.GetByID(id)
 +		if !ok {
 +			return nil, errors.New("auth removed during refresh")
@@ -4546,23 +4602,43 @@ index aedd26f3..344e2680 100644
 +		if !current.refreshSavePending {
 +			return current, nil
 +		}
-+		current.NextRefreshAfter = time.Time{}
-+		return m.persistRefreshedAuth(ctx, current)
++		retryAuth := current.Clone()
++		retryAuth.NextRefreshAfter = time.Time{}
++		retryAuth.refreshSavePending = true
++		saveCtx := context.WithoutCancel(ctx)
++		saveCtx = withRefreshCommit(context.WithValue(saveCtx, skipPersistContextKey{}, false))
++		saved, _, _, errSave := m.updateInternalWithStatus(saveCtx, nil, retryAuth, updateModeReplace, false)
++		if onPersistDone != nil {
++			onPersistDone()
++		}
++		if errSave != nil {
++			if strings.Contains(errSave.Error(), "stale registration epoch") || strings.EqualFold(strings.TrimSpace(retryAuth.Provider), "meta") {
++				return saved, errSave
++			}
++			log.Warn("refreshed credential persistence pending")
++			return saved, ErrRefreshPersistence
++		}
++		return saved, nil
 +	}
-+	if auth.Disabled || auth.Status == StatusDisabled {
-+		return nil, errors.New("auth is disabled")
-+	}
++	expectedFP, hasExpected := expectedRefreshFingerprint(ctx)
 +	if auth.refreshLastResult == "pending" || auth.refreshLastResult == "unknown_outcome" {
-+		return nil, ErrRefreshRejected
++		if !forceRefresh || hasExpected {
++			return nil, ErrRefreshRejected
++		}
 +	}
 +	if accessFallbackBound(auth) && auth.AccessFallback.RefreshRejected {
-+		return nil, ErrRefreshRejected
++		if (!forceRefresh || hasExpected) && (hasExpected || failedAccessToken != "" || !authHasUnchangedRejectedRefreshToken(auth)) {
++			return nil, ErrRefreshRejected
++		}
 +	}
-+	if len(expected) > 0 {
++	if hasExpected {
++		if auth.Disabled || auth.Status == StatusDisabled {
++			return nil, errors.New("auth is disabled")
++		}
 +		if hasUnauthorizedAuthFailure(auth) {
 +			return nil, ErrRefreshRejected
 +		}
-+		if expected[0] == "" || expected[0] != fmt.Sprintf("%x", sha256.Sum256([]byte(authAccessToken(auth)))) {
++		if expectedFP == "" || expectedFP != fmt.Sprintf("%x", sha256.Sum256([]byte(authAccessToken(auth)))) {
 +			return nil, ErrRefreshStale
 +		}
 +		if !authHasRefreshCredential(auth) {
@@ -4572,196 +4648,133 @@ index aedd26f3..344e2680 100644
 +			return nil, ErrRefreshBackoff
 +		}
 +	}
-+	if auth.LastRefreshedAt.After(started) {
++	if auth.LastRefreshedAt.After(started) && !forceRefresh {
 +		return auth, nil
 +	}
-+	if background {
-+		candidate := auth.Clone()
-+		candidate.NextRefreshAfter = time.Time{}
-+		if !m.shouldRefresh(candidate, time.Now()) {
+ 	if bulk, _ := ctx.Value(bulkForceRefreshContextKey{}).(bool); bulk && m.shouldSkipAntigravityBulkRefresh(auth) {
+ 		return nil, errBulkRefreshAntigravityPaused
+ 	}
+@@ -2168,6 +2361,11 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
+ 	if hasUnauthorizedAuthFailure(auth) && !forceRefresh {
+ 		return nil, errors.New("auth is unauthorized")
+ 	}
++	if isBackgroundRefreshContext(ctx) && !forceRefresh && credentialVersion == 0 && !isJobPending && !auth.LastRefreshedAt.IsZero() {
++		if !m.shouldRefresh(auth, time.Now()) {
 +			return auth, nil
 +		}
 +	}
-+
+ 
  	// Another request may already have refreshed this credential.
  	if failedAccessToken != "" {
- 		if currentToken := authAccessToken(auth); currentToken != "" && currentToken != failedAccessToken {
- 			return auth.Clone(), nil
- 		}
-+		if hasUnauthorizedAuthFailure(auth) {
-+			return nil, errors.New("credential refresh already rejected; reauthentication required")
-+		}
-+	}
-+	if err := ctx.Err(); err != nil {
-+		return nil, err
+@@ -2288,6 +2486,32 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
+ 	if errOwnership := verifyAntigravityRequestCredential(ctx, base.Provider, base, false); errOwnership != nil {
+ 		return nil, errOwnership
  	}
- 
-+	if auth.Provider == "codex" {
-+		if err := m.beginCodexRefresh(ctx, auth, started); err != nil {
-+			return nil, err
++	m.mu.RLock()
++	hasCooldownStore := m.cooldownStore != nil
++	m.mu.RUnlock()
++	codexJournaled := false
++	if strings.EqualFold(base.Provider, "codex") && (requireRefreshJournal(ctx) || hasCooldownStore) {
++		if errBegin := m.beginCodexRefresh(ctx, base, started); errBegin != nil {
++			return nil, errBegin
 +		}
++		codexJournaled = true
 +	}
- 	cloned := auth.Clone()
 +	m.mu.Lock()
-+	if current := m.auths[id]; current != nil {
++	if current := m.auths[id]; current != nil && current.RegistrationEpoch == base.RegistrationEpoch {
 +		current.refreshAttemptedAt = started
 +		current.refreshInProgress = true
 +	}
 +	m.mu.Unlock()
 +	defer func() {
 +		m.mu.Lock()
-+		if current := m.auths[id]; current != nil && current.RegistrationEpoch == auth.RegistrationEpoch {
++		if current := m.auths[id]; current != nil && current.RegistrationEpoch == base.RegistrationEpoch {
 +			current.refreshInProgress = false
 +		}
 +		m.mu.Unlock()
-+		m.persistCooldownStates(context.Background())
-+	}()
- 	updated, err := exec.Refresh(ctx, cloned)
--	if err != nil && errors.Is(err, context.Canceled) {
-+	if err != nil && errors.Is(err, context.Canceled) && auth.Provider != "codex" {
- 		log.Debugf("refresh canceled for %s, %s", auth.Provider, auth.ID)
- 		return nil, err
- 	}
- 	log.Debugf("refreshed %s, %s, %v", auth.Provider, auth.ID, err)
-+	lock.commitMu.Lock()
-+	defer lock.commitMu.Unlock()
-+	current, ok := m.GetByID(id)
-+	if !ok {
-+		return nil, errors.New("auth removed during refresh")
-+	}
-+	if !sameRefreshCredential(auth, current) {
-+		return current, errors.New("credential changed during refresh; stale result discarded")
-+	}
- 	now := time.Now()
- 	if err != nil {
- 		unauthorized := isUnauthorizedError(err)
-+		var outcome interface{ RefreshOutcomeUnknown() bool }
-+		unknown := errors.As(err, &outcome) && outcome.RefreshOutcomeUnknown() || auth.Provider == "codex" && errors.Is(err, context.Canceled)
- 		shouldReschedule := false
- 		m.mu.Lock()
- 		if current := m.auths[id]; current != nil {
- 			current.Generation++
- 			current.UpdatedAt = now
--			current.LastError = refreshErrorFromError(err)
--			if unauthorized {
-+			current.refreshLastResult = "failed"
-+			if current.Provider == "codex" && (unauthorized || unknown) {
-+				markRefreshRejected(current, refreshErrorFromError(err), now)
-+			}
-+			if unknown && current.Provider == "codex" {
-+				current.refreshLastResult = "unknown_outcome"
-+				current.NextRefreshAfter = time.Time{}
-+			} else if unauthorized {
-+				current.refreshLastResult = "rejected"
- 				current.NextRefreshAfter = time.Time{}
--				current.Unavailable = true
--				current.Status = StatusError
--				current.StatusMessage = "unauthorized"
- 			} else {
- 				current.NextRefreshAfter = now.Add(refreshFailureBackoff)
- 			}
-+			// 防重放状态独立合并；不能因停用或并发额度错误而漏记凭据已被消费。
-+			if !current.Disabled && current.Status != StatusDisabled && reflect.DeepEqual(current.LastError, auth.LastError) {
-+				current.LastError = refreshErrorFromError(err)
-+				if unauthorized || unknown && current.Provider == "codex" {
-+					current.Unavailable = true
-+					current.Status = StatusError
-+					current.StatusMessage = "unauthorized"
-+					if unknown {
-+						current.StatusMessage = "refresh_outcome_unknown"
-+					}
-+				}
-+			}
- 			m.auths[id] = current
- 			shouldReschedule = true
- 			if m.scheduler != nil {
-@@ -507,6 +664,7 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
- 		}
- 		m.mu.Unlock()
- 		if shouldReschedule {
++		if hasCooldownStore {
 +			m.persistCooldownStates(context.Background())
- 			m.queueRefreshReschedule(id)
- 		}
- 		return nil, err
-@@ -514,25 +672,45 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
- 	if updated == nil {
- 		updated = cloned
++		}
++	}()
+ 	// Attach the Manager execution refresh coordinator so background probes spawned
+ 	// inside Refresh can detach it and still serialize and persist follow-up refreshes.
+ 	refreshCtx := m.withExecutionAuthRefresh(ctx, executionAuthRefreshOptions{holdRefreshLock: true})
+@@ -2314,7 +2538,9 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
  	}
--	// Preserve runtime created by the executor during Refresh.
--	// If executor didn't set one, fall back to the previous runtime.
--	if updated.Runtime == nil {
--		updated.Runtime = auth.Runtime
--	}
--	updated.LastRefreshedAt = now
--	updated.NextRefreshAfter = time.Time{}
--	updated.LastError = nil
--	updated.StatusMessage = ""
--	updated.Unavailable = false
--	if updated.Status == StatusError {
--		updated.Status = StatusActive
--	}
--	updated.UpdatedAt = now
--	_ = clearUnauthorizedModelStates(updated, now)
--	if m.shouldRefresh(updated, now) {
--		updated.NextRefreshAfter = now.Add(refreshIneffectiveBackoff)
--	}
--	saved, errUpdate := m.Update(ctx, updated)
-+	merged := current.Clone()
-+	merged.AccessFallback = nil
-+	merged.refreshConsumedCredential = refreshCredentialFingerprint(auth)
-+	if merged.Metadata == nil {
-+		merged.Metadata = make(map[string]any)
-+	}
-+	for key, value := range updated.Metadata {
-+		if !reflect.DeepEqual(value, auth.Metadata[key]) {
-+			merged.Metadata[key] = value
-+		}
-+	}
-+	if updated.Runtime != nil {
-+		merged.Runtime = updated.Runtime
-+	}
-+	if updated.Storage != nil {
-+		merged.Storage = updated.Storage
-+	}
-+	merged.LastRefreshedAt = now
-+	merged.refreshLastResult = "saved"
-+	merged.NextRefreshAfter = time.Time{}
-+	if !merged.Disabled && merged.Status != StatusDisabled {
-+		if hasUnauthorizedAuthFailure(merged) && reflect.DeepEqual(current.LastError, auth.LastError) {
-+			merged.LastError = nil
-+			merged.StatusMessage = ""
-+			merged.Unavailable = false
-+			if merged.Status == StatusError {
-+				merged.Status = StatusActive
-+			}
-+		}
-+		if reflect.DeepEqual(current.ModelStates, auth.ModelStates) {
-+			_ = clearUnauthorizedModelStates(merged, now)
-+		}
-+	}
-+	merged.UpdatedAt = now
-+	if m.shouldRefresh(merged, now) {
-+		merged.NextRefreshAfter = now.Add(refreshIneffectiveBackoff)
-+	}
-+	updated = merged
-+	saved, errUpdate := m.persistRefreshedAuth(ctx, updated)
- 	targetAuth := saved
- 	if targetAuth == nil {
- 		targetAuth = updated
-@@ -549,7 +727,7 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
- 		registry.GetGlobalRegistry().ApplyClientModelProjections(id, regEpoch, targetAuth.Generation, projections)
+ 	now := time.Now()
+ 	isRefreshDeferred := errors.Is(err, baseauth.ErrRefreshDeferred) || errors.Is(err, codex.ErrSIWCRefreshDeferred)
+-	refreshCanceled := (errors.Is(err, context.Canceled) || isRefreshDeferred) && !codex.IsRefreshOutcomeUnknown(err)
++	var outcomeMarker interface{ RefreshOutcomeUnknown() bool }
++	unknownOutcome := codex.IsRefreshOutcomeUnknown(err) || (errors.As(err, &outcomeMarker) && outcomeMarker.RefreshOutcomeUnknown()) || (codexJournaled && errors.Is(err, context.Canceled) && !codex.IsRefreshPreSendError(err) && !isRefreshDeferred)
++	refreshCanceled := (errors.Is(err, context.Canceled) || isRefreshDeferred) && !unknownOutcome
+ 	if refreshCanceled {
+ 		var partitions interface {
+ 			OuterRefreshError() error
+@@ -2419,6 +2645,9 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
+ 		updated.Runtime = auth.Runtime
  	}
+ 	updated.LastRefreshedAt = now
++	updated.refreshLastResult = "saved"
++	updated.AccessFallback = nil
++	updated.refreshConsumedCredential = refreshCredentialFingerprint(base)
+ 	updated.NextRefreshAfter = time.Time{}
+ 	applyPreservedRenewalState(base, updated, updateModeRefresh, now)
+ 	if authHasUnchangedRejectedRefreshToken(updated) {
+@@ -2463,11 +2692,14 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
+ 	// A successful refresh may have rotated upstream tokens after cancellation.
+ 	// Commit its result with context values intact; keep epoch checks and save ordering.
+ 	commitCtx := context.WithoutCancel(ctx)
+-	if onPersistDone != nil {
+-		commitCtx = withAutoRefreshPersistDone(commitCtx, onPersistDone)
++	if isForceRefreshContext(ctx) {
++		commitCtx = withForceRefresh(commitCtx)
+ 	}
+-	saved, committed, baseSuperseded, errUpdate := m.updateRefreshedAuthWithStatus(commitCtx, base, updated)
++	saved, committed, baseSuperseded, errUpdate := m.persistRefreshedAuth(commitCtx, base, updated, onPersistDone)
  	if errUpdate != nil {
--		log.Debugf("persist refreshed auth %s (%s) failed: %v", auth.Provider, auth.ID, errUpdate)
-+		return saved, errUpdate
- 	}
- 	if saved != nil {
- 		return saved, nil
++		if errors.Is(errUpdate, ErrRefreshPersistence) {
++			return saved, errUpdate
++		}
+ 		// Warn, not debug: a restart after a lost persist fails with invalid_grant.
+ 		log.WithFields(log.Fields{"auth_id": auth.ID, "credential": auth.ID, "provider": auth.Provider}).Warnf("persist refreshed auth %s (%s) failed: %v", auth.Provider, auth.ID, errUpdate)
+ 		if credentialVersion != 0 && strings.Contains(errUpdate.Error(), "stale registration epoch") {
+@@ -2629,10 +2861,31 @@ func (m *Manager) recordRefreshFailure(ctx context.Context, id string, base *Aut
+ 		if m.deferredRefreshLog != nil {
+ 			delete(m.deferredRefreshLog, id)
+ 		}
++		var outcomeMarker interface{ RefreshOutcomeUnknown() bool }
++		unknownFailure := codex.IsRefreshOutcomeUnknown(err) || (errors.As(err, &outcomeMarker) && outcomeMarker.RefreshOutcomeUnknown()) || (strings.EqualFold(current.Provider, "codex") && errors.Is(err, context.Canceled) && !codex.IsRefreshPreSendError(err))
++		unauthorizedFailure := isUnauthorizedError(err)
++		var prevLastErr *Error
++		if current.LastError != nil && (current.LastError.HTTPStatus == http.StatusTooManyRequests || current.Quota.Exceeded) {
++			prevLastErr = cloneError(current.LastError)
++		}
+ 		generation := current.Generation
+ 		decision = ApplyCredentialRefreshFailure(current, err, now, RefreshFailureOptions{
+ 			RejectedAccessToken: failedAccessToken, Force: forceRefresh, SkipAntigravityTOS: m.skipAntigravityTOSRefresh(),
+ 		})
++		siwcOnly := isSIWCOnlyRefreshError(err) || (strings.EqualFold(current.Provider, "codex") && current.RejectedSIWCRefreshToken != "" && current.RejectedRefreshToken == "")
++		codexRejected := strings.EqualFold(current.Provider, "codex") && authHasRefreshCredential(current) && !siwcOnly && (unauthorizedFailure || isInvalidGrantError(err) || unknownFailure)
++		current.refreshLastResult = "failed"
++		if codexRejected {
++			markRefreshRejected(current, refreshErrorFromError(err), now)
++		}
++		if unknownFailure && strings.EqualFold(current.Provider, "codex") && authHasRefreshCredential(current) && !siwcOnly {
++			current.refreshLastResult = "unknown_outcome"
++		} else if (unauthorizedFailure || (strings.EqualFold(current.Provider, "codex") && isInvalidGrantError(err))) && !siwcOnly {
++			current.refreshLastResult = "rejected"
++		}
++		if prevLastErr != nil && !decision.disabled && (current.LastError == nil || current.LastError.HTTPStatus != prevLastErr.HTTPStatus) {
++			current.LastError = prevLastErr
++		}
+ 		if decision.notify {
+ 			m.notifyAuthChangeLocked(id)
+ 		}
 diff --git a/sdk/cliproxy/auth/conductor_scheduler_refresh_test.go b/sdk/cliproxy/auth/conductor_scheduler_refresh_test.go
-index 8ccae636..824e4831 100644
+index e5b441441..5029aadcb 100644
 --- a/sdk/cliproxy/auth/conductor_scheduler_refresh_test.go
 +++ b/sdk/cliproxy/auth/conductor_scheduler_refresh_test.go
-@@ -48,6 +48,7 @@ func (e unauthorizedRefreshTestExecutor) Refresh(ctx context.Context, auth *Auth
+@@ -49,6 +49,7 @@ func (e unauthorizedRefreshTestExecutor) Refresh(ctx context.Context, auth *Auth
  func TestManager_RefreshAuthUnauthorizedFailureStopsAutoRefreshRetry(t *testing.T) {
  	ctx := context.Background()
  	manager := NewManager(nil, &RoundRobinSelector{}, nil)
@@ -4769,7 +4782,7 @@ index 8ccae636..824e4831 100644
  	manager.RegisterExecutor(unauthorizedRefreshTestExecutor{
  		schedulerProviderTestExecutor: schedulerProviderTestExecutor{provider: "codex"},
  	})
-@@ -56,7 +57,8 @@ func TestManager_RefreshAuthUnauthorizedFailureStopsAutoRefreshRetry(t *testing.
+@@ -57,7 +58,8 @@ func TestManager_RefreshAuthUnauthorizedFailureStopsAutoRefreshRetry(t *testing.
  		ID:       "unauthorized-refresh",
  		Provider: "codex",
  		Metadata: map[string]any{
@@ -4780,100 +4793,137 @@ index 8ccae636..824e4831 100644
  	}
  	if _, errRegister := manager.Register(ctx, auth); errRegister != nil {
 diff --git a/sdk/cliproxy/auth/conductor_stream.go b/sdk/cliproxy/auth/conductor_stream.go
-index d0d46e07..70ca6d14 100644
+index c9200bc5b..156ddab31 100644
 --- a/sdk/cliproxy/auth/conductor_stream.go
 +++ b/sdk/cliproxy/auth/conductor_stream.go
-@@ -138,7 +138,7 @@ func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, provider, re
- 				warnLogUpstreamFailure(ctx, entry, provider, resultModel, auth, time.Since(streamStart), chunk.Err)
+@@ -291,7 +291,7 @@ func (m *Manager) recordCanceledUpstreamCooldownWithStateOnly(ctx context.Contex
+ 	}
+ 	retryAfter := retryAfterFromError(err)
+ 	action, okAction := matchRequestScopedErrorAction(auth, err, m.requestScopedErrorConfig(ctx))
+-	result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(err), Options: opts, RetryAfter: retryAfter, AccessToken: authAccessTokenForRequest(ctx, auth, opts.Headers), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq, stateOnly: stateOnly}
++	result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(err), Options: opts, RetryAfter: retryAfter, AccessToken: authAccessTokenForRequest(ctx, auth, opts.Headers), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq, stateOnly: stateOnly}
+ 	result.CredentialScope = isCredentialScopedError(err)
+ 	applyRequestScopedActionToResult(err, action, okAction, &result)
+ 	m.recordExecutionResult(context.WithoutCancel(ctx), result, auth, ephemeral)
+@@ -418,7 +418,7 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
+ 				recordCtx = context.WithoutCancel(recordCtx)
+ 			}
+ 			active := currentAuth()
+-			m.recordExecutionResult(recordCtx, Result{AuthID: active.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: true, CompletedResponse: sawCompleted && !sawIncomplete, Options: opts, startedAt: attemptStart, AccessToken: currentAccessToken(active), CredentialVersion: active.CredentialVersion, RegistrationEpoch: active.RegistrationEpoch, ExecutionSeq: executionSeq}, active, ephemeralResult)
++			m.recordExecutionResult(recordCtx, Result{AuthID: active.ID, CredentialFingerprint: refreshCredentialFingerprint(active), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: true, CompletedResponse: sawCompleted && !sawIncomplete, Options: opts, startedAt: attemptStart, AccessToken: currentAccessToken(active), CredentialVersion: active.CredentialVersion, RegistrationEpoch: active.RegistrationEpoch, ExecutionSeq: executionSeq}, active, ephemeralResult)
+ 		}
+ 		defer func() {
+ 			if failed || recordedSuccess || ctx == nil || (!sawCompleted && !sawIncomplete) {
+@@ -465,7 +465,7 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
+ 				warnLogUpstreamFailure(ctx, entry, provider, resultModel, active, time.Since(streamStart), chunk.Err)
  				rerr := resultErrorFromError(chunk.Err)
- 				action, okAction := matchRequestScopedErrorAction(auth, chunk.Err, m.runtimeConfigSnapshot())
--				result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: opts}
-+				result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: opts}
- 				applyRequestScopedActionToResult(action, okAction, &result)
- 				m.recordExecutionResult(ctx, result, auth, ephemeralResult)
- 			}
-@@ -197,7 +197,7 @@ func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, provider, re
+ 				action, okAction := matchRequestScopedErrorAction(active, chunk.Err, m.requestScopedErrorConfig(ctx))
+-				result := Result{AuthID: active.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: opts, AccessToken: currentAccessToken(active), CredentialVersion: active.CredentialVersion, RegistrationEpoch: active.RegistrationEpoch, ExecutionSeq: executionSeq}
++				result := Result{AuthID: active.ID, CredentialFingerprint: refreshCredentialFingerprint(active), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: opts, AccessToken: currentAccessToken(active), CredentialVersion: active.CredentialVersion, RegistrationEpoch: active.RegistrationEpoch, ExecutionSeq: executionSeq}
+ 				result.RetryAfter = retryAfterFromError(chunk.Err)
+ 				result.CredentialScope = isCredentialScopedError(chunk.Err)
+ 				applyRequestScopedActionToResult(chunk.Err, action, okAction, &result)
+@@ -1065,6 +1065,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
+ 		execCtx = syncMetadataSessionToContext(execCtx, execOpts.Metadata)
+ 		executionSeq := m.nextExecutionSeq()
+ 		accessToken := authAccessTokenForRequest(execCtx, auth, execOpts.Headers)
++		credentialFP := refreshCredentialFingerprint(auth)
+ 		var activeAuth *atomic.Pointer[Auth]
+ 		syncActiveAuth := func() {
+ 			if activeAuth == nil {
+@@ -1073,6 +1074,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
+ 			if currentAuth := activeAuth.Load(); currentAuth != nil && currentAuth != auth {
+ 				auth = currentAuth
+ 				accessToken = authAccessTokenForRequest(execCtx, auth, execOpts.Headers)
++				credentialFP = refreshCredentialFingerprint(auth)
  			}
  		}
- 		if !failed && (ephemeralResult || claudeOAuthRequestCancellation(ctx, auth, nil) == nil) {
--			m.recordExecutionResult(ctx, Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: true, Options: opts}, auth, ephemeralResult)
-+			m.recordExecutionResult(ctx, Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: true, Options: opts}, auth, ephemeralResult)
- 		}
- 	}()
- 	return &cliproxyexecutor.StreamResult{Headers: headers, Chunks: out}
-@@ -281,7 +281,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
- 		if errStream != nil {
+ 		authResolverFor := func(ptr *atomic.Pointer[Auth], fallback *Auth) func() *Auth {
+@@ -1193,6 +1195,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
+ 					execCtx = syncMetadataSessionToContext(execCtx, execOpts.Metadata)
+ 					executionSeq = m.nextExecutionSeq()
+ 					accessToken = authAccessTokenForRequest(execCtx, auth, execOpts.Headers)
++					credentialFP = refreshCredentialFingerprint(auth)
+ 					attemptCtx = startAttempt(execCtx)
+ 					startRetry := time.Now()
+ 					attemptStart = startRetry
+@@ -1231,7 +1234,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
+ 			recordAntigravityAttemptedModelFromAttempt(ctx, execCtx, provider, auth.ID, resultModel, errStream)
  			rerr := resultErrorFromError(errStream)
- 			action, okAction := matchRequestScopedErrorAction(auth, errStream, m.runtimeConfigSnapshot())
--			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts}
-+			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts}
+ 			action, okAction := matchRequestScopedErrorAction(auth, errStream, m.requestScopedErrorConfig(execCtx))
+-			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
++			result := Result{AuthID: auth.ID, CredentialFingerprint: credentialFP, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
  			result.RetryAfter = retryAfterFromError(errStream)
  			if isCredentialScopedError(errStream) {
  				result.CredentialScope = true
-@@ -367,7 +367,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
- 			action, okAction := matchRequestScopedErrorAction(auth, bootstrapErr, m.runtimeConfigSnapshot())
+@@ -1304,6 +1307,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
+ 					execCtx = syncMetadataSessionToContext(execCtx, execOpts.Metadata)
+ 					executionSeq = m.nextExecutionSeq()
+ 					accessToken = authAccessTokenForRequest(execCtx, auth, execOpts.Headers)
++					credentialFP = refreshCredentialFingerprint(auth)
+ 					attemptCtx = startAttempt(execCtx)
+ 					startRetry := time.Now()
+ 					attemptStart = startRetry
+@@ -1361,7 +1365,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
+ 			action, okAction := matchRequestScopedErrorAction(auth, bootstrapErr, m.requestScopedErrorConfig(execCtx))
  			if okAction {
  				rerr := resultErrorFromError(bootstrapErr)
--				result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts}
-+				result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts}
+-				result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
++				result := Result{AuthID: auth.ID, CredentialFingerprint: credentialFP, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
  				result.RetryAfter = retryAfterFromError(bootstrapErr)
  				if isCredentialScopedError(bootstrapErr) {
  					result.CredentialScope = true
-@@ -387,7 +387,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
+@@ -1402,7 +1406,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
  			}
- 			if isRequestInvalidError(bootstrapErr) {
+ 			if isTerminalRequestStopErrorForProvider(provider, bootstrapErr) || isTOSViolationErrorForProvider(provider, bootstrapErr) || (!isCredentialScopedError(bootstrapErr) && isRequestInvalidError(bootstrapErr)) || cliproxyexecutor.IsUpstreamWebsocketTurnError(bootstrapErr) {
  				rerr := resultErrorFromError(bootstrapErr)
--				result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts}
-+				result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts}
+-				result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
++				result := Result{AuthID: auth.ID, CredentialFingerprint: credentialFP, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
  				result.RetryAfter = retryAfterFromError(bootstrapErr)
  				if isCredentialScopedError(bootstrapErr) {
  					result.CredentialScope = true
-@@ -398,7 +398,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
+@@ -1419,7 +1423,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
  			}
  			if idx < len(execModels)-1 {
  				rerr := resultErrorFromError(bootstrapErr)
--				result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts}
-+				result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts}
+-				result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
++				result := Result{AuthID: auth.ID, CredentialFingerprint: credentialFP, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
  				result.RetryAfter = retryAfterFromError(bootstrapErr)
  				if isCredentialScopedError(bootstrapErr) {
  					result.CredentialScope = true
-@@ -413,7 +413,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
+@@ -1436,7 +1440,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
  				continue
  			}
  			rerr := resultErrorFromError(bootstrapErr)
--			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts}
-+			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts}
+-			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
++			result := Result{AuthID: auth.ID, CredentialFingerprint: credentialFP, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
  			result.RetryAfter = retryAfterFromError(bootstrapErr)
  			if isCredentialScopedError(bootstrapErr) {
  				result.CredentialScope = true
-@@ -431,7 +431,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
- 				upstreamErr = currentErr
+@@ -1466,7 +1470,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
+ 				syncPreferredUpstreamError(&upstreamErr, preRefreshStreamErr)
  			}
- 			warnLogUpstreamFailure(ctx, entry, provider, execModel, auth, time.Since(startStream), emptyErr)
--			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(emptyErr), Options: execOpts}
-+			result := Result{AuthID: auth.ID, CredentialFingerprint: refreshCredentialFingerprint(auth), Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(emptyErr), Options: execOpts}
- 			m.recordExecutionResult(ctx, result, auth, ephemeralResult)
+ 			warnLogUpstreamFailure(execCtx, entry, provider, execModel, auth, time.Since(startStream), emptyErr)
+-			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(emptyErr), Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
++			result := Result{AuthID: auth.ID, CredentialFingerprint: credentialFP, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(emptyErr), Options: execOpts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
+ 			m.recordExecutionResult(execCtx, result, auth, ephemeralResult)
  			if idx < len(execModels)-1 {
  				lastErr = emptyErr
 diff --git a/sdk/cliproxy/auth/conductor_unauthorized_refresh_test.go b/sdk/cliproxy/auth/conductor_unauthorized_refresh_test.go
-index 37451925..776bb18f 100644
+index 28740e9ab..545bfafb9 100644
 --- a/sdk/cliproxy/auth/conductor_unauthorized_refresh_test.go
 +++ b/sdk/cliproxy/auth/conductor_unauthorized_refresh_test.go
-@@ -2,9 +2,13 @@ package auth
+@@ -2,7 +2,9 @@ package auth
  
  import (
  	"context"
 +	"crypto/sha256"
-+	"errors"
+ 	"errors"
 +	"fmt"
  	"net/http"
- 	"sync"
- 	"testing"
-+	"time"
- 
- 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
- 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-@@ -138,6 +142,7 @@ func newUnauthorizedRefreshFixture(t *testing.T, refreshFail bool) (*Manager, *u
+ 	"os"
+ 	"path/filepath"
+@@ -194,6 +196,7 @@ func newUnauthorizedRefreshFixture(t *testing.T, refreshFail bool) (*Manager, *u
  	}
  
  	m := NewManager(nil, nil, nil)
@@ -4881,8 +4931,8 @@ index 37451925..776bb18f 100644
  	m.RegisterExecutor(executor)
  
  	reg := registry.GetGlobalRegistry()
-@@ -334,3 +339,472 @@ func TestManager_Execute_UnauthorizedRefreshThenRetryStillFailsFallsBackOnce(t *
- 		t.Fatalf("Execute calls = %v, want [primary, primary, backup]", got)
+@@ -1960,3 +1963,465 @@ func TestSanitizeRenewalMessageRedactsBareGoogleTokensAPIKeysAndPLT(t *testing.T
+ 		}
  	}
  }
 +
@@ -5058,13 +5108,6 @@ index 37451925..776bb18f 100644
 +				}
 +			})
 +		}
-+	}
-+}
-+func TestRefreshPersistenceUpdateReportsFailure(t *testing.T) {
-+	m, s, _, a := newRefreshPersistenceFixture(t)
-+	s.fail = true
-+	if _, err := m.Update(context.Background(), a); err == nil {
-+		t.Fatal("Update swallowed persistence failure")
 +	}
 +}
 +
@@ -5355,7 +5398,7 @@ index 37451925..776bb18f 100644
 +	t.Log("manual, duplicate manual, background and request-401: one exchange; new pair saved")
 +}
 diff --git a/sdk/cliproxy/auth/conductor_warn_logging_test.go b/sdk/cliproxy/auth/conductor_warn_logging_test.go
-index a769be4e..33199f54 100644
+index e22357024..f5a891764 100644
 --- a/sdk/cliproxy/auth/conductor_warn_logging_test.go
 +++ b/sdk/cliproxy/auth/conductor_warn_logging_test.go
 @@ -450,6 +450,7 @@ func TestWarnLogOnUpstreamFailure_401RefreshSuccess_DoesNotLogWarn(t *testing.T)
@@ -5367,18 +5410,18 @@ index a769be4e..33199f54 100644
  	auth := &Auth{
  		ID:         "auth-test-401-refresh",
 diff --git a/sdk/cliproxy/auth/cooldown_state.go b/sdk/cliproxy/auth/cooldown_state.go
-index 830a2e6e..51d7e8e8 100644
+index d4b4464a2..91729e183 100644
 --- a/sdk/cliproxy/auth/cooldown_state.go
 +++ b/sdk/cliproxy/auth/cooldown_state.go
-@@ -9,6 +9,7 @@ import (
+@@ -7,6 +7,7 @@ import (
+ 	"io/fs"
  	"os"
  	"path/filepath"
- 	"regexp"
 +	"runtime"
  	"sort"
  	"strings"
  	"sync"
-@@ -17,16 +18,18 @@ import (
+@@ -18,16 +19,18 @@ import (
  
  // CooldownStateRecord is a persisted runtime cooldown snapshot for one auth/model pair.
  type CooldownStateRecord struct {
@@ -5404,10 +5447,10 @@ index 830a2e6e..51d7e8e8 100644
 +	Quota             QuotaState              `json:"quota,omitempty"`
 +	LastError         *Error                  `json:"last_error,omitempty"`
 +	UpdatedAt         time.Time               `json:"updated_at"`
- }
- 
- // CooldownStateStore persists runtime cooldown state independently from auth tokens.
-@@ -217,6 +220,14 @@ func writeCooldownStateGroup(ctx context.Context, path string, records []Cooldow
+ 	// UpdatedAt dates the record for legacy stores. A wrapped record can have
+ 	// an account event without any execution of this model.
+ 	ModelExecutedAt time.Time                `json:"model_executed_at,omitzero"`
+@@ -304,6 +307,14 @@ func writeCooldownStateGroup(ctx context.Context, path string, records []Cooldow
  		_ = os.Remove(tmp)
  		return fmt.Errorf("write cooldown state temp file: %w", errWrite)
  	}
@@ -5422,7 +5465,7 @@ index 830a2e6e..51d7e8e8 100644
  	if errClose := tmpFile.Close(); errClose != nil {
  		_ = os.Remove(tmp)
  		return fmt.Errorf("close cooldown state temp file: %w", errClose)
-@@ -225,9 +236,30 @@ func writeCooldownStateGroup(ctx context.Context, path string, records []Cooldow
+@@ -312,9 +323,30 @@ func writeCooldownStateGroup(ctx context.Context, path string, records []Cooldow
  		_ = os.Remove(tmp)
  		return fmt.Errorf("replace cooldown state file: %w", errRename)
  	}
@@ -5454,10 +5497,10 @@ index 830a2e6e..51d7e8e8 100644
  	return s.removeStaleStateFiles(ctx, nil)
  }
 diff --git a/sdk/cliproxy/auth/cooldown_state_test.go b/sdk/cliproxy/auth/cooldown_state_test.go
-index 28bf417e..4858d585 100644
+index ec7dd3054..4b8853792 100644
 --- a/sdk/cliproxy/auth/cooldown_state_test.go
 +++ b/sdk/cliproxy/auth/cooldown_state_test.go
-@@ -615,3 +615,70 @@ func TestManagerResultSaveWaitsForCooldownStoreTransition(t *testing.T) {
+@@ -697,3 +697,70 @@ func TestManagerResultSaveWaitsForCooldownStoreTransition(t *testing.T) {
  		t.Fatalf("new store save count = %d, want 1", got)
  	}
  }
@@ -5530,10 +5573,10 @@ index 28bf417e..4858d585 100644
 +}
 diff --git a/sdk/cliproxy/auth/credential_refresh.go b/sdk/cliproxy/auth/credential_refresh.go
 new file mode 100644
-index 00000000..f75261ce
+index 000000000..582a38413
 --- /dev/null
 +++ b/sdk/cliproxy/auth/credential_refresh.go
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,148 @@
 +// 公开单卡刷新协调入口和脱敏调度状态，不把刷新成功当作推理成功。
 +package auth
 +
@@ -5579,9 +5622,8 @@ index 00000000..f75261ce
 +}
 +
 +func (m *Manager) beginCodexRefresh(ctx context.Context, auth *Auth, at time.Time) error {
-+	lock := m.authRefreshLock(auth.ID)
-+	lock.commitMu.Lock()
-+	defer lock.commitMu.Unlock()
++	releaseMutation := m.lockAuthMutation(auth.ID)
++	defer releaseMutation()
 +	m.configCooldownMu.Lock()
 +	defer m.configCooldownMu.Unlock()
 +	m.mu.Lock()
@@ -5685,7 +5727,7 @@ index 00000000..f75261ce
 +}
 diff --git a/sdk/cliproxy/auth/credential_refresh_test.go b/sdk/cliproxy/auth/credential_refresh_test.go
 new file mode 100644
-index 00000000..ae6a3c84
+index 000000000..ae6a3c842
 --- /dev/null
 +++ b/sdk/cliproxy/auth/credential_refresh_test.go
 @@ -0,0 +1,409 @@
@@ -6098,9 +6140,43 @@ index 00000000..ae6a3c84
 +		t.Fatal("successful access replayed unknown refresh")
 +	}
 +}
+diff --git a/sdk/cliproxy/auth/credential_rules.go b/sdk/cliproxy/auth/credential_rules.go
+index c3121767c..dcf877bd5 100644
+--- a/sdk/cliproxy/auth/credential_rules.go
++++ b/sdk/cliproxy/auth/credential_rules.go
+@@ -15,10 +15,27 @@ import (
+ 
+ // CredentialCooldowns captures independent model and account cooldown layers for persistence.
+ func CredentialCooldowns(auth *Auth, now time.Time, coolingDisabled bool) []CooldownStateRecord {
+-	if auth == nil || auth.ID == "" || auth.Disabled || auth.Status == StatusDisabled {
++	if auth == nil || auth.ID == "" {
+ 		return nil
+ 	}
+-	records := make([]CooldownStateRecord, 0, 1+len(auth.ModelStates))
++	records := make([]CooldownStateRecord, 0, 2+len(auth.ModelStates))
++	if !auth.refreshAttemptedAt.IsZero() && auth.refreshLastResult != "" {
++		state := &CredentialRefreshState{Credential: refreshCredentialFingerprint(auth), AttemptedAt: auth.refreshAttemptedAt, SuccessAt: auth.LastRefreshedAt, RetryAt: auth.NextRefreshAfter, Result: auth.refreshLastResult}
++		if auth.Provider == "codex" && auth.refreshSavePending && auth.refreshConsumedCredential != "" {
++			// Retain the replay guard against the old fingerprint until the new pair is saved on disk.
++			state.Credential = auth.refreshConsumedCredential
++			state.Result = "pending"
++			state.SuccessAt = time.Time{}
++			state.RetryAt = time.Time{}
++		}
++		records = append(records, CooldownStateRecord{Provider: auth.Provider, AuthID: auth.ID, AuthFile: cooldownAuthFile(auth), Model: "$credential_refresh", CredentialRefresh: state})
++	}
++	if accessFallbackBound(auth) {
++		records = append(records, CooldownStateRecord{Provider: auth.Provider, AuthID: auth.ID, AuthFile: cooldownAuthFile(auth), Model: "$access_token_fallback", AccessFallback: auth.AccessFallback.Clone()})
++	}
++	if auth.Disabled || auth.Status == StatusDisabled {
++		return records
++	}
+ 	if record, ok := authCooldownStateRecord(auth, now); ok && (!coolingDisabled || isForceCooldownRecordAt(record, now)) {
+ 		records = append(records, record)
+ 	}
 diff --git a/sdk/cliproxy/auth/error_scope.go b/sdk/cliproxy/auth/error_scope.go
 new file mode 100644
-index 00000000..eafe8d81
+index 000000000..eafe8d812
 --- /dev/null
 +++ b/sdk/cliproxy/auth/error_scope.go
 @@ -0,0 +1,27 @@
@@ -6133,7 +6209,7 @@ index 00000000..eafe8d81
 +}
 diff --git a/sdk/cliproxy/auth/error_scope_test.go b/sdk/cliproxy/auth/error_scope_test.go
 new file mode 100644
-index 00000000..19deb7b8
+index 000000000..19deb7b84
 --- /dev/null
 +++ b/sdk/cliproxy/auth/error_scope_test.go
 @@ -0,0 +1,35 @@
@@ -6174,7 +6250,7 @@ index 00000000..19deb7b8
 +}
 diff --git a/sdk/cliproxy/auth/quota_recovery.go b/sdk/cliproxy/auth/quota_recovery.go
 new file mode 100644
-index 00000000..024fa0c6
+index 000000000..ada40da95
 --- /dev/null
 +++ b/sdk/cliproxy/auth/quota_recovery.go
 @@ -0,0 +1,218 @@
@@ -6187,14 +6263,14 @@ index 00000000..024fa0c6
 +	"crypto/sha256"
 +	"encoding/hex"
 +	"encoding/json"
++	"github.com/MoeForge/moego/ojson"
 +	"reflect"
 +	"strings"
 +	"time"
 +
-+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-+	exec "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
-+	"github.com/tidwall/gjson"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
++	exec "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 +)
 +
 +type QuotaVerification struct {
@@ -6271,15 +6347,15 @@ index 00000000..024fa0c6
 +					continue
 +				}
 +				body := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-+				if !gjson.ValidBytes(body) {
++				if !ojson.ValidBytes(body) {
 +					continue
 +				}
-+				event := gjson.GetBytes(body, "type").String()
++				event := ojson.GetBytes(body, "type").String()
 +				if event == "error" || event == "response.failed" || event == "response.incomplete" {
 +					return QuotaVerification{Reason: "inference_failed"}
 +				}
 +				if event == "response.output_item.added" || event == "response.output_item.done" {
-+					kind := gjson.GetBytes(body, "item.type").String()
++					kind := ojson.GetBytes(body, "item.type").String()
 +					if kind != "message" && kind != "reasoning" {
 +						return QuotaVerification{Reason: "unexpected_output"}
 +					}
@@ -6287,9 +6363,9 @@ index 00000000..024fa0c6
 +				if strings.Contains(event, "function_call") || strings.Contains(event, "tool_call") {
 +					return QuotaVerification{Reason: "unexpected_output"}
 +				}
-+				if event == "response.completed" && gjson.GetBytes(body, "response.status").String() == "completed" {
++				if event == "response.completed" && ojson.GetBytes(body, "response.status").String() == "completed" {
 +					text := ""
-+					for _, item := range gjson.GetBytes(body, "response.output").Array() {
++					for _, item := range ojson.GetBytes(body, "response.output").Array() {
 +						if item.Get("type").String() == "reasoning" {
 +							continue
 +						}
@@ -6398,7 +6474,7 @@ index 00000000..024fa0c6
 +}
 diff --git a/sdk/cliproxy/auth/quota_recovery_test.go b/sdk/cliproxy/auth/quota_recovery_test.go
 new file mode 100644
-index 00000000..5786ee90
+index 000000000..b9b4c9e4d
 --- /dev/null
 +++ b/sdk/cliproxy/auth/quota_recovery_test.go
 @@ -0,0 +1,202 @@
@@ -6415,7 +6491,7 @@ index 00000000..5786ee90
 +	"testing"
 +	"time"
 +
-+	exec "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
++	exec "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 +)
 +
 +type quotaRecoveryExecutor struct {
@@ -6605,27 +6681,27 @@ index 00000000..5786ee90
 +	}
 +}
 diff --git a/sdk/cliproxy/auth/selector.go b/sdk/cliproxy/auth/selector.go
-index 657be237..3e402b10 100644
+index 8732a0500..e28b99a7e 100644
 --- a/sdk/cliproxy/auth/selector.go
 +++ b/sdk/cliproxy/auth/selector.go
-@@ -588,6 +588,12 @@ func isAuthBlockedForModel(auth *Auth, model string, now time.Time) (bool, block
+@@ -1225,6 +1225,12 @@ func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model str
  	if auth.Disabled || auth.Status == StatusDisabled {
  		return true, blockReasonDisabled, time.Time{}
  	}
-+	if accessFallbackBound(auth) {
-+		if !accessFallbackProven(auth, model, now) {
++	if auth.AccessFallback != nil && auth.AccessFallback.RefreshRejected && auth.Metadata[accessFallbackSetting] != nil {
++		if !accessFallbackBound(auth) || !accessFallbackProven(auth, model, now) {
 +			return true, blockReasonOther, time.Time{}
 +		}
 +		auth = withoutRefreshFailure(auth)
 +	}
- 	if auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
- 		return true, blockReasonCooldown, auth.Quota.NextRecoverAt
+ 	if codexRefreshMissingAccessForRequest(ctx, auth, clientHeaders...) {
+ 		return true, blockReasonOther, time.Time{}
  	}
 diff --git a/sdk/cliproxy/auth/types.go b/sdk/cliproxy/auth/types.go
-index 3bfcd3d1..68b0493e 100644
+index 519dd54bf..2e7445901 100644
 --- a/sdk/cliproxy/auth/types.go
 +++ b/sdk/cliproxy/auth/types.go
-@@ -45,6 +45,7 @@ func GetRequestInfo(ctx context.Context) *RequestInfo {
+@@ -55,6 +55,7 @@ func GetRequestInfo(ctx context.Context) *RequestInfo {
  
  // Auth encapsulates the runtime state and metadata associated with a single credential.
  type Auth struct {
@@ -6633,9 +6709,9 @@ index 3bfcd3d1..68b0493e 100644
  	// ID uniquely identifies the auth record across restarts.
  	ID string `json:"id"`
  	// RegistrationEpoch tracks monotonic registration cycles across unregister/re-register.
-@@ -100,8 +101,13 @@ type Auth struct {
- 	Success int64 `json:"-"`
- 	Failed  int64 `json:"-"`
+@@ -180,8 +181,13 @@ type Auth struct {
+ 	nonQuotaCooldownUntil        time.Time `json:"-"`
+ 	forceCooldownSeeded          bool      `json:"-"`
  
 -	recentRequests recentRequestRing `json:"-"`
 -	indexAssigned  bool              `json:"-"`
@@ -6646,41 +6722,14 @@ index 3bfcd3d1..68b0493e 100644
 +	refreshConsumedCredential string
 +	recentRequests            recentRequestRing `json:"-"`
 +	indexAssigned             bool              `json:"-"`
- }
- 
- const (
-@@ -289,6 +295,7 @@ func (a *Auth) Clone() *Auth {
+ 	// fileSnapshotPath and fileSnapshotDigest bind an unversioned file-synthesized
+ 	// Auth snapshot to the source file path and SHA-256 byte digest it observed.
+ 	// Cleared when committed to a Manager so runtime clones are not treated as
+@@ -538,6 +544,7 @@ func (a *Auth) Clone() *Auth {
  		return nil
  	}
  	copyAuth := *a
 +	copyAuth.AccessFallback = a.AccessFallback.Clone()
  	copyAuth.Quota = a.Quota.Clone()
- 	if len(a.Attributes) > 0 {
- 		copyAuth.Attributes = make(map[string]string, len(a.Attributes))
-diff --git a/sdk/cliproxy/service_models.go b/sdk/cliproxy/service_models.go
-index 553123b5..b7812d55 100644
---- a/sdk/cliproxy/service_models.go
-+++ b/sdk/cliproxy/service_models.go
-@@ -124,20 +124,8 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
- 			break
- 		}
- 
--		codexPlanType := ""
--		if a.Attributes != nil {
--			codexPlanType = strings.TrimSpace(a.Attributes["plan_type"])
--		}
--		switch strings.ToLower(codexPlanType) {
--		case "pro":
--			models = registry.GetCodexProModels()
--		case "plus":
--			models = registry.GetCodexPlusModels()
--		case "team", "business", "go":
--			models = registry.GetCodexTeamModels()
--		case "free":
--			models = registry.GetCodexFreeModels()
--		default:
-+		models = registry.GetCodexModelsForPlan(a.Attributes["plan_type"])
-+		if models == nil {
- 			models = registry.GetCodexProModels()
- 		}
- 		models = applyExcludedModels(models, excluded)
+ 	if a.LastError != nil {
+ 		copyAuth.LastError = a.LastError.Clone()
