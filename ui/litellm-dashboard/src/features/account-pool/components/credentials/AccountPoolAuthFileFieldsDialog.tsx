@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "@/lib/toast";
 import {
   getAccountPoolSettings,
@@ -175,21 +176,35 @@ export function AccountPoolAuthFileFieldsDialog({
               />
               {t("accountPool.credentialFields.changeOutboundProxy")}</label>
             <Label htmlFor="auth-template-proxy">{t("accountPool.credentialFields.credentialFileProxy")}</Label>
-            <select
-              id="auth-template-proxy"
-              className="h-9 w-full min-w-0 rounded-md border bg-background px-3"
+            <Select
               value={form.proxyProfileId}
               disabled={!form.applyProxy || profiles.isPending}
-              onChange={(event) => update({ proxyProfileId: event.target.value })}
+              items={[
+                { value: "", label: t("accountPool.credentialFields.useCardProxyClearTheFile") },
+                ...(missingProfile
+                  ? [{ value: form.proxyProfileId, label: t("accountPool.credentialFields.theOriginalProxyIsUnavailableSelect") }]
+                  : []),
+                ...(profiles.data ?? []).map((profile) => ({ value: profile.id, label: profile.name })),
+              ]}
+              onValueChange={(value) => update({ proxyProfileId: value ?? "" })}
             >
-              <option value="">{t("accountPool.credentialFields.useCardProxyClearTheFile")}</option>
-              {missingProfile && <option value={form.proxyProfileId}>{t("accountPool.credentialFields.theOriginalProxyIsUnavailableSelect")}</option>}
-              {(profiles.data ?? []).map((profile) => (
-                <option key={profile.id} value={profile.id}>
-                  {profile.name}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger id="auth-template-proxy" className="w-full min-w-0 bg-background">
+                <SelectValue placeholder={t("accountPool.credentialFields.useCardProxyClearTheFile")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">{t("accountPool.credentialFields.useCardProxyClearTheFile")}</SelectItem>
+                {missingProfile && (
+                  <SelectItem value={form.proxyProfileId}>
+                    {t("accountPool.credentialFields.theOriginalProxyIsUnavailableSelect")}
+                  </SelectItem>
+                )}
+                {(profiles.data ?? []).map((profile) => (
+                  <SelectItem key={profile.id} value={profile.id}>
+                    {profile.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {profiles.isError && (
               <p role="alert" className="text-sm text-destructive">
                 {t("accountPool.credentialFields.couldNotLoadProxiesCloseThis")}</p>

@@ -11,6 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { extractProxyErrorMessage } from "@/lib/http/client";
 import {
   actOnEmailBinding,
@@ -175,20 +176,27 @@ export function BindingPanel({
       {query.isError && <p role="alert">{t("accountPool.mailboxChange.couldNotLoadMailboxesCheckYour")}</p>}
       <section className="space-y-2">
         <Label htmlFor={`${id}-target`}>{t("accountPool.mailboxChange.availableMailboxes", { total: available.length })}</Label>
-        <select
-          id={`${id}-target`}
-          className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+        <Select
           value={target}
           disabled={busy || Boolean(pending)}
-          onChange={(e) => setTarget(e.target.value)}
+          items={[
+            { value: "", label: t("accountPool.mailboxChange.allocateAnUnusedMailbox") },
+            ...available.map((m) => ({ value: m.id, label: m.email })),
+          ]}
+          onValueChange={(value) => setTarget(value ?? "")}
         >
-          <option value="">{t("accountPool.mailboxChange.allocateAnUnusedMailbox")}</option>
-          {available.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.email}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger id={`${id}-target`} className="w-full bg-background">
+            <SelectValue placeholder={t("accountPool.mailboxChange.allocateAnUnusedMailbox")} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="">{t("accountPool.mailboxChange.allocateAnUnusedMailbox")}</SelectItem>
+            {available.map((m) => (
+              <SelectItem key={m.id} value={m.id}>
+                {m.email}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Button
           type="button"
           disabled={busy || Boolean(pending) || !available.length || environment.status !== "ready"}

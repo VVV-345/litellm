@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   getAutomationLoginScript,
   updateAutomationLoginScript,
@@ -235,22 +236,29 @@ export function AccountPoolLoginScriptSettings({
           {files.filter(({ path }) => isEntry(path)).length > 1 && (
             <div className="grid gap-2">
               <Label htmlFor={`${id}-oauth-script-entry`}>{t("entry", { count: files.length })}</Label>
-              <select
-                id={`${id}-oauth-script-entry`}
-                className="h-9 rounded-md border bg-background px-3 text-sm"
+              <Select
                 value={entrypoint}
                 disabled={disabled}
-                onChange={(event) => setEntrypoint(event.target.value)}
+                items={[
+                  { value: "", label: t("chooseEntry") },
+                  ...files.filter(({ path }) => isEntry(path)).map(({ path }) => ({ value: path, label: path })),
+                ]}
+                onValueChange={(value) => setEntrypoint(value ?? "")}
               >
-                <option value="">{t("chooseEntry")}</option>
-                {files
-                  .filter(({ path }) => isEntry(path))
-                  .map(({ path }) => (
-                    <option key={path} value={path}>
-                      {path}
-                    </option>
-                  ))}
-              </select>
+                <SelectTrigger id={`${id}-oauth-script-entry`} className="w-full bg-background">
+                  <SelectValue placeholder={t("chooseEntry")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="">{t("chooseEntry")}</SelectItem>
+                  {files
+                    .filter(({ path }) => isEntry(path))
+                    .map(({ path }) => (
+                      <SelectItem key={path} value={path}>
+                        {path}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
             </div>
           )}
           <Label htmlFor={`${id}-oauth-script-key`}>{t("publisherKey")}</Label>

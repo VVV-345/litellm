@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountPoolOnboardingPanel } from "./AccountPoolOnboardingPanel";
+import { chooseSelectOption } from "@/../tests/test-utils";
 
 const { get, post, put, toastError } = vi.hoisted(() => ({
   get: vi.fn(),
@@ -183,7 +184,7 @@ describe("onboarding workflows", () => {
     await user.click(screen.getByRole("button", { name: "清理已完成记录" }));
     expect(post).not.toHaveBeenCalled();
     const dialog = within(screen.getByRole("dialog"));
-    await user.selectOptions(dialog.getByLabelText("清理范围"), "before");
+    await chooseSelectOption(user, dialog.getByLabelText("清理范围"), "按完成时间清理");
     expect(dialog.getByRole("button", { name: "确认清理" })).toBeDisabled();
     fireEvent.change(dialog.getByLabelText("完成时间早于"), { target: { value: "2026-10-01T12:00" } });
     await user.click(dialog.getByRole("button", { name: "确认清理" }));
@@ -256,12 +257,13 @@ describe("onboarding workflows", () => {
     const user = userEvent.setup();
     mount();
     await user.click(screen.getByRole("tab", { name: "OAuth 上号" }));
-    expect(await screen.findByRole("option", { name: /Gemini/ })).toBeDisabled();
-    expect(screen.getByRole("option", { name: /Vertex/ })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("模型供应商"), { target: { value: "anthropic_claude" } });
-    fireEvent.change(screen.getByLabelText("邮箱类型"), { target: { value: "mail" } });
-    expect(screen.getByLabelText("模型供应商")).toHaveValue("anthropic_claude");
-    expect(screen.getByLabelText("邮箱类型")).toHaveValue("mail");
+    await user.click(await screen.findByLabelText("模型供应商"));
+    expect(await screen.findByRole("option", { name: /Gemini/ })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("option", { name: /Vertex/ })).toHaveAttribute("aria-disabled", "true");
+    await user.click(await screen.findByRole("option", { name: /Claude/ }));
+    await chooseSelectOption(user, screen.getByLabelText("邮箱类型"), "通用邮箱");
+    expect(screen.getByLabelText("模型供应商")).toHaveTextContent(/Claude/);
+    expect(screen.getByLabelText("邮箱类型")).toHaveTextContent("通用邮箱");
     expect(post).not.toHaveBeenCalled();
   });
 

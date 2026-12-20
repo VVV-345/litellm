@@ -409,31 +409,46 @@ export function AccountPoolOnboardingPanel({
               <div className="grid gap-4 md:grid-cols-3">
                 <div className="space-y-2">
                   <Label htmlFor="onboarding-supplier">{t("accountPool.onboarding.panel.supplierLabel")}</Label>
-                  <select
-                    id="onboarding-supplier"
-                    className="h-9 w-full rounded-md border bg-background px-3"
-                    disabled={busy || suppliersQuery.isPending || fileFormat === "sub2api"}
+                  <Select
                     value={supplier}
-                    onChange={(event) => {
-                      setSupplier(event.target.value as OnboardingImport["supplier"]);
-                      reset();
-                    }}
-                  >
-                    {(suppliersQuery.data ?? []).map((item) => (
-                      <option
-                        key={item.supplier}
-                        value={item.supplier}
-                        disabled={!item[source === "oauth" ? "oauth" : "auth_file"]}
-                      >
-                        {item.display_name}
-                        {item[source === "oauth" ? "oauth" : "auth_file"]
+                    disabled={busy || suppliersQuery.isPending || fileFormat === "sub2api"}
+                    items={(suppliersQuery.data ?? []).map((item) => ({
+                      value: item.supplier,
+                      label: `${item.display_name}${
+                        item[source === "oauth" ? "oauth" : "auth_file"]
                           ? ""
                           : t("accountPool.onboarding.panel.supplierUnsupportedSuffix", {
                               authentication: item.authentication,
-                            })}
-                      </option>
-                    ))}
-                  </select>
+                            })
+                      }`,
+                    }))}
+                    onValueChange={(value) => {
+                      if (value) {
+                        setSupplier(value as OnboardingImport["supplier"]);
+                        reset();
+                      }
+                    }}
+                  >
+                    <SelectTrigger id="onboarding-supplier" className="w-full bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(suppliersQuery.data ?? []).map((item) => (
+                        <SelectItem
+                          key={item.supplier}
+                          value={item.supplier}
+                          disabled={!item[source === "oauth" ? "oauth" : "auth_file"]}
+                        >
+                          {item.display_name}
+                          {item[source === "oauth" ? "oauth" : "auth_file"]
+                            ? ""
+                            : t("accountPool.onboarding.panel.supplierUnsupportedSuffix", {
+                                authentication: item.authentication,
+                              })}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <OnboardingProxySelector
                   optional={source === "auth_file"}
@@ -457,20 +472,30 @@ export function AccountPoolOnboardingPanel({
                 {source === "oauth" && (
                   <div className="space-y-2">
                     <Label htmlFor="onboarding-mailbox">{t("accountPool.onboarding.panel.mailboxTypeLabel")}</Label>
-                    <select
-                      id="onboarding-mailbox"
-                      className="h-9 w-full rounded-md border bg-background px-3"
-                      disabled={busy}
+                    <Select
                       value={mailbox}
-                      onChange={(event) => {
-                        setMailbox(event.target.value as typeof mailbox);
-                        reset();
+                      disabled={busy}
+                      items={[
+                        { value: "outlook", label: "Outlook / Hotmail" },
+                        { value: "gmail", label: "Gmail" },
+                        { value: "mail", label: t("accountPool.onboarding.panel.mailboxGeneric") },
+                      ]}
+                      onValueChange={(value) => {
+                        if (value) {
+                          setMailbox(value as typeof mailbox);
+                          reset();
+                        }
                       }}
                     >
-                      <option value="outlook">Outlook / Hotmail</option>
-                      <option value="gmail">Gmail</option>
-                      <option value="mail">{t("accountPool.onboarding.panel.mailboxGeneric")}</option>
-                    </select>
+                      <SelectTrigger id="onboarding-mailbox" className="w-full bg-background">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="outlook">Outlook / Hotmail</SelectItem>
+                        <SelectItem value="gmail">Gmail</SelectItem>
+                        <SelectItem value="mail">{t("accountPool.onboarding.panel.mailboxGeneric")}</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
                 )}
                 <div className="space-y-2">

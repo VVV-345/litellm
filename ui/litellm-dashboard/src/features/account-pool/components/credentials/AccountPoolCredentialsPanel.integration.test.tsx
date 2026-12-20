@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { toast } from "@/lib/toast";
+import { chooseSelectOption } from "@/../tests/test-utils";
 
 import { AccountPoolCredentialsPanel } from "./AccountPoolCredentialsPanel";
 import type { AccountPoolEnvironment } from "../../utils/AccountPoolTypes";
@@ -110,7 +111,7 @@ describe("AccountPoolCredentialsPanel", () => {
       </QueryClientProvider>,
     );
     await user.click(await screen.findByRole("button", { name: /Upload auth file/i }));
-    await user.selectOptions(screen.getByLabelText("Target card"), environment.id);
+    await chooseSelectOption(user, screen.getByLabelText("Target card"), new RegExp(environment.name));
     const file = new File(["fixture@example.test----password----JBSWY3DPEHPK3PXP"], "account.txt", {
       type: "text/plain",
     });
@@ -413,13 +414,15 @@ describe("AccountPoolCredentialsPanel", () => {
     await user.click(screen.getByRole("button", { name: /Upload auth file|上传认证文件/i }));
     const dialog = within(screen.getByRole("dialog"));
     const target = dialog.getByRole("combobox", { name: /Target card|目标卡片/i });
-    expect(target).toHaveValue("");
-    expect(dialog.getByRole("option", { name: /plus02/ })).toBeDisabled();
+    expect(target).toHaveTextContent(/Select target card|请选择目标卡片/i);
+    await user.click(target);
+    expect(await screen.findByRole("option", { name: /plus02/ })).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
     const file = new File(["{}"], "a-long-auth-file-name-that-must-stay-separate-from-the-button.json");
     await user.upload(dialog.getByLabelText(/^(Auth file|认证文件)$/i), file);
     expect(dialog.getByText(file.name)).toBeVisible();
     expect(dialog.getByRole("button", { name: /Upload auth file|上传认证文件/i })).toBeDisabled();
-    await user.selectOptions(target, emptyCard.id);
+    await chooseSelectOption(user, target, new RegExp(emptyCard.name));
     await user.click(dialog.getByRole("button", { name: /Upload auth file|上传认证文件/i }));
     expect(await dialog.findByRole("alert")).toHaveTextContent("该账号或凭证已绑定其他卡片");
     expect(uploadAuthFile).toHaveBeenCalledWith("token", emptyCard.id, file, false);
@@ -458,7 +461,7 @@ describe("AccountPoolCredentialsPanel", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索认证文件" }), { target: { value: "account-3@" } });
     expect(screen.getByText("file-3.json")).toBeVisible();
     expect(screen.queryByText("file-20.json")).not.toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText("认证状态筛选"), "disabled");
+    await chooseSelectOption(user, screen.getByLabelText("认证状态筛选"), /已停用|已禁用|停用|禁用/);
     expect(screen.getByText("没有匹配的认证文件")).toBeVisible();
   });
 

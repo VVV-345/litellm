@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { extractProxyErrorMessage } from "@/lib/http/client";
 
 import { formatDateTime } from "../../utils/AccountPoolFormatters";
@@ -187,19 +188,29 @@ export const AccountPoolCredentialsPanel = ({
         </div>
         <div className="grid gap-1">
           <Label htmlFor="credential-state">{t("accountPool.credentialTable.filterByCredentialStatus")}</Label>
-          <select
-            id="credential-state"
-            className="h-9 rounded-md border bg-background px-3 text-sm"
+          <Select
             value={stateFilter}
-            onChange={(event) => {
-              setStateFilter(event.target.value);
-              setPage(1);
+            items={[
+              { value: "all", label: t("accountPool.status.all") },
+              { value: "enabled", label: t("accountPool.quotas.enabled") },
+              { value: "disabled", label: t("accountPool.status.disabled") },
+            ]}
+            onValueChange={(value) => {
+              if (value) {
+                setStateFilter(value);
+                setPage(1);
+              }
             }}
           >
-            <option value="all">{t("accountPool.status.all")}</option>
-            <option value="enabled">{t("accountPool.quotas.enabled")}</option>
-            <option value="disabled">{t("accountPool.status.disabled")}</option>
-          </select>
+            <SelectTrigger id="credential-state" className="min-w-28 bg-background">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t("accountPool.status.all")}</SelectItem>
+              <SelectItem value="enabled">{t("accountPool.quotas.enabled")}</SelectItem>
+              <SelectItem value="disabled">{t("accountPool.status.disabled")}</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <Button
           type="button"
@@ -413,33 +424,46 @@ export const AccountPoolCredentialsPanel = ({
                 </p>
               ) : (
                 <>
-                  <select
-                    id="account-pool-auth-target"
-                    className="h-9 w-full min-w-0 rounded-md border bg-background px-3 text-sm"
+                  <Select
                     value={uploadCardId}
                     disabled={replaceCredential !== null || uploadMutation.isPending}
-                    onChange={(event) => setUploadCardId(event.target.value)}
+                    items={[
+                      { value: "", label: t("accountPool.credentials.selectTarget") },
+                      ...environments
+                        .filter((environment) => environment.channel === "cliproxyapi")
+                        .map((environment) => ({
+                          value: environment.id,
+                          label: `${environment.name} · ${t(`accountPool.supplier.${accountPoolFamilyKind(environment)}`)}${
+                            credentials.some((credential) => credential.card_id === environment.id)
+                              ? ` · ${t("accountPool.credentials.bound")}`
+                              : ""
+                          }`,
+                        })),
+                    ]}
+                    onValueChange={(value) => setUploadCardId(value ?? "")}
                   >
-                    <option value="" disabled>
-                      {t("accountPool.credentials.selectTarget")}
-                    </option>
-                    {environments
-                      .filter((environment) => environment.channel === "cliproxyapi")
-                      .map((environment) => (
-                        <option
-                          key={environment.id}
-                          value={environment.id}
-                          disabled={
-                            replaceCredential === null && !uploadTargets.some((target) => target.id === environment.id)
-                          }
-                        >
-                          {environment.name} · {t(`accountPool.supplier.${accountPoolFamilyKind(environment)}`)}
-                          {credentials.some((credential) => credential.card_id === environment.id)
-                            ? ` · ${t("accountPool.credentials.bound")}`
-                            : ""}
-                        </option>
-                      ))}
-                  </select>
+                    <SelectTrigger id="account-pool-auth-target" className="w-full min-w-0 bg-background">
+                      <SelectValue placeholder={t("accountPool.credentials.selectTarget")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {environments
+                        .filter((environment) => environment.channel === "cliproxyapi")
+                        .map((environment) => (
+                          <SelectItem
+                            key={environment.id}
+                            value={environment.id}
+                            disabled={
+                              replaceCredential === null && !uploadTargets.some((target) => target.id === environment.id)
+                            }
+                          >
+                            {environment.name} · {t(`accountPool.supplier.${accountPoolFamilyKind(environment)}`)}
+                            {credentials.some((credential) => credential.card_id === environment.id)
+                              ? ` · ${t("accountPool.credentials.bound")}`
+                              : ""}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
                 </>
               )}
               {replaceCredential === null && (

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "@/lib/toast";
 import { AccountPoolAuthorizationPanel } from "../credentials/AccountPoolAuthorizationPanel";
 import {
@@ -175,21 +176,30 @@ export function AccountPoolOnboardingTasks({
                 pages,
               })}
             </span>
-            <select
-              aria-label={t("accountPool.onboarding.tasks.pageSizeAria")}
-              className="rounded-md border bg-background p-1"
-              value={pageSize}
-              onChange={(event) => {
-                setPageSize(Number(event.target.value));
-                setPage(1);
+            <Select
+              value={String(pageSize)}
+              items={[10, 25, 50, 100].map((size) => ({
+                value: String(size),
+                label: t("accountPool.onboarding.tasks.pageSizeOption", { size }),
+              }))}
+              onValueChange={(value) => {
+                if (value) {
+                  setPageSize(Number(value));
+                  setPage(1);
+                }
               }}
             >
-              {[10, 25, 50, 100].map((size) => (
-                <option key={size} value={size}>
-                  {t("accountPool.onboarding.tasks.pageSizeOption", { size })}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger size="sm" aria-label={t("accountPool.onboarding.tasks.pageSizeAria")} className="min-w-24 bg-background">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[10, 25, 50, 100].map((size) => (
+                  <SelectItem key={size} value={String(size)}>
+                    {t("accountPool.onboarding.tasks.pageSizeOption", { size })}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Button variant="outline" size="sm" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>
               {t("accountPool.onboarding.tasks.prevPage")}
             </Button>

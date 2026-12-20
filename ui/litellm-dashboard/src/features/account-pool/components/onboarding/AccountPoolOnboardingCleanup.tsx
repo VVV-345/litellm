@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "@/lib/toast";
 import { cleanupOnboarding, type OnboardingImport } from "../../api/AccountPoolOnboardingApi";
 
@@ -70,16 +71,25 @@ export function AccountPoolOnboardingCleanup({
           </DialogHeader>
           <div className="grid gap-3">
             <Label htmlFor="onboarding-cleanup-range">{t("accountPool.onboarding.cleanup.rangeLabel")}</Label>
-            <select
-              id="onboarding-cleanup-range"
-              className="h-9 w-full min-w-0 rounded-md border bg-background px-3"
-              disabled={clear.isPending}
+            <Select
               value={range}
-              onChange={(event) => setRange(event.target.value)}
+              disabled={clear.isPending}
+              items={[
+                { value: "all", label: t("accountPool.onboarding.cleanup.rangeAll") },
+                { value: "before", label: t("accountPool.onboarding.cleanup.rangeBefore") },
+              ]}
+              onValueChange={(value) => {
+                if (value) setRange(value);
+              }}
             >
-              <option value="all">{t("accountPool.onboarding.cleanup.rangeAll")}</option>
-              <option value="before">{t("accountPool.onboarding.cleanup.rangeBefore")}</option>
-            </select>
+              <SelectTrigger id="onboarding-cleanup-range" className="w-full min-w-0 bg-background">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t("accountPool.onboarding.cleanup.rangeAll")}</SelectItem>
+                <SelectItem value="before">{t("accountPool.onboarding.cleanup.rangeBefore")}</SelectItem>
+              </SelectContent>
+            </Select>
             {range === "before" && (
               <>
                 <Label htmlFor="onboarding-cleanup-before">{t("accountPool.onboarding.cleanup.beforeLabel")}</Label>
