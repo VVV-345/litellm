@@ -216,12 +216,14 @@ describe("SpendLogsTable", () => {
     });
   });
 
-  it("reserves trailing padding on the account filter select so labels do not overlap the chevron", () => {
+  it("renders the account filter inside a SearchSelect input group so labels do not overlap the chevron", () => {
     renderAs("Admin");
 
     const select = screen.getByRole("combobox", { name: "账号筛选" });
-    expect(select).toHaveClass("pr-9");
-    expect(select).not.toHaveClass("px-3");
+    const group = select.closest('[data-slot="input-group"]');
+    expect(group).toBeInTheDocument();
+    expect(group?.querySelector('[data-slot="input-group-addon"]')).toBeInTheDocument();
+    expect(select).toHaveClass("min-w-0", "flex-1");
   });
 });
 
