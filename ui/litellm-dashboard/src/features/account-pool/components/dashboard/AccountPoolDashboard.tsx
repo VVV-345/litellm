@@ -55,7 +55,7 @@ interface AccountPoolDashboardProps {
   onRefreshStorage?: () => void;
 }
 
-const formatInteger = (value: number): string => new Intl.NumberFormat("zh-CN").format(value);
+const formatInteger = (value: number, locale: string): string => new Intl.NumberFormat(locale).format(value);
 const proxyFilterDisplay = (
   proxy: AccountPoolDashboardFilters["proxy"],
   labels: { defaultGateway: string; profile: string; all: string },
@@ -200,7 +200,7 @@ export const AccountPoolDashboard = ({
           },
           {
             label: t("accountPool.dashboard.cards"),
-            value: `${formatInteger(summary.enabledCards)} / ${formatInteger(summary.totalCards)}`,
+            value: `${formatInteger(summary.enabledCards, i18n.language)} / ${formatInteger(summary.totalCards, i18n.language)}`,
             icon: Layers3,
           },
         ].map(({ label, value, icon: Icon, period }) => (

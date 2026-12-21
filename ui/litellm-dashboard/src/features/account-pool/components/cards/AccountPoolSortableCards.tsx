@@ -124,7 +124,9 @@ export function AccountPoolSortableCards<T extends { id: string; name: string }>
 
   return (
     <div className="grid gap-2">
-      <p className="text-xs text-muted-foreground">{t("accountPool.dashboard.reorderHint")}</p>
+      {visible.length > 1 && (
+        <p className="text-xs text-muted-foreground">{t("accountPool.dashboard.reorderHint")}</p>
+      )}
       {storageFailed && (
         <p role="status" className="text-xs text-destructive">
           {t("accountPool.dashboard.orderNotSaved")}

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AccountPoolDashboard } from "./AccountPoolDashboard";
 import type { AccountPoolQuotaRefreshStatus } from "../../api/AccountPoolManagementApi";
+import type { AccountPoolEnvironment } from "../../utils/AccountPoolTypes";
 
 const render = (ui: ReactNode) =>
   testingRender(
@@ -23,7 +24,58 @@ const refreshStatus: AccountPoolQuotaRefreshStatus = {
   last_failed_count: 0,
 };
 
+const fixtureEnvironment = (
+  id: string,
+  name: string,
+  status: AccountPoolEnvironment["status"],
+  enabled = true,
+): AccountPoolEnvironment =>
+  ({
+    id,
+    name,
+    supplier: "openai_codex",
+    provider_family: null,
+    status,
+    enabled,
+    manual_cooldown: status === "cooling_down",
+    configuration_pending: false,
+    proxy_mode: "default_gateway",
+    proxy_profile_id: null,
+    enabled_models: ["gpt-5"],
+  }) as unknown as AccountPoolEnvironment;
+
 describe("AccountPoolDashboard", () => {
+  it("filters a mixed set of ready, cooling, error, and awaiting cards", async () => {
+    const user = userEvent.setup();
+    const environments = [
+      fixtureEnvironment("ready", "正常卡片", "ready"),
+      fixtureEnvironment("cooling", "冷却卡片", "cooling_down"),
+      fixtureEnvironment("error", "异常卡片", "error"),
+      fixtureEnvironment("awaiting", "待授权卡片", "awaiting_authorization", false),
+    ];
+
+    render(
+      <AccountPoolDashboard
+        environments={environments}
+        statsByCard={new Map()}
+        statsLoading={false}
+        renderCard={(environment) => <span>{environment.name}</span>}
+        quotaRefreshStatus={refreshStatus}
+        onRefreshQuotas={vi.fn()}
+        refreshingQuotas={false}
+      />,
+    );
+
+    expect(screen.getByText("正常卡片")).toBeInTheDocument();
+    await user.click(screen.getByRole("combobox", { name: /运行状态/ }));
+    await user.click(await screen.findByRole("option", { name: /冷却中/ }));
+
+    expect(screen.getByText("冷却卡片")).toBeInTheDocument();
+    expect(screen.queryByText("正常卡片")).not.toBeInTheDocument();
+    expect(screen.queryByText("异常卡片")).not.toBeInTheDocument();
+    expect(screen.queryByText("待授权卡片")).not.toBeInTheDocument();
+  });
+
   it("reports failed statistics reads without hiding quota controls", () => {
     render(
       <AccountPoolDashboard

@@ -32,7 +32,7 @@ const AccountPoolOnboardingPanel = dynamic(loadAccountPoolOnboardingPanel, { loa
 const AccountPoolPluginsPanel = dynamic(loadAccountPoolPluginsPanel, { loading: ModuleLoading });
 const ProxyManagerPanel = dynamic(loadProxyManagerPanel, { loading: ModuleLoading });
 
-import { Boxes, KeyRound, ListChecks, RefreshCw } from "lucide-react";
+import { Boxes, KeyRound, ListChecks, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DeferredTabPanel } from "@/components/shared/DeferredTabPanel";
 import { schedulePreloads } from "@/lib/progressivePreload";
@@ -119,8 +119,8 @@ export default function AccountPoolPage() {
   const selectedTab = tabSelection?.query === requestedTab ? tabSelection.value : requestedTab;
   const activeTab = POOL_TABS.includes(selectedTab) ? selectedTab : "dashboard";
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<string>>(() => new Set([activeTab]));
-  if (!visitedTabs.has(activeTab)) setVisitedTabs(new Set([...visitedTabs, activeTab]));
   const setActiveTab = (value: string) => {
+    setVisitedTabs((current) => (current.has(value) ? current : new Set([...current, value])));
     setTabSelection({ query: requestedTab, value });
   };
   const openAutomation = (environmentId?: string) => {
@@ -418,9 +418,13 @@ export default function AccountPoolPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <Button type="button" size="sm" onClick={() => openCreateDialog()}>
+              <Plus aria-hidden="true" />
+              {t("accountPool.providers.create")}
+            </Button>
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="icon-sm"
               onClick={() => {
                 void environmentsQuery.refetch();
@@ -436,42 +440,42 @@ export default function AccountPoolPage() {
         </div>
 
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="h-auto group-data-horizontal/tabs:h-auto w-full flex-wrap justify-start gap-2 rounded-xl border bg-muted/30 p-2 max-sm:flex-nowrap max-sm:overflow-x-auto">
+          <TabsList className="h-auto group-data-horizontal/tabs:h-auto w-full flex-wrap justify-start gap-1.5 rounded-xl border bg-muted/30 p-1.5 max-sm:flex-nowrap max-sm:overflow-x-auto">
             <TabsTrigger
               value="dashboard"
-              className="h-auto flex-none rounded-lg border-border bg-background px-4 py-2 data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
+              className="h-auto flex-none rounded-lg border-border bg-background px-3 py-1.5 text-sm data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
             >
               {t("accountPool.tabs.dashboard")}
             </TabsTrigger>
             <TabsTrigger
               value="providers"
-              className="h-auto flex-none rounded-lg border-border bg-background px-4 py-2 data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
+              className="h-auto flex-none rounded-lg border-border bg-background px-3 py-1.5 text-sm data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
             >
               {t("accountPool.pageSections.providersAndOAuth")}
             </TabsTrigger>
 
             <TabsTrigger
               value="credentials"
-              className="h-auto flex-none rounded-lg border-border bg-background px-4 py-2 data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
+              className="h-auto flex-none rounded-lg border-border bg-background px-3 py-1.5 text-sm data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
             >
               {t("accountPool.tabs.credentials")}
             </TabsTrigger>
             <TabsTrigger
               value="onboarding"
-              className="h-auto flex-none rounded-lg border-border bg-background px-4 py-2 data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
+              className="h-auto flex-none rounded-lg border-border bg-background px-3 py-1.5 text-sm data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
             >
               {t("accountPool.pageSections.automatedOnboarding")}
             </TabsTrigger>
 
             <TabsTrigger
               value="proxy-layer"
-              className="h-auto flex-none rounded-lg border-border bg-background px-4 py-2 data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
+              className="h-auto flex-none rounded-lg border-border bg-background px-3 py-1.5 text-sm data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
             >
               {t("accountPool.tabs.proxyLayer")}
             </TabsTrigger>
             <TabsTrigger
               value="settings-overview"
-              className="h-auto flex-none rounded-lg border-border bg-background px-4 py-2 data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
+              className="h-auto flex-none rounded-lg border-border bg-background px-3 py-1.5 text-sm data-active:border-blue-300 data-active:bg-blue-50 data-active:text-blue-900 dark:data-active:border-blue-700 dark:data-active:bg-blue-950/40 dark:data-active:text-blue-200"
             >
               {t("accountPool.pageSections.settingsOverview")}
             </TabsTrigger>

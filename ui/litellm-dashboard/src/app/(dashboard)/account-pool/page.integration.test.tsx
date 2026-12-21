@@ -269,8 +269,9 @@ describe("account card local configuration", () => {
     await user.click(await screen.findByRole("button", { name: `自动化授权 ${environment.name}` }));
     expect(screen.getByRole("tab", { name: "自动化上号", selected: true })).toBeVisible();
     expect(screen.getByRole("tab", { name: "2FA / OAuth 授权", selected: true })).toBeVisible();
-    await screen.findByRole("option", { name: environment.name });
-    expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveValue(environment.id);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "空白 Codex 卡片" })).toHaveTextContent(environment.name),
+    );
     expect(screen.getByRole("textbox", { name: "单账号资料" })).toHaveValue("");
   });
 
