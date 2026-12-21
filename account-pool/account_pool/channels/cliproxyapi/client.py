@@ -170,6 +170,19 @@ from account_pool.channels.cliproxyapi.transport import CLIProxyTransport
 from account_pool.channels.cliproxyapi.transport import JSONValue as JSONValue
 
 
+def _normalize_runtime_config(value: JsonValue) -> JsonValue:
+    """忽略 CLIProxyAPI v8 启动自动写入的实例标识 server.server-id，其余配置项保持严格校验。"""
+    if not isinstance(value, dict):
+        return value
+    server: Final = value.get("server")
+    if not isinstance(server, dict) or "server-id" not in server:
+        return value
+    remaining_server: Final = {key: item for key, item in server.items() if key != "server-id"}
+    if remaining_server:
+        return {**value, "server": remaining_server}
+    return {key: item for key, item in value.items() if key != "server"}
+
+
 class HttpCLIProxyClient:
     def __init__(
         self,
@@ -929,8 +942,9 @@ class HttpCLIProxyClient:
             "codex_cli_only", "codex_cli_only_allow_app_server", "fingerprint_profile", "cloak_mode",
             "rebuild_mid_system_message",
         )
+        parsed_config: Final = TypeAdapter(JsonValue).validate_python(yaml.safe_load(await self.get_config_yaml(record)))
         state: Final[dict[str, JsonValue]] = {
-            "config": TypeAdapter(JsonValue).validate_python(yaml.safe_load(await self.get_config_yaml(record))),
+            "config": _normalize_runtime_config(parsed_config),
             "credential": [] if identity is None else list(identity.fingerprints),
             "auth_settings": {} if selected is None else {
                 section: {key: value for key, value in source.items() if key in fields}

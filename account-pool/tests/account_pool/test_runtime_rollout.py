@@ -327,3 +327,47 @@ async def test_runtime_inventory_distinguishes_current_missing_and_failed_withou
     report = await runtime_inventory(environments, checkpoints, runtime)
     assert report.cards[0].status == "maintenance" and report.cards[0].phase == "failed"
     assert checkpoints.phases == [] and runtime.events == []
+
+
+@pytest.mark.parametrize(
+    ("before_yaml", "after_yaml", "same"),
+    [
+        (
+            "proxy-url: ''\nrequest-retry: 0\n",
+            "proxy-url: ''\nrequest-retry: 0\nserver:\n  server-id: 1e1d0f23-bc77-4e05-98c0-c133fdd67e28\n",
+            True,
+        ),
+        (
+            "proxy-url: ''\nserver:\n  server-id: 1e1d0f23-bc77-4e05-98c0-c133fdd67e28\n  port: 8317\n",
+            "proxy-url: ''\nserver:\n  server-id: 9b2c4e10-1234-4a56-8bcd-000000000001\n  port: 8317\n",
+            True,
+        ),
+        (
+            "proxy-url: ''\nrequest-retry: 0\n",
+            "proxy-url: ''\nrequest-retry: 0\nserver:\n  server-id: 1e1d0f23-bc77-4e05-98c0-c133fdd67e28\n  port: 9000\n",
+            False,
+        ),
+    ],
+)
+async def test_runtime_state_digest_ignores_v8_server_id_only(before_yaml: str, after_yaml: str, same: bool):
+    import httpx
+    from account_pool.channels.cliproxyapi.client import HttpCLIProxyClient
+    from account_pool.shared.secrets import EnvironmentSecretDeriver
+
+    record = _record()
+    config_text = [before_yaml]
+
+    def respond(request):
+        path = request.url.path
+        if path.endswith("config.yaml"):
+            return httpx.Response(200, text=config_text[0])
+        if path.endswith("download"):
+            return httpx.Response(200, json={"refresh_token": "fixture-refresh", "account_id": "fixture-account"})
+        return httpx.Response(200, json={"files": [{"name": record.auth_file_name, "type": "codex", "disabled": True}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = HttpCLIProxyClient(EnvironmentSecretDeriver("s" * 32), client=http)
+        before_digest = await client.runtime_state_digest(record, require_unique=False)
+        config_text[0] = after_yaml
+        after_digest = await client.runtime_state_digest(record, require_unique=True)
+        assert (after_digest == before_digest) is same
