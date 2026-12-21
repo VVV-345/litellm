@@ -104,19 +104,25 @@ Clash 在宿主机上时设置 `ACCOUNT_POOL_PROXY_GATEWAY_HOST=host.docker.inte
 受控浏览器只接受完整 digest，不接受 tag。先在 Actions 的 worker 发布结果中复制 digest，再写入 `ACCOUNT_POOL_OAUTH_BROWSER_IMAGE`；未完成远程镜像和真实 Docker 验收前保持留空
 首次启用前，需要在 GitHub 的三个 GHCR 包设置中进入 `Package settings` -> `Manage Actions access`，添加仓库 `VVV-345/litellm` 并授予 `Admin`。三个包分别是 `litellm`、`account-pool-manager` 和 `account-pool-browser-worker`。这是一次性设置，授权后 Actions 使用短期 `GITHUB_TOKEN` 发布和清理旧版本，不需要创建或保存个人访问令牌
 
-发布完成后使用 `python3 releasectl.py deploy 新提交前10位` 更新。部署后台会先备份当前运行的配套镜像，备份成功后才替换业务容器；已有完整备份会跳过，切换失败会尝试恢复原版本
-
-首次启用需要先启动独立的 `release-worker`。配置、首次接管、备份删除和代码回退步骤见 [项目版本管理](RELEASES.md)。界面入口在“号池 / 版本管理”，应用只使用本机备份归档
-
-日常更新不要直接执行 `docker compose pull && docker compose up -d`，这会绕过自动备份，并可能覆盖页面选定的运行版本。GitHub 保留最近 20 个镜像版本，本机备份归档独立保留，远程镜像清理不会删除归档
+发布完成后，**当前日常更新不再要求先做镜像或数据库备份**，可直接只替换两个业务容器，验收通过后再删除旧镜像（**绝不能加 `-v` 删除数据卷，也不要修改 `.env` 里的 `ACCOUNT_POOL_SECRET_SEED` 和数据库密码**）：
 
 ```bash
-python3 releasectl.py status         # 运行版本、备份和最近任务
-python3 releasectl.py deploy 新提交前10位
-python3 releasectl.py apply 备份ID   # 旧页面没有入口时恢复归档
+# 1. 先记录旧镜像引用，再把 .env 中的 DEPLOY_TAG 改成新提交前 10 位（例如 eddfde1372）
+docker compose pull litellm account-pool
+docker compose up -d --no-deps litellm account-pool
+
+# 2. 验证健康接口、后台页面及一次真实模型调用正常
+curl http://127.0.0.1:8091/health
+curl http://127.0.0.1:4000/health/liveliness
+
+# 3. 确认正常后再删旧镜像（不要执行 docker compose down -v 或带 --volumes 的清理）
+docker image rm <旧_litellm_镜像引用> <旧_manager_镜像引用>
+# 或：docker image prune -f
 
 docker compose logs -f account-pool # 查看 Manager 日志
 ```
+
+> 说明：如仍通过 `release-worker` / `python3 releasectl.py deploy 新提交前10位` 更新，发布器代码本身仍会执行备份与兼容性检查。需要保留本地备份归档与恢复能力时，见 [项目版本管理](RELEASES.md) 与 [统一更新手册](UPDATE_RUNBOOK.md)。GitHub 保留最近 20 个镜像版本；删掉旧镜像后若需回退，仍可从 GHCR 重拉保留窗口内的旧标签。
 
 ## 数据在哪
 

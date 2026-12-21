@@ -4,7 +4,47 @@
 
 **适用范围：** LiteLLM、号池 Manager、独立 release-worker、受控浏览器 worker，以及 CLIProxyAPI / LiteLLM 上游源码更新。它们不是同一个更新操作
 
-**完成标准：** 正确提交的镜像已经发布；凭据和配置有效；备份可验证；兼容性检查通过；实际运行镜像符合目标；健康、鉴权、账号网络正常。镜像构建成功、拉取成功、HTTP 200 均不能单独代表发布完成
+**完成标准：** 正确提交的镜像已经发布；凭据和配置有效；架构匹配；实际运行镜像符合目标；健康、鉴权、账号网络和至少一次真实调用正常。镜像构建成功、拉取成功、HTTP 200 均不能单独代表发布完成
+
+> **2026-12-21 更新策略调整（无备份直接替换）：** 经确认，日常业务升级不再要求提前生成镜像归档或数据库快照备份；直接拉取新版本镜像并替换 `litellm`、`account-pool` 容器，验收通过后再删除旧镜像。**绝不能删除数据卷（`postgres_data`、`account_pool_db`、`account_pool_data`、`account_pool_full_logs`）或修改 `.env` 中的加密/数据库密钥。**
+>
+> 注意：本手册调整不会自动修改 `release-worker` / `releasectl.py` 代码里的备份与兼容门禁；走「无备份直接更新」时请直接按下面 **第 0.1 节** 的 `docker compose` 流程操作，若仍使用 `releasectl.py deploy`，发布器仍会按代码逻辑执行备份。
+
+## 0.1 简化流程：无备份直接更新并删除旧镜像
+
+先确认目标架构与当前运行状态（本次示例 `eddfde1372` 为 **`linux/arm64`**，仅适用于 `aarch64` 服务器）：
+
+```bash
+hostname && uname -m
+sudo -n docker ps --format '{{.Names}} | {{.Image}} | {{.Status}}'
+# 记录旧业务镜像引用，等新版本验收通过后再删除
+```
+
+在服务器实际部署目录（下例沿用 `/opt/zlia-pool/litellm-migration/runtime`，换机请以实际路径为准）执行：
+
+```bash
+cd /opt/zlia-pool/litellm-migration/runtime
+# 1. 只修改 .env 中的 DEPLOY_TAG 为新提交前 10 位（保留所有密钥、密码与数据卷配置）
+# 2. 只拉取并重建两个业务容器，不要加 -v，也不要动 db / account-pool-db / socket-proxy
+sudo -n docker compose pull litellm account-pool
+sudo -n docker compose up -d --no-deps litellm account-pool
+```
+
+确认新版本正常后再清理旧镜像：
+
+```bash
+# 健康检查（按实际容器名调整）
+sudo -n docker exec litellm-migration-litellm-1 python -c \
+  'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:4000/health/liveliness", timeout=10).status)'
+sudo -n docker exec litellm-migration-account-pool-1 python -c \
+  'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:8091/health", timeout=10).status)'
+
+# 确认网页与真实调用正常后，删除不再使用的旧镜像（不要加 --volumes）
+sudo -n docker image rm <旧_litellm_镜像引用> <旧_manager_镜像引用>
+# 或清理悬空镜像：sudo -n docker image prune -f
+```
+
+如需把旧账号卡片的 CLIProxyAPI 容器也切到新版，仍须在「号池 / 版本管理 / 卡片 CPA 镜像」里单独核实并执行逐卡切换；只更新 `litellm` 与 `account-pool` 不会自动替换已有卡片容器。若新版本出现问题，可在 GHCR 保留窗口（最近 20 个版本）内将 `DEPLOY_TAG` 改回上一提交重拉。
 
 ## 0. 本机环境卡片与当前断点
 
