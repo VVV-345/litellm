@@ -84,7 +84,7 @@ const SidebarGroupLabel = React.forwardRef<HTMLDivElement, React.ComponentPropsW
       ref={ref}
       data-slot="sidebar-group-label"
       className={cn(
-        "px-2 pt-3 pb-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase group-data-[collapsed=true]/sidebar:hidden",
+        "px-2 pt-3 pb-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground/80 uppercase group-data-[collapsed=true]/sidebar:hidden",
         className,
       )}
       {...props}
@@ -139,12 +139,12 @@ SidebarMenuBadge.displayName = "SidebarMenuBadge";
 
 const sidebarMenuButtonVariants = cva(
   [
-    "group/menu-btn relative flex w-full items-center gap-2.5 overflow-hidden rounded-md px-2.5 text-left text-[13px] font-medium no-underline",
-    "text-sidebar-foreground/70 outline-none transition-colors",
+    "group/menu-btn relative flex w-full items-center gap-2.5 overflow-hidden rounded-md px-2.5 text-left no-underline",
+    "text-sidebar-foreground/75 outline-none transition-colors",
     "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
     "focus-visible:ring-2 focus-visible:ring-sidebar-ring",
     "disabled:pointer-events-none disabled:opacity-50",
-    "[&>svg]:size-[18px] [&>svg]:shrink-0",
+    "[&>svg]:shrink-0",
     "group-data-[collapsed=true]/sidebar:mx-auto group-data-[collapsed=true]/sidebar:size-9 group-data-[collapsed=true]/sidebar:justify-center group-data-[collapsed=true]/sidebar:gap-0 group-data-[collapsed=true]/sidebar:px-0",
   ],
   {
@@ -154,10 +154,14 @@ const sidebarMenuButtonVariants = cva(
         false: "",
       },
       size: {
-        default: "h-[34px]",
-        sub: "h-[34px]",
+        default: "h-9 text-[13px] font-medium [&>svg]:size-[17px]",
+        sub: "h-[30px] text-[12px] font-normal [&>svg]:size-[15px]",
       },
     },
+    compoundVariants: [
+      { isActive: true, size: "default", class: "font-semibold" },
+      { isActive: true, size: "sub", class: "font-medium" },
+    ],
     defaultVariants: { isActive: false, size: "default" },
   },
 );

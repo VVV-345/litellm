@@ -59,7 +59,6 @@ import {
   accountPoolDashboardStatsOptions,
   accountPoolPolicyOptions,
   accountPoolQuotaRefreshStatusOptions,
-  accountPoolStorageUsageOptions,
 } from "@/features/account-pool/hooks/accountPoolOptions";
 import { AccountPoolProviderFamilies } from "@/features/account-pool/components/providers/AccountPoolProviderFamilies";
 import { refreshAccountPoolQuotas, type ErrorStats } from "@/features/account-pool/api/AccountPoolManagementApi";
@@ -157,11 +156,6 @@ export default function AccountPoolPage() {
     ...accountPoolQuotaRefreshStatusOptions(accessToken),
     enabled: canManage && accessToken !== null && dashboardActive,
     refetchInterval: 15_000,
-  });
-  const storageUsageQuery = useQuery({
-    ...accountPoolStorageUsageOptions(accessToken),
-    enabled: canManage && accessToken !== null && dashboardActive,
-    retry: false,
   });
   const gatewaysQuery = useProxyGatewayQuery(accessToken, canManage && cardTabActive);
   const proxySettingsQuery = useQuery({
@@ -521,11 +515,6 @@ export default function AccountPoolPage() {
                   quotaRefreshStatus={quotaRefreshStatusQuery.data ?? null}
                   onRefreshQuotas={refreshQuotas}
                   refreshingQuotas={refreshingQuotas}
-                  storageUsage={storageUsageQuery.data ?? null}
-                  storageLoading={storageUsageQuery.isLoading}
-                  storageRefreshing={storageUsageQuery.isFetching}
-                  storageError={storageUsageQuery.isError}
-                  onRefreshStorage={() => void storageUsageQuery.refetch()}
                 />
               </>
             )}
