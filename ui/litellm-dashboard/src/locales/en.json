@@ -8991,6 +8991,7 @@
     "cost-tracking": "Cost Tracking",
     "ui-theme": "UI Theme",
     "storage": "Storage",
+    "tracked-projects": "Tracked Projects",
     "chat": "Chat",
     "adminsCanEnableChat": "Admins can enable in Settings",
     "communityLinks": "Community links",
@@ -9438,5 +9439,69 @@
     "confirmAll": "Remove all full logs? Daily logs are not affected.",
     "confirmDays": "Remove full logs older than {{days}} days? Daily logs are not affected.",
     "confirmRun": "Confirm Delete"
+  },
+  "trackedProjects": {
+    "title": "Tracked Projects",
+    "subtitle": "View pinned upstream versions, patch hashes, and daily GitHub release checks (read-only).",
+    "signInRequired": "Please sign in to view tracked project versions.",
+    "refresh": "Check now",
+    "refreshed": "Upstream release info updated.",
+    "throttled": "Checked recently. Please wait a minute before retrying.",
+    "loadError": "Failed to load tracked project information.",
+    "productVersionLabel": "Product Series / Tag",
+    "productSeriesHint": "Release baseline: {{series}}",
+    "updatesSummaryLabel": "Upstream Updates",
+    "updatesCount": "{{count}} items",
+    "partialErrorHint": "{{count}} checks failed; keeping last observed values.",
+    "readOnlyNotice": "Read-only notice; never auto-upgrades or deploys.",
+    "checkScheduleLabel": "Check Schedule",
+    "dailyInterval": "Auto-checked once daily (24h cache)",
+    "lastChecked": "Last checked",
+    "nextCheck": "Next auto-check",
+    "neverChecked": "Not checked yet (showing repo snapshot)",
+    "coreTitle": "Core Tracked Projects",
+    "coreDesc": "Pinned upstream baselines, commits, and browser runtime versions.",
+    "infraTitle": "Base Images & Runtime ({{count}})",
+    "frameworkTitle": "Frontend Framework Dependencies ({{count}})",
+    "empty": "No tracked entries.",
+    "colProject": "Project",
+    "colCurrent": "Current / Ref",
+    "colLatest": "Latest Release",
+    "colStatus": "Status",
+    "colComponent": "Component",
+    "colVersion": "Version",
+    "colSource": "Source",
+    "openRepo": "Open {{name}} repository",
+    "copyRef": "Copy ref {{value}}",
+    "copyPatch": "Copy {{name}} patch SHA-256",
+    "patchLabel": "Patch",
+    "unavailable": "Unavailable",
+    "observedAt": "Observed {{date}}",
+    "checkFailed": "Check failed: {{reason}}",
+    "status": {
+      "up_to_date": "Up to date",
+      "update_available": "Update available",
+      "behind": "Behind upstream",
+      "reference_only": "Partial reuse",
+      "unknown": "Unknown"
+    },
+    "errors": {
+      "timeout": "Timeout",
+      "rate_limited": "Rate limited",
+      "invalid_response": "Invalid response",
+      "missing_tag": "Missing tag",
+      "network_error": "Network error",
+      "error": "Error"
+    },
+    "notes": {
+      "litellm": "Declared 1.100.0 with custom account-pool code and cherry-picks (#43015 / #43781 / #45393).",
+      "cliproxyapi": "Pinned VVV-345 fork plus local adaptation patch verified by SHA-256.",
+      "cockpit": "Partial single-file reuse (managed_identity.go); v1.3.76+ switched to Rust.",
+      "camoufox": "Pinned amd64 / arm64 binary checksums in browser-worker Dockerfile."
+    },
+    "componentNotes": {
+      "versionDiff": "Pinned version differs across Dockerfiles.",
+      "mutableTag": "Digest resolved dynamically at CI build time."
+    }
   }
 }

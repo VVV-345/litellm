@@ -45,6 +45,7 @@ export const pageDescriptions: Record<string, string> = {
   "account-pool": "Manage provider accounts, authorization, routing, quotas, and card settings",
   "policy-center": "One place for cross-card routing, in-card defaults, and card exceptions",
   storage: "Inspect project disk usage across logs, cards, data, and databases, and clean up safely",
+  "tracked-projects": "View pinned upstream project versions, patches, and daily GitHub release checks (read-only)",
 };
 
 export interface PageMetadata {

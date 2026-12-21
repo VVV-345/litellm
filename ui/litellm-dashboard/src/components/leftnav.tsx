@@ -38,6 +38,7 @@ import {
   FileText,
   FlaskConical,
   Folder,
+  GitBranch,
   HardDrive,
   HeartPulse,
   KeyRound,
@@ -354,14 +355,12 @@ const menuGroups: MenuGroup[] = [
   },
   {
     groupLabel: "SETTINGS",
-    roles: all_admin_roles,
     items: [
       {
         key: "settings",
         page: "settings",
         label: "Settings",
         icon: <SettingsIcon {...ICON} />,
-        roles: all_admin_roles,
         children: [
           {
             key: "router-settings",
@@ -398,6 +397,12 @@ const menuGroups: MenuGroup[] = [
             label: "Storage",
             icon: <HardDrive {...ICON} />,
             roles: proxyAdminRoles,
+          },
+          {
+            key: "tracked-projects",
+            page: "tracked-projects",
+            label: "Tracked Projects",
+            icon: <GitBranch {...ICON} />,
           },
         ],
       },

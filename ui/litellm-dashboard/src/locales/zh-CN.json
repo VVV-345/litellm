@@ -8991,6 +8991,7 @@
     "cost-tracking": "成本追踪",
     "ui-theme": "界面主题",
     "storage": "存储空间",
+    "tracked-projects": "版本与追踪",
     "chat": "聊天",
     "adminsCanEnableChat": "管理员可在设置中启用",
     "communityLinks": "社区链接",
@@ -9438,5 +9439,69 @@
     "confirmAll": "清理全部完整日志？日常日志不受影响。",
     "confirmDays": "清理 {{days}} 天以前的完整日志？日常日志不受影响。",
     "confirmRun": "确认清理"
+  },
+  "trackedProjects": {
+    "title": "版本与追踪",
+    "subtitle": "查看当前项目锁定的上游版本、补丁哈希与每日一次的 GitHub 最新正式版检查结果（仅只读参考）。",
+    "signInRequired": "请先登录后查看版本与追踪信息。",
+    "refresh": "立即检查",
+    "refreshed": "已更新上游最新版本信息。",
+    "throttled": "刚刚检查过，请 1 分钟后再试。",
+    "loadError": "版本与追踪信息加载失败，请稍后重试。",
+    "productVersionLabel": "本产品当前系列 / 标签",
+    "productSeriesHint": "发布基线：{{series}}",
+    "updatesSummaryLabel": "待关注上游更新",
+    "updatesCount": "{{count}} 项",
+    "partialErrorHint": "有 {{count}} 项查询失败，已保留上次观察值。",
+    "readOnlyNotice": "仅只读提示，不会自动升级或部署。",
+    "checkScheduleLabel": "上游检查频率",
+    "dailyInterval": "每天自动检查 1 次（24h 缓存）",
+    "lastChecked": "上次检查",
+    "nextCheck": "下次自动检查",
+    "neverChecked": "尚未联网检查（显示仓库快照）",
+    "coreTitle": "核心追踪项目",
+    "coreDesc": "包含上游源码基线、固定提交与浏览器内核版本；点击链接可查看对应 GitHub 仓库或发行说明。",
+    "infraTitle": "基础镜像与运行底座（{{count}} 项）",
+    "frameworkTitle": "前端核心框架依赖（{{count}} 项）",
+    "empty": "暂无追踪记录。",
+    "colProject": "项目",
+    "colCurrent": "当前采用版本 / 提交",
+    "colLatest": "上游最新正式版",
+    "colStatus": "状态",
+    "colComponent": "组件",
+    "colVersion": "当前版本",
+    "colSource": "声明位置",
+    "openRepo": "打开 {{name}} 仓库",
+    "copyRef": "复制引用 {{value}}",
+    "copyPatch": "复制 {{name}} 补丁 SHA-256",
+    "patchLabel": "补丁",
+    "unavailable": "暂无数据",
+    "observedAt": "观察于 {{date}}",
+    "checkFailed": "本次查询失败：{{reason}}",
+    "status": {
+      "up_to_date": "已是最新",
+      "update_available": "有新版本",
+      "behind": "落后上游",
+      "reference_only": "仅部分参考",
+      "unknown": "未知"
+    },
+    "errors": {
+      "timeout": "超时",
+      "rate_limited": "触发限流",
+      "invalid_response": "返回格式异常",
+      "missing_tag": "缺少版本标签",
+      "network_error": "网络不可达",
+      "error": "查询失败"
+    },
+    "notes": {
+      "litellm": "声明 1.100.0，含号池定制与定向移植（PR #43015 / #43781 / #45393），并非原版。",
+      "cliproxyapi": "基于 VVV-345 fork 并附带本地适配补丁，按固定提交与补丁哈希构建。",
+      "cockpit": "仅复用 managed_identity.go 单文件；v1.3.76+ 已切换 Rust 网关，不直接升级。",
+      "camoufox": "browser-worker 固定 amd64 / arm64 安装包校验和。"
+    },
+    "componentNotes": {
+      "versionDiff": "两处镜像锁定的版本存在差异。",
+      "mutableTag": "CI 构建时动态解析基础镜像摘要。"
+    }
   }
 }

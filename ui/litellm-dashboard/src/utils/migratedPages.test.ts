@@ -254,6 +254,7 @@ describe("pageHref", () => {
 
     expect(pageHref("policy-center")).toBe("/ui/policy-center/");
     expect(pageHref("storage")).toBe("/ui/storage/");
+    expect(pageHref("tracked-projects")).toBe("/ui/tracked-projects/");
     expect(pageHref("api-keys")).toBe("/ui/api-keys/");
   });
 
