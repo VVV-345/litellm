@@ -8,6 +8,7 @@ import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Final
+from urllib.parse import quote
 from uuid import UUID
 from weakref import WeakValueDictionary
 
@@ -15,6 +16,7 @@ import httpx
 import yaml
 from pydantic import JsonValue, TypeAdapter
 
+from account_pool.application.plugin_validation import is_valid_plugin_id
 from account_pool.application.quota_state import effective_cooldown_until as effective_cooldown_until_value
 from account_pool.channels.cliproxyapi.protocol import (
     AuthorizationStart as AuthorizationStart,
@@ -1050,29 +1052,41 @@ class HttpCLIProxyClient:
     async def set_plugin_enabled(
         self, record: EnvironmentRecord, plugin_id: str, enabled: bool
     ) -> Mapping[str, object]:
+        if not is_valid_plugin_id(plugin_id):
+            raise ValueError("invalid plugin id")
+        encoded: Final = quote(plugin_id, safe="")
         return _JSON_OBJECT_ADAPTER.validate_python(
             (
                 await self._request(
-                    record, "PATCH", f"/v0/management/plugins/{plugin_id}/enabled", json={"enabled": enabled}
+                    record, "PATCH", f"/v0/management/plugins/{encoded}/enabled", json={"enabled": enabled}
                 )
             ).json()
         )
 
     async def uninstall_plugin(self, record: EnvironmentRecord, plugin_id: str) -> Mapping[str, object]:
+        if not is_valid_plugin_id(plugin_id):
+            raise ValueError("invalid plugin id")
+        encoded: Final = quote(plugin_id, safe="")
         return _JSON_OBJECT_ADAPTER.validate_python(
-            (await self._request(record, "DELETE", f"/v0/management/plugins/{plugin_id}")).json()
+            (await self._request(record, "DELETE", f"/v0/management/plugins/{encoded}")).json()
         )
 
     async def get_plugin_config(self, record: EnvironmentRecord, plugin_id: str) -> Mapping[str, object]:
+        if not is_valid_plugin_id(plugin_id):
+            raise ValueError("invalid plugin id")
+        encoded: Final = quote(plugin_id, safe="")
         return _JSON_OBJECT_ADAPTER.validate_python(
-            (await self._request(record, "GET", f"/v0/management/plugins/{plugin_id}/config")).json()
+            (await self._request(record, "GET", f"/v0/management/plugins/{encoded}/config")).json()
         )
 
     async def put_plugin_config(
         self, record: EnvironmentRecord, plugin_id: str, config: Mapping[str, object]
     ) -> Mapping[str, object]:
+        if not is_valid_plugin_id(plugin_id):
+            raise ValueError("invalid plugin id")
+        encoded: Final = quote(plugin_id, safe="")
         return _JSON_OBJECT_ADAPTER.validate_python(
-            (await self._request(record, "PUT", f"/v0/management/plugins/{plugin_id}/config", json=config)).json()
+            (await self._request(record, "PUT", f"/v0/management/plugins/{encoded}/config", json=config)).json()
         )
 
     async def _request(

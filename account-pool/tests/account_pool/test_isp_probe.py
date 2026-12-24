@@ -441,3 +441,61 @@ async def test_subscription_probe_supports_unbound_socks5_without_dropping_rich_
         assert proxies == []
         assert result.error == "subscription_requires_gateway"
         assert result.exit_ip is None and result.delay_ms is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_host", ["127.0.0.1", "169.254.169.254", "10.0.0.5", "docker-socket-proxy", "localhost"])
+async def test_isp_probe_blocks_internal_and_metadata_hosts(bad_host: str) -> None:
+    from account_pool.isp_probe import ISPProbe
+
+    called = False
+
+    @asynccontextmanager
+    async def factory(_proxy: str):
+        nonlocal called
+        called = True
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(200))) as client:
+            yield client
+
+    profile = ISPProxyProfile(id=uuid4(), name="bad", protocol="http", host=bad_host, port=2375)
+    result = await ISPProbe(client_factory=factory).probe(profile)
+    assert result.status == "error"
+    assert not called
+
+
+@pytest.mark.asyncio
+async def test_isp_probe_blocks_private_dns_and_caps_oversized_response() -> None:
+    from account_pool.isp_probe import ISPProbe
+
+    profile = ISPProxyProfile(id=uuid4(), name="dns", protocol="http", host="proxy.example", port=8080)
+
+    async def private_resolver(_host: str, _port: int) -> tuple[str, ...]:
+        return ("127.0.0.1",)
+
+    async def public_resolver(_host: str, _port: int) -> tuple[str, ...]:
+        return ("93.184.216.34",)
+
+    @asynccontextmanager
+    async def oversized_factory(_proxy: str):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, content=b"x" * 70_000))
+        ) as client:
+            yield client
+
+    blocked = await ISPProbe(client_factory=oversized_factory, resolver=private_resolver).probe(profile)
+    assert blocked.status == "error"
+
+    oversized = await ISPProbe(client_factory=oversized_factory, resolver=public_resolver).probe(profile)
+    assert oversized.status == "error"
+
+
+def test_credential_import_rejects_invalid_embedded_proxy_url() -> None:
+    from account_pool.credential_import import normalize_auth_file
+    from account_pool.credential_ownership import CredentialConflict
+
+    with pytest.raises(CredentialConflict, match="代理地址无效"):
+        normalize_auth_file(b'{"type":"codex","proxy_url":"socks5://user:pass@127.0.0.1:1080"}', "openai_codex")
+    with pytest.raises(CredentialConflict, match="代理地址无效"):
+        normalize_auth_file(b'{"type":"codex","proxy_url":123}', "openai_codex")
+    valid = b'{"type":"codex","proxy_url":"http://proxy.example:8080"}'
+    assert normalize_auth_file(valid, "openai_codex") == valid

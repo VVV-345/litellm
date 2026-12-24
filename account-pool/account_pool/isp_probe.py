@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+import socket
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from ipaddress import ip_address
+from ipaddress import IPv6Address, ip_address
 from time import perf_counter
 from typing import Final, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -18,8 +19,44 @@ from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress, field_validato
 from account_pool.proxy_catalog import ISPProbeResult, ISPProxyProfile
 
 _MAX_PROBE_RESPONSE_BYTES: Final = 64 * 1024
+_AZURE_WIRE_SERVER: Final = ip_address("168.63.129.16")
 _OPENAI_MODELS_URL: Final = "https://api.openai.com/v1/models"
 _EXIT_IP_URL: Final = "https://api.ipify.org?format=json"
+
+
+def _is_global_probe_ip(value: str) -> bool:
+    try:
+        parsed: Final = ip_address(value)
+    except ValueError:
+        return False
+    effective: Final = parsed.ipv4_mapped if isinstance(parsed, IPv6Address) else None
+    checked: Final = effective or parsed
+    return checked.is_global and not checked.is_multicast and checked != _AZURE_WIRE_SERVER
+
+
+def _validate_probe_host(host: str) -> bool:
+    """校验 ISP 代理主机名非内网/回环/元数据地址；返回 True 表示已是合法公网 IP 字面量。"""
+    normalized: Final = host.strip().strip("[]").rstrip(".").lower()
+    if not normalized or any(ch.isspace() for ch in normalized):
+        raise ValueError("invalid proxy host")
+    try:
+        ip_address(normalized)
+    except ValueError:
+        if (
+            normalized == "localhost"
+            or "." not in normalized
+            or normalized.endswith((".localhost", ".local", ".internal"))
+        ):
+            raise ValueError("proxy host targets a blocked internal name") from None
+        return False
+    if not _is_global_probe_ip(normalized):
+        raise ValueError("proxy host targets a blocked address")
+    return True
+
+
+async def _resolve_probe_host(host: str, port: int) -> tuple[str, ...]:
+    answers: Final = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return tuple(dict.fromkeys(str(answer[4][0]) for answer in answers))
 
 
 class _ExitIP(BaseModel):
@@ -112,8 +149,10 @@ class ISPProbe:
     def __init__(
         self,
         client_factory: Callable[[str], AbstractAsyncContextManager[httpx.AsyncClient]] = _client,
+        resolver: Callable[[str, int], Awaitable[tuple[str, ...]]] | None = None,
     ) -> None:
         self._client_factory: Final = client_factory
+        self._resolver: Final = resolver
         self._slots: Final = asyncio.Semaphore(3)
 
     async def probe(self, profile: ISPProxyProfile) -> ISPProbeResult:
@@ -127,15 +166,23 @@ class ISPProbe:
             return ISPProbeResult(profile_id=profile.id, status="error", checked_at=checked_at, error="probe_failed")
 
     async def _probe(self, profile: ISPProxyProfile, checked_at: datetime) -> ISPProbeResult:
+        is_ip_literal: Final = _validate_probe_host(profile.host)
+        if not is_ip_literal and (self._resolver is not None or self._client_factory is _client):
+            resolve: Final = self._resolver or _resolve_probe_host
+            try:
+                addresses: Final = await resolve(profile.host, profile.port)
+            except OSError as error:
+                raise ValueError("proxy host cannot be resolved") from error
+            if not addresses or any(not _is_global_probe_ip(addr) for addr in addresses):
+                raise ValueError("proxy host resolved to a blocked address")
         proxy: Final = str(httpx.URL(
             scheme=profile.protocol, host=profile.host, port=profile.port,
             username=profile.username, password=profile.password,
         ))
         async with self._client_factory(proxy) as client:
             started: Final = perf_counter()
-            response: Final = await client.get("https://api.ipify.org?format=json")
-            response.raise_for_status()
-            address: Final = str(_ExitIP.model_validate_json(response.content).ip)
+            raw_exit: Final = await _read_limited(client, _EXIT_IP_URL)
+            address: Final = str(_ExitIP.model_validate_json(raw_exit).ip)
             if not ip_address(address).is_global:
                 raise ValueError("invalid exit IP")
             result: Final = ISPProbeResult(
@@ -144,9 +191,8 @@ class ISPProbe:
             )
             try:
                 async with asyncio.timeout(4):
-                    location_response: Final = await client.get(f"https://ipwho.is/{address}")
-                    location_response.raise_for_status()
-                    location: Final = _Location.model_validate_json(location_response.content)
+                    raw_location: Final = await _read_limited(client, f"https://ipwho.is/{address}")
+                    location: Final = _Location.model_validate_json(raw_location)
                     if not location.success or str(location.ip) != address:
                         return result
                     return result.model_copy(update={

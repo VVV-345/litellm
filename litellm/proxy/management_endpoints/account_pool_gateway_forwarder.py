@@ -1091,6 +1091,7 @@ async def execute(
         uuid5(NAMESPACE_URL, f"{attempt.key_id}:{credential_session}") if credential_session else attempt.request_id
     )
     forward_session: Final = credential_session is not None and route.account.supplier != "openai_compatible"
+    strip_session_headers: Final = forward_session or route.account.supplier == "openai_compatible"
     credential: Final = select_gateway_credential(route.account.credentials, credential_identity, route.account.api_key)
     lineage: Final[object] = getattr(request.state, "account_pool_signature_lineage", None)
     lineage_scope: Final = hashlib.sha256(json.dumps((
@@ -1125,7 +1126,7 @@ async def execute(
             *(
                 (name, value)
                 for name, value in client_headers
-                if not forward_session or name.lower() not in SESSION_HEADERS
+                if not strip_session_headers or name.lower() not in SESSION_HEADERS
             ),
             *(
                 (

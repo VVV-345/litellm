@@ -44,6 +44,8 @@ class EnvironmentRepository(Protocol):
         self,
         record: EnvironmentRecord,
         expected_version: int,
+        *,
+        clear_model_cooldowns: bool = False,
     ) -> EnvironmentRecord | None: ...
 
     async def update_environment(

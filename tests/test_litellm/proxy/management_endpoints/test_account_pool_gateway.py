@@ -2595,6 +2595,48 @@ def test_openai_compatible_route_uses_prefixed_model_custom_headers_and_weighted
     assert seen[0].url == "https://api.example.com/v1/chat/completions"
 
 
+def test_openai_compatible_strips_private_session_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "litellm.proxy.management_endpoints.account_pool_gateway_forwarder.validate_url",
+        lambda url: (url, "api.example.com"),
+    )
+    seen: list[httpx.Request] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"model": "chat-model", "choices": [{"message": {"content": "ok"}}]})
+
+    client, control = setup_gateway(upstream)
+    compatible: Final = control.resolution.candidates[0].model_copy(
+        update={
+            "channel": "openai_compatible",
+            "supplier": "openai_compatible",
+            "enabled_models": ("vendor/chat-model",),
+            "api_base": "https://api.example.com/v1",
+            "api_key": "first-key",
+            "credentials": (GatewayCredential(api_key="first-key", weight=1),),
+            "model_prefix": "vendor/",
+        }
+    )
+    control.resolution = control.resolution.model_copy(update={"candidates": (compatible,)})
+    with client:
+        response: Final = client.post(
+            "/v1/chat/completions",
+            json={"model": "vendor/chat-model", "messages": []},
+            headers={
+                "Authorization": f"Bearer {_KEY}",
+                "x-session-id": "secret-session",
+                "x-litellm-session-id": "secret-litellm-session",
+                "x-claude-code-session-id": "secret-claude-session",
+            },
+        )
+    assert response.status_code == 200
+    lower_headers: Final = {name.lower() for name in seen[0].headers.keys()}
+    assert "x-session-id" not in lower_headers
+    assert "x-litellm-session-id" not in lower_headers
+    assert "x-claude-code-session-id" not in lower_headers
+
+
 def test_explicit_output_cap_is_included_in_token_reservation() -> None:
     client, control = setup_gateway(lambda _: httpx.Response(200, json={"output": [{"content": "ok"}]}))
     budget_policy: Final = AccountPolicy(routing=RoutingPolicy(token_budget_limit=10000))

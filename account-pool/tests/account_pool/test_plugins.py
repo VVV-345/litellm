@@ -89,3 +89,75 @@ async def test_unknown_plugin_cannot_be_enabled() -> None:
     repository: Final = MemoryPlugins()
     service: Final = PluginService(repository)
     assert await service.set_enabled("missing", True) is None
+
+
+@pytest.mark.parametrize("bad_id", ("../auth-files", "a/b", "a?b=c", "%2e%2e", "..", "", "foo..bar", "a#b"))
+def test_plugin_id_validation_blocks_path_traversal(bad_id: str) -> None:
+    from account_pool.application.plugin_validation import is_valid_plugin_id
+
+    assert not is_valid_plugin_id(bad_id)
+
+
+@pytest.mark.asyncio
+async def test_plugin_operations_reject_traversal_at_service_and_client_layers() -> None:
+    from account_pool.application.environments.plugins import EnvironmentPlugins
+    from account_pool.channels.cliproxyapi.client import HttpCLIProxyClient
+    from account_pool.domain import EnvironmentStatus
+    from account_pool.result import Failure, FailureCode
+    from account_pool.shared.secrets import EnvironmentSecretDeriver
+    from test_account_pool import MemoryRepository, _record
+
+    record: Final = _record(status=EnvironmentStatus.READY)
+    calls: list[str] = []
+
+    class _RecordingCLI:
+        async def list_plugin_store(self, _record):
+            return {"plugins": []}
+
+        async def install_plugin(self, _record, plugin_id, _version, _source):
+            calls.append(plugin_id)
+            return {}
+
+        async def set_plugin_enabled(self, _record, plugin_id, _enabled):
+            calls.append(plugin_id)
+            return {}
+
+        async def uninstall_plugin(self, _record, plugin_id):
+            calls.append(plugin_id)
+            return {}
+
+        async def get_plugin_config(self, _record, plugin_id):
+            calls.append(plugin_id)
+            return {}
+
+        async def put_plugin_config(self, _record, plugin_id, _config):
+            calls.append(plugin_id)
+            return {}
+
+    async def _log(_record, _stage, _error) -> None:
+        return None
+
+    plugins: Final = EnvironmentPlugins(_RecordingCLI(), _log, MemoryRepository(record))
+    for bad in ("../auth-files", "a/b", "a?b=c", "%2e%2e"):
+        for result in (
+            await plugins.install_card_plugin(record.id, bad, "1.0.0", None),
+            await plugins.set_card_plugin_enabled(record.id, bad, True),
+            await plugins.uninstall_card_plugin(record.id, bad),
+            await plugins.get_card_plugin_config(record.id, bad),
+            await plugins.put_card_plugin_config(record.id, bad, {}),
+        ):
+            assert isinstance(result, Failure) and result.code is FailureCode.INVALID
+    assert calls == []
+
+    client: Final = HttpCLIProxyClient(EnvironmentSecretDeriver("s" * 32))
+    try:
+        with pytest.raises(ValueError, match="invalid plugin id"):
+            await client.uninstall_plugin(record, "../auth-files")
+        with pytest.raises(ValueError, match="invalid plugin id"):
+            await client.set_plugin_enabled(record, "a/b", True)
+        with pytest.raises(ValueError, match="invalid plugin id"):
+            await client.get_plugin_config(record, "a?b=c")
+        with pytest.raises(ValueError, match="invalid plugin id"):
+            await client.put_plugin_config(record, "%2e%2e", {})
+    finally:
+        await client.close()

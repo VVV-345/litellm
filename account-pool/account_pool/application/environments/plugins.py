@@ -11,6 +11,9 @@ from account_pool.application.environments.contracts import LogEventOperation
 from account_pool.application.plugin_validation import (
     _plugin_store_approves as _plugin_store_approves,
 )
+from account_pool.application.plugin_validation import (
+    is_valid_plugin_id,
+)
 from account_pool.domain import (
     ChannelKind,
     EnvironmentRecord,
@@ -37,6 +40,8 @@ class EnvironmentPlugins:
     async def install_card_plugin(
         self, environment_id: UUID, plugin_id: str, version: str, source: str | None
     ) -> Result[Mapping[str, object]]:
+        if not is_valid_plugin_id(plugin_id):
+            return Failure(FailureCode.INVALID, "invalid plugin id")
         record: Final = await self._repository.get(environment_id)
         if record is None:
             return Failure(FailureCode.NOT_FOUND, "environment not found")
@@ -56,16 +61,22 @@ class EnvironmentPlugins:
     async def set_card_plugin_enabled(
         self, environment_id: UUID, plugin_id: str, enabled: bool
     ) -> Result[Mapping[str, object]]:
+        if not is_valid_plugin_id(plugin_id):
+            return Failure(FailureCode.INVALID, "invalid plugin id")
         return await self.plugin_call(
             environment_id, lambda record: self._cli_proxy.set_plugin_enabled(record, plugin_id, enabled)
         )
 
     async def uninstall_card_plugin(self, environment_id: UUID, plugin_id: str) -> Result[Mapping[str, object]]:
+        if not is_valid_plugin_id(plugin_id):
+            return Failure(FailureCode.INVALID, "invalid plugin id")
         return await self.plugin_call(
             environment_id, lambda record: self._cli_proxy.uninstall_plugin(record, plugin_id)
         )
 
     async def get_card_plugin_config(self, environment_id: UUID, plugin_id: str) -> Result[Mapping[str, object]]:
+        if not is_valid_plugin_id(plugin_id):
+            return Failure(FailureCode.INVALID, "invalid plugin id")
         return await self.plugin_call(
             environment_id, lambda record: self._cli_proxy.get_plugin_config(record, plugin_id)
         )
@@ -73,6 +84,8 @@ class EnvironmentPlugins:
     async def put_card_plugin_config(
         self, environment_id: UUID, plugin_id: str, config: Mapping[str, object]
     ) -> Result[Mapping[str, object]]:
+        if not is_valid_plugin_id(plugin_id):
+            return Failure(FailureCode.INVALID, "invalid plugin id")
         return await self.plugin_call(
             environment_id, lambda record: self._cli_proxy.put_plugin_config(record, plugin_id, config)
         )

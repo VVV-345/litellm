@@ -8,7 +8,12 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+_PLUGIN_ID_PATTERN: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _PLUGIN_VERSION_PATTERN: Final = re.compile(r"^[vV]?[0-9][0-9A-Za-z.+-]{0,63}$")
+
+
+def is_valid_plugin_id(plugin_id: str) -> bool:
+    return _PLUGIN_ID_PATTERN.fullmatch(plugin_id) is not None and ".." not in plugin_id
 
 
 class _PluginStoreEntry(BaseModel):

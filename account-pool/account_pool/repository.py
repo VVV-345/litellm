@@ -241,7 +241,7 @@ class PostgresEnvironmentRepository:
                             FROM (
                                 SELECT item FROM jsonb_array_elements(
                                     COALESCE(account_pool_environments.payload->'model_cooldowns', '[]'::jsonb)
-                                ) AS item
+                                ) AS item WHERE (item->>'retry_at')::timestamptz > now()
                                 UNION ALL
                                 SELECT item FROM jsonb_array_elements(
                                     COALESCE(EXCLUDED.payload->'model_cooldowns', '[]'::jsonb)
@@ -272,41 +272,63 @@ class PostgresEnvironmentRepository:
         self,
         record: EnvironmentRecord,
         expected_version: int,
+        *,
+        clear_model_cooldowns: bool = False,
     ) -> EnvironmentRecord | None:
         payload: Final = record.model_dump(mode="json")
         async with database_connection(self._database_url) as connection:
-            cursor: Final = await connection.execute(
-                """
-                UPDATE account_pool_environments
-                SET payload = jsonb_set(%s::jsonb, '{model_cooldowns}', (
-                        SELECT COALESCE(jsonb_agg(item), '[]'::jsonb) FROM (
-                            SELECT DISTINCT ON (item->>'model') item
-                            FROM (
-                                SELECT item FROM jsonb_array_elements(
-                                    COALESCE(payload->'model_cooldowns', '[]'::jsonb)
-                                ) AS item
-                                UNION ALL
-                                SELECT item FROM jsonb_array_elements(%s::jsonb) AS item
-                                WHERE (item->>'retry_at')::timestamptz > now()
-                            ) AS states
-                            ORDER BY item->>'model', (item->>'retry_at')::timestamptz DESC
-                        ) AS cooldowns
-                    )),
-                    oauth_state = %s,
-                    oauth_state_consumed_at = %s,
-                    updated_at = %s
-                WHERE id = %s AND COALESCE((payload->>'version')::integer, 0) = %s
-                """,
-                (
-                    Jsonb(payload),
-                    Jsonb([item.model_dump(mode="json") for item in record.model_cooldowns]),
-                    record.oauth_state,
-                    record.oauth_state_consumed_at,
-                    record.updated_at,
-                    record.id,
-                    expected_version,
-                ),
-            )
+            if clear_model_cooldowns:
+                cursor = await connection.execute(
+                    """
+                    UPDATE account_pool_environments
+                    SET payload = %s::jsonb,
+                        oauth_state = %s,
+                        oauth_state_consumed_at = %s,
+                        updated_at = %s
+                    WHERE id = %s AND COALESCE((payload->>'version')::integer, 0) = %s
+                    """,
+                    (
+                        Jsonb(payload),
+                        record.oauth_state,
+                        record.oauth_state_consumed_at,
+                        record.updated_at,
+                        record.id,
+                        expected_version,
+                    ),
+                )
+            else:
+                cursor = await connection.execute(
+                    """
+                    UPDATE account_pool_environments
+                    SET payload = jsonb_set(%s::jsonb, '{model_cooldowns}', (
+                            SELECT COALESCE(jsonb_agg(item), '[]'::jsonb) FROM (
+                                SELECT DISTINCT ON (item->>'model') item
+                                FROM (
+                                    SELECT item FROM jsonb_array_elements(
+                                        COALESCE(payload->'model_cooldowns', '[]'::jsonb)
+                                    ) AS item WHERE (item->>'retry_at')::timestamptz > now()
+                                    UNION ALL
+                                    SELECT item FROM jsonb_array_elements(%s::jsonb) AS item
+                                    WHERE (item->>'retry_at')::timestamptz > now()
+                                ) AS states
+                                ORDER BY item->>'model', (item->>'retry_at')::timestamptz DESC
+                            ) AS cooldowns
+                        )),
+                        oauth_state = %s,
+                        oauth_state_consumed_at = %s,
+                        updated_at = %s
+                    WHERE id = %s AND COALESCE((payload->>'version')::integer, 0) = %s
+                    """,
+                    (
+                        Jsonb(payload),
+                        Jsonb([item.model_dump(mode="json") for item in record.model_cooldowns]),
+                        record.oauth_state,
+                        record.oauth_state_consumed_at,
+                        record.updated_at,
+                        record.id,
+                        expected_version,
+                    ),
+                )
         return record if cursor.rowcount == 1 else None
 
     async def update_environment(

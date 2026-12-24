@@ -167,7 +167,9 @@ def _validated_address(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addr
     return address
 
 
-async def _validate_destination(base_url: str, resolver: HostResolver) -> tuple[str, str | None]:
+async def _pin_destination(
+    base_url: str, resolver: HostResolver, *, pin_https: bool
+) -> tuple[str, str | None, str | None]:
     parsed: Final = urlsplit(base_url)
     hostname: Final = parsed.hostname
     if hostname is None or parsed.scheme not in {"http", "https"}:
@@ -181,8 +183,8 @@ async def _validate_destination(base_url: str, resolver: HostResolver) -> tuple[
     if not addresses:
         raise ValueError("OpenAI-compatible destination cannot be resolved")
     validated: Final = tuple(_validated_address(value) for value in addresses)
-    if parsed.scheme == "https":
-        return base_url, None
+    if parsed.scheme == "https" and not pin_https:
+        return base_url, None, None
     selected: Final = validated[0]
     ip_host: Final = f"[{selected.compressed}]" if isinstance(selected, ipaddress.IPv6Address) else selected.compressed
     netloc: Final = ip_host if parsed.port is None else f"{ip_host}:{parsed.port}"
@@ -190,7 +192,13 @@ async def _validate_destination(base_url: str, resolver: HostResolver) -> tuple[
     host_header: Final = (
         original_host if parsed.port is None or parsed.port == default_port else f"{original_host}:{parsed.port}"
     )
-    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, "")), host_header
+    sni_hostname: Final = hostname if parsed.scheme == "https" else None
+    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, "")), host_header, sni_hostname
+
+
+async def _validate_destination(base_url: str, resolver: HostResolver) -> tuple[str, str | None]:
+    destination, host_header, _ = await _pin_destination(base_url, resolver, pin_https=False)
+    return destination, host_header
 
 
 resolve_host: Final[HostResolver] = _resolve_host
@@ -377,8 +385,10 @@ class OpenAICompatibleChannel:
         try:
             credential: Final = configuration.credentials[0]
             async with asyncio.timeout(10), AsyncExitStack() as stack:
-                destination, _ = await _validate_destination(endpoint, self._resolver)
                 proxy: Final = credential.proxy_url or configured_proxy_url(record) or None
+                destination, host_header, sni_hostname = await _pin_destination(
+                    endpoint, self._resolver, pin_https=proxy is None
+                )
                 client: Final = self._client if proxy is None else await stack.enter_async_context(
                     httpx.AsyncClient(proxy=proxy, timeout=10, trust_env=False, follow_redirects=False)
                 )
@@ -389,9 +399,11 @@ class OpenAICompatibleChannel:
                     "GET",
                     destination,
                     headers={
+                        **({"Host": host_header} if host_header is not None else {}),
                         "Authorization": f"Bearer {key}" if opencode else key,
                         **({"User-Agent": _GATEWAY_USER_AGENT} if stable_identity else {}),
                     },
+                    extensions={"sni_hostname": sni_hostname} if sni_hostname is not None else {},
                     follow_redirects=False,
                 ) as response:
                     response.raise_for_status()
@@ -482,10 +494,11 @@ class OpenAICompatibleChannel:
         )
         try:
             async with asyncio.timeout(_MODEL_LIST_TIMEOUT_SECONDS):
-                destination, host_header = await _validate_destination(configuration.base_url, self._resolver)
+                raw_source: Final = configuration.base_url.rstrip("/")
+                catalog_base: Final = OPENCODE_GO_CATALOG_BASE if raw_source in OPENCODE_GO_BASES else raw_source
                 discoveries: Final = await asyncio.gather(
                     *(
-                        self._request_catalog_for_credential(record, credential, headers, destination, host_header)
+                        self._request_catalog_for_credential(record, credential, headers, catalog_base)
                         for credential in configuration.credentials
                     )
                 )
@@ -535,15 +548,19 @@ class OpenAICompatibleChannel:
         record: EnvironmentRecord,
         credential: OpenAICompatibleCredential,
         headers: Mapping[str, str],
-        destination: str,
-        host_header: str | None,
+        catalog_base: str,
     ) -> _ModelCatalog | None:
+        proxy_url: Final = credential.proxy_url or configured_proxy_url(record) or None
+        destination, host_header, sni_hostname = await _pin_destination(
+            catalog_base, self._resolver, pin_https=proxy_url is None
+        )
         return await self._request_models(
             self._cipher.open(record.id, credential.api_key_ciphertext),
-            credential.proxy_url or configured_proxy_url(record) or None,
+            proxy_url,
             headers,
             destination,
             host_header,
+            sni_hostname=sni_hostname,
         )
 
     async def discover_models_from_source(
@@ -551,9 +568,19 @@ class OpenAICompatibleChannel:
     ) -> tuple[str, ...] | None:
         try:
             async with asyncio.timeout(_MODEL_LIST_TIMEOUT_SECONDS):
-                destination, host_header = await _validate_destination(base_url, self._resolver)
+                raw_source: Final = base_url.rstrip("/")
+                catalog_base: Final = OPENCODE_GO_CATALOG_BASE if raw_source in OPENCODE_GO_BASES else raw_source
+                destination, host_header, sni_hostname = await _pin_destination(
+                    catalog_base, self._resolver, pin_https=proxy_url is None
+                )
                 catalog: Final = await self._request_models(
-                    api_key, proxy_url, MappingProxyType(dict(headers)), destination, host_header, bounded=True
+                    api_key,
+                    proxy_url,
+                    MappingProxyType(dict(headers)),
+                    destination,
+                    host_header,
+                    bounded=True,
+                    sni_hostname=sni_hostname,
                 )
         except TimeoutError:
             raise ModelListDiscoveryError("model_list_timeout") from None
@@ -574,14 +601,14 @@ class OpenAICompatibleChannel:
         host_header: str | None,
         *,
         bounded: bool = False,
+        sni_hostname: str | None = None,
     ) -> _ModelCatalog | None:
         client: Final = (
             self._client
             if proxy_url is None
             else httpx.AsyncClient(proxy=proxy_url, timeout=20, trust_env=False, follow_redirects=False)
         )
-        source: Final = destination.rstrip("/")
-        catalog: Final = OPENCODE_GO_CATALOG_BASE if source in OPENCODE_GO_BASES else source
+        catalog: Final = destination.rstrip("/")
         try:
             async with client.stream(
                 "GET",
@@ -591,6 +618,7 @@ class OpenAICompatibleChannel:
                     **({"Host": host_header} if host_header is not None else {}),
                     "Authorization": f"Bearer {api_key}",
                 },
+                extensions={"sni_hostname": sni_hostname} if sni_hostname is not None else {},
                 follow_redirects=False,
             ) as response:
                 response.raise_for_status()

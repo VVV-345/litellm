@@ -10,10 +10,25 @@ from typing import Final, Literal
 
 from pydantic import JsonValue, TypeAdapter
 
+from account_pool.config import validate_proxy_profile_url
 from account_pool.credential_ownership import CredentialConflict
 from account_pool.onboarding.models import OnboardingEntry
 
 _JSON: Final = TypeAdapter(JsonValue)
+
+
+def _validate_embedded_proxy_url(value: dict[str, JsonValue]) -> None:
+    raw: Final = value.get("proxy_url")
+    if raw is None:
+        return
+    if not isinstance(raw, str):
+        raise CredentialConflict("认证文件中的代理地址无效")
+    if not raw.strip():
+        return
+    try:
+        validate_proxy_profile_url(raw)
+    except ValueError:
+        raise CredentialConflict("认证文件中的代理地址无效") from None
 
 
 def _access_expiration(token: JsonValue) -> JsonValue:
@@ -84,6 +99,7 @@ def normalize_auth_file(content: bytes, supplier: str) -> bytes:
     if not isinstance(value, dict):
         raise CredentialConflict("认证文件必须是 JSON 对象")
     if not _looks_like_sub2api(value):
+        _validate_embedded_proxy_url(value)
         return content
     if supplier != "openai_codex" or value.get("platform") != "openai" or value.get("type") != "oauth":
         raise CredentialConflict("当前仅支持 OpenAI OAuth 的 Sub2API 文件，且须选择 Codex")
@@ -121,6 +137,7 @@ def normalize_auth_file(content: bytes, supplier: str) -> bytes:
         "last_refresh": metadata.get("last_refresh"),
         **{key: value[key] for key in ("priority", "prefix", "proxy_url", "disabled") if key in value},
     }
+    _validate_embedded_proxy_url(fields)
     expires: Final = credentials.get("expires_at") or _access_expiration(credentials.get("access_token"))
     try:
         expiration: Final = (

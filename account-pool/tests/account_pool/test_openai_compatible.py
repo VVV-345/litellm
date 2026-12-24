@@ -72,7 +72,9 @@ def test_bound_compatible_model_catalog_preserves_card_and_last_catalog(
 
     def upstream(request: httpx.Request) -> httpx.Response:
         calls.append(str(request.url))
-        assert request.method == "GET" and str(request.url) == endpoint
+        expected_parsed: Final = httpx.URL(endpoint)
+        assert request.method == "GET" and request.url.path == expected_parsed.path
+        assert request.headers["Host"] == expected_parsed.host
         assert request.headers["Authorization"] == "Bearer synthetic-glm-key"
         if len(calls) > 1:
             if failure == "empty":
@@ -104,7 +106,8 @@ def test_bound_compatible_model_catalog_preserves_card_and_last_catalog(
         assert failed.status_code == 502
         assert "synthetic-glm-key" not in failed.text and "private-upstream-body" not in failed.text
         assert repository.records[record.id] == expected
-        assert calls == [endpoint, endpoint]
+        expected_pinned: Final = f"https://93.184.216.34{httpx.URL(endpoint).path}"
+        assert calls == [expected_pinned, expected_pinned]
         selected: Final = client.put(
             f"/api/environments/{record.id}", headers={"Authorization": "Bearer fixture-manager"}, json={
                 "version": record.version, "name": record.name, "enabled": True, "manual_cooldown": False,
@@ -200,7 +203,7 @@ def test_glm_coding_plan_quota_is_read_only_in_manager(tmp_path: Path, issuer: s
     with TestClient(app, headers={"Authorization": "Bearer fixture-manager"}) as client:
         response: Final = client.post(f"/api/environments/{record.id}/refresh")
         assert response.status_code == 200
-        assert requests == [("GET", f"https://{issuer}/api/monitor/usage/quota/limit", "synthetic-glm-key")]
+        assert requests == [("GET", "https://93.184.216.34/api/monitor/usage/quota/limit", "synthetic-glm-key")]
         value: Final = response.json()
         assert "synthetic-glm-key" not in response.text
         assert value["status"] == "ready" and value["quota"]["windows"] == []
@@ -246,7 +249,7 @@ async def test_opencode_go_reads_three_windows_without_altering_routing(base: st
         channel: Final = OpenAICompatibleChannel(secrets, http, public_resolver)
         observed: Final = await channel.read_account(record, refresh_quota=True)
         assert channel.gateway(observed) == channel.gateway(record)
-    assert requests == ["https://opencode.ai/zen/go/v1/usage"]
+    assert requests == ["https://93.184.216.34/zen/go/v1/usage"]
     quota: Final = observed.display_quota
     assert quota is not None and quota.refresh_status == "complete" and quota.plan_type == "OpenCode Go"
     assert [(w.name, w.remaining_percent, w.resets_at) for w in quota.windows] == [
@@ -278,7 +281,7 @@ async def test_opencode_go_does_not_fill_missing_windows_or_follow_redirects(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream), follow_redirects=True) as http:
         observed: Final = await OpenAICompatibleChannel(secrets, http, public_resolver).read_account(record, refresh_quota=True)
-    assert requests == ["https://opencode.ai/zen/go/v1/usage"]
+    assert requests == ["https://93.184.216.34/zen/go/v1/usage"]
     quota: Final = observed.display_quota
     assert quota is not None and quota.refresh_status == expected_status
     assert tuple(w.name for w in quota.windows) == window_names
@@ -326,7 +329,7 @@ async def test_glm_quota_failures_are_unknown_and_do_not_destabilize_the_card(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream), follow_redirects=True) as http:
         observed: Final = await OpenAICompatibleChannel(secrets, http, resolver).read_account(record, refresh_quota=True)
-    assert requests == ["https://api.z.ai/api/monitor/usage/quota/limit"] * expected_requests
+    assert requests == ["https://93.184.216.34/api/monitor/usage/quota/limit"] * expected_requests
     quota: Final = observed.display_quota
     assert quota is not None and quota.refresh_status == "failed"
     assert quota.observed_at is None and not quota.windows
@@ -371,7 +374,8 @@ async def test_official_cards_without_plan_quota_stay_unknown_and_routable(
         channel: Final = OpenAICompatibleChannel(secrets, http, public_resolver)
         observed: Final = await channel.read_account(record, refresh_quota=True)
         assert channel.gateway(observed) == channel.gateway(record)
-    assert requests == [endpoint]
+    expected_endpoint: Final = httpx.URL(endpoint)
+    assert requests == [f"https://93.184.216.34{expected_endpoint.path}"]
     assert observed.display_quota is not None and observed.display_quota.refresh_status == expected_status
     assert not observed.display_quota.windows and not observed.display_quota.balances
     assert observed.display_quota.plan_type is None
@@ -391,7 +395,11 @@ async def test_glm_like_model_on_a_different_issuer_does_not_cause_a_glm_quota_q
     record: Final = _compatible_card(base_url, secrets)
 
     def upstream(request: httpx.Request) -> httpx.Response:
-        assert str(request.url) == f"{base_url}/models"
+        parsed_base: Final = httpx.URL(base_url)
+        assert request.url.host == "93.184.216.34"
+        assert request.url.path == f"{parsed_base.path}/models"
+        assert request.headers["Host"] == parsed_base.host
+        assert request.extensions.get("sni_hostname") == parsed_base.host
         return httpx.Response(200, json={"data": [{"id": "glm-model"}]})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
@@ -474,7 +482,9 @@ def test_manager_model_preview_and_provider_presets_use_existing_configuration(
         assert preview.status_code == 200 and preview.json() == ["fixture-model"]
         assert len(requests) == 1
         assert requests[0].method == "GET"
-        assert requests[0].url.host == httpx.URL(base).host
+        assert requests[0].url.host == "93.184.216.34"
+        assert requests[0].headers["Host"] == httpx.URL(base).host
+        assert requests[0].extensions.get("sni_hostname") == httpx.URL(base).host
         assert requests[0].url.path == catalog_path
         assert requests[0].headers["Authorization"] == "Bearer preview-key"
         assert requests[0].headers["X-Fixture"] == "yes"
@@ -508,7 +518,8 @@ def test_manager_preview_distinguishes_failures_without_leaking_secrets(
     tmp_path: Path, upstream_status: int, reason: str,
 ) -> None:
     def upstream(request: httpx.Request) -> httpx.Response:
-        assert request.url.host == "api.example.com"
+        assert request.url.host == "93.184.216.34"
+        assert request.headers["Host"] == "api.example.com"
         if upstream_status == 0:
             raise httpx.ConnectTimeout("private-fixture")
         if upstream_status == -1:
@@ -559,7 +570,9 @@ async def test_preview_models_uses_credentials_and_headers_without_creating_a_ca
         )
     assert result == ("model-a", "model-b")
     assert len(requests) == 1
-    assert str(requests[0].url) == "https://api.example.com/v1/models"
+    assert str(requests[0].url) == "https://93.184.216.34/models" if requests[0].url.path == "/models" else "https://93.184.216.34/v1/models"
+    assert requests[0].headers["Host"] == "api.example.com"
+    assert requests[0].extensions.get("sni_hostname") == "api.example.com"
     assert requests[0].headers["authorization"] == "Bearer preview-secret"
     assert requests[0].headers["x-feature"] == "enabled"
 
@@ -1264,3 +1277,22 @@ async def test_prices_do_not_outlive_the_opencode_endpoint_on_a_reconfigured_car
 
     assert record.available_models
     assert record.published_prices == ()
+
+
+@pytest.mark.asyncio
+async def test_https_pins_ip_only_on_direct_connection_and_keeps_hostname_for_proxy() -> None:
+    from account_pool.channels.openai_compatible import _pin_destination
+
+    direct_url, direct_host, direct_sni = await _pin_destination(
+        "https://api.example.com/v1", public_resolver, pin_https=True
+    )
+    assert direct_url == "https://93.184.216.34/v1"
+    assert direct_host == "api.example.com"
+    assert direct_sni == "api.example.com"
+
+    proxied_url, proxied_host, proxied_sni = await _pin_destination(
+        "https://api.example.com/v1", public_resolver, pin_https=False
+    )
+    assert proxied_url == "https://api.example.com/v1"
+    assert proxied_host is None
+    assert proxied_sni is None

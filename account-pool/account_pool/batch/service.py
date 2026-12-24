@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Final, Literal, cast
@@ -29,7 +30,10 @@ from account_pool.policies import (
 )
 from account_pool.ports import EnvironmentRepository
 from account_pool.service import EnvironmentService
+from account_pool.shared.error_safety import safe_error
 from account_pool.shared.result import Failure, FailureCode, Result, Success
+
+logger: Final = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +92,13 @@ class BatchService:
 
     async def run_until_cancelled(self, stopped: asyncio.Event, interval: float = 1.0) -> None:
         while not stopped.is_set():
-            did_work = await self.run_once()
+            try:
+                did_work = await self.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.warning("Batch worker iteration failed: %s", safe_error(error))
+                did_work = False
             if not did_work:
                 try:
                     await asyncio.wait_for(stopped.wait(), timeout=interval)

@@ -279,6 +279,7 @@ class EnvironmentAuthFiles:
                     "model_quotas": (),
                     "cooldown_until": None,
                     "automatic_cooldown": False,
+                    "model_cooldowns": (),
                     "credential_fingerprints": (),
                     "credential_email": None,
                     "credential_account_id": None,
@@ -286,7 +287,9 @@ class EnvironmentAuthFiles:
                     "updated_at": utc_now(),
                 }
             )
-            completed: Final = await self._repository.save_if_version(cleared, saved.version)
+            completed: Final = await self._repository.save_if_version(
+                cleared, saved.version, clear_model_cooldowns=True
+            )
             if completed is None:
                 return Failure(FailureCode.CONFLICT, "environment was changed while deleting the credential")
             await self._ownership.retain(record.id)

@@ -421,6 +421,8 @@ async def _forward_candidate(
         )
         if recheck:
             await asyncio.sleep(_ADMISSION_WAIT_SECONDS)
+        elif not resolution.policy.routing.fallback_enabled:
+            return False, reasons
         return await _forward_candidate(
             websocket,
             key,
@@ -786,7 +788,11 @@ class _ResponsesRelay:
         params: Final = nested if isinstance(nested, dict) else payload
         raw_input: Final = params.get("input", [])
         # 仅为恢复副本展开同一网关 Key 的快照。首发仍走原帧，不改原卡的增量语义。
-        expanded: Final = compaction_history.expand(str(self.resolution.key_id), raw_input)
+        key_hash: Final = getattr(self.websocket.state, "account_pool_key_hash", None)
+        compaction_scope: Final = (
+            str(key_hash) if isinstance(key_hash, str) and key_hash else str(self.resolution.key_id)
+        )
+        expanded: Final = compaction_history.expand(compaction_scope, raw_input)
         current: Final = _history_items(
             [{"role": "user", "content": raw_input}] if isinstance(raw_input, str)
             else expanded if expanded is not None else raw_input
@@ -1446,7 +1452,9 @@ def _websocket_request_headers(websocket: WebSocket, route: Route, api_key: str)
         ),
     )
     provider_headers: Final = tuple(
-        (name, value) for name, value in route.account.headers if name.lower() != "authorization"
+        (name, value)
+        for name, value in route.account.headers
+        if name.lower() not in ("authorization", "host", "accept-encoding")
     )
     return identity_headers(route.account, (*client_headers, *provider_headers, ("authorization", f"Bearer {api_key}")))
 

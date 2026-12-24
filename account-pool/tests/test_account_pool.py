@@ -146,10 +146,13 @@ class MemoryRepository:
         self,
         record: EnvironmentRecord,
         expected_version: int,
+        *,
+        clear_model_cooldowns: bool = False,
     ) -> EnvironmentRecord | None:
         current = self.records.get(record.id)
         if current is None or current.version != expected_version:
             return None
+        self.last_clear_model_cooldowns = clear_model_cooldowns
         self.records[record.id] = record
         return record
 
@@ -5058,10 +5061,18 @@ async def test_existing_card_cannot_append_an_api_key(tmp_path: Path) -> None:
 
 
 class RejectCredentialClearRepository(MemoryRepository):
-    async def save_if_version(self, record: EnvironmentRecord, expected_version: int) -> EnvironmentRecord | None:
+    async def save_if_version(
+        self,
+        record: EnvironmentRecord,
+        expected_version: int,
+        *,
+        clear_model_cooldowns: bool = False,
+    ) -> EnvironmentRecord | None:
         if record.auth_file_name is None:
             return None
-        return await super().save_if_version(record, expected_version)
+        return await super().save_if_version(
+            record, expected_version, clear_model_cooldowns=clear_model_cooldowns
+        )
 
 
 @pytest.mark.asyncio
@@ -5085,6 +5096,35 @@ async def test_delete_final_save_conflict_keeps_binding_reserved(tmp_path: Path)
     current: Final = await repository.get(record.id)
     assert current is not None and not service.gateway_environment(current).routable
     assert await service._ownership.owns(record.id, ("reserved",))
+
+
+@pytest.mark.asyncio
+async def test_delete_auth_file_clears_model_cooldowns_explicitly(tmp_path: Path) -> None:
+    from account_pool.domain import ModelCooldown
+
+    now: Final = utc_now()
+    cooldown: Final = ModelCooldown(model="gpt-5", retry_at=now + timedelta(hours=5), reason="rate_limit")
+    record: Final = _record(status=EnvironmentStatus.READY).model_copy(
+        update={"model_cooldowns": (cooldown,)}
+    )
+    repository: Final = MemoryRepository(record)
+    runtime: Final = FakeRuntime()
+    cli: Final = FakeCLIProxy()
+    service: Final = EnvironmentService(
+        settings=_settings(tmp_path),
+        repository=repository,
+        runtime=runtime,
+        cli_proxy=cli,
+        proxy_profiles=EmptyProfiles(),
+        secrets=EnvironmentSecretDeriver("s" * 32),
+        channels=_fake_channels(runtime, cli),
+    )
+    result: Final = await service.delete_auth_file(record.id)
+    assert isinstance(result, Success)
+    stored: Final = await repository.get(record.id)
+    assert stored is not None
+    assert stored.model_cooldowns == ()
+    assert repository.last_clear_model_cooldowns is True
 
 
 @pytest.mark.asyncio

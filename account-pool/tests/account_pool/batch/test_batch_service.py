@@ -525,3 +525,31 @@ async def test_batch_enable_failover_keeps_inheriting_cards_unchanged() -> None:
     assert await service.run_once()
     assert batches.finished == (True, "Failover already enabled", None)
     assert policies.records == {}
+
+
+@pytest.mark.asyncio
+async def test_batch_run_until_cancelled_survives_transient_error() -> None:
+    import asyncio
+
+    stopped: Final = asyncio.Event()
+    attempts = 0
+
+    class _FlakyBatches(MemoryBatches):
+        async def claim(self) -> BatchClaim | None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("transient db error with secret=token")
+            stopped.set()
+            return None
+
+    environments: Final = MemoryRepository(_record(status=EnvironmentStatus.READY))
+    service: Final = BatchService(
+        _FlakyBatches(),
+        environments,
+        UpdatingService(environments),
+        MemoryPolicies(),
+        ErrorLogService(MemoryLogs()),
+    )
+    await asyncio.wait_for(service.run_until_cancelled(stopped, interval=0.01), timeout=2.0)
+    assert attempts == 2
