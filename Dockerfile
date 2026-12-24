@@ -72,6 +72,10 @@ RUN uv sync --frozen --no-install-project --no-install-workspace --no-default-gr
 # Copy full source tree
 COPY . .
 
+# Extract only locked version strings for the tracked-projects endpoint so runtime
+# does not need lockfiles or package.json on disk.
+RUN python3 -c 'import json, re; from pathlib import Path; r = Path("/app"); rd = lambda p: (r / p).read_text(encoding="utf-8") if (r / p).is_file() else ""; s = json.loads(rd("account-pool/cliproxy-adapter/sources.json") or "{}"); p = json.loads(rd("ui/litellm-dashboard/package.json") or "{}"); d, dd = p.get("dependencies", {}), p.get("devDependencies", {}); m = lambda pat, t: (mm.group(1) if (mm := re.search(pat, t)) else None); lock = rd("account-pool/browser-worker/requirements.lock"); out = {"product_series": rd("deploy/VERSION").strip() or "v2.2", "litellm_version": m(r"(?m)^version\s*=\s*\"([^\"]+)\"", rd("pyproject.toml")), "cpa_commit": s.get("cliproxyapi", {}).get("commit"), "cpa_upstream_head": s.get("official_upstream_observed_head"), "cpa_observed_date": s.get("observed_date"), "cpa_patch_sha": s.get("patch", {}).get("sha256"), "cockpit_commit": s.get("cockpit", {}).get("commit"), "cockpit_license": s.get("cockpit", {}).get("license"), "camoufox_ver": m(r"/camoufox/releases/download/(v[0-9A-Za-z._-]+)/", rd("account-pool/browser-worker/Dockerfile")), "camoufox_sdk": m(r"(?m)^camoufox==([0-9A-Za-z._+-]+)", lock), "playwright_ver": m(r"(?m)^playwright==([0-9A-Za-z._+-]+)", lock), "frontend_deps": {k: d[k] for k in ("next", "react", "@base-ui/react", "recharts", "i18next", "dayjs") if k in d} | ({"tailwindcss": dd["tailwindcss"]} if "tailwindcss" in dd else {})}; (r / "tracked-versions.json").write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")'
+
 # Replace the committed UI bundle with the one built from this exact source.
 # Clearing first drops the committed bundle's content-hashed chunks that COPY
 # would otherwise leave behind alongside the fresh ones.
@@ -131,6 +135,7 @@ COPY --from=builder /app/litellm-proxy-extras /app/litellm-proxy-extras
 # generated client at build time, so `prisma migrate deploy` on a fresh
 # database needs no npm and no network access (#33650, #24554).
 COPY --from=builder /opt/prisma /opt/prisma
+COPY --from=builder /app/tracked-versions.json /app/tracked-versions.json
 
 RUN find /app/.venv -type f -path "*/tornado/test/*" -delete && \
     find /app/.venv -type d -path "*/tornado/test" -delete && \

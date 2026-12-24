@@ -299,7 +299,12 @@ it.each(["linux", "windows", "macos"])(
     expect(language).toHaveTextContent("按代理出口自动匹配");
     const system = screen.getByRole("combobox", { name: "浏览器系统" });
     expect(system).toHaveTextContent("Linux");
-    await chooseSelectOption(user, system, os === "windows" ? "Windows" : os === "macos" ? "macOS" : "Linux");
+    const osLabels = new Map([
+      ["windows", "Windows"],
+      ["macos", "macOS"],
+      ["linux", "Linux"],
+    ]);
+    await chooseSelectOption(user, system, osLabels.get(os) ?? "Linux");
     fireEvent.change(screen.getByRole("textbox", { name: "配置名称" }), { target: { value: "代理自动匹配" } });
     await user.click(screen.getByRole("button", { name: "生成并验证" }));
     await waitFor(() =>

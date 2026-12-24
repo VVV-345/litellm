@@ -131,7 +131,7 @@ def _short_sha(sha: str | None) -> str | None:
     return sha[:10] if sha and len(sha) >= 10 else sha
 
 
-def _parse_version_tuple(raw: str | None) -> tuple[int, int, int] | None:
+def _parse_version_tuple(raw: str | None) -> tuple[int, int, int, int, str] | None:
     if not raw:
         return None
     match: Final = _SEMVER_RE.search(raw)
@@ -140,7 +140,9 @@ def _parse_version_tuple(raw: str | None) -> tuple[int, int, int] | None:
     major: Final = int(match.group(1))
     minor: Final = int(match.group(2))
     patch: Final = int(match.group(3) or "0")
-    return (major, minor, patch)
+    prerelease: Final = match.group(4) or ""
+    # 正式版（1）大于同主次修订号的预发布版（0），避免 beta 被误判为已最新。
+    return (major, minor, patch, 0 if prerelease else 1, prerelease)
 
 
 def _compare_status(
@@ -190,10 +192,13 @@ def _load_lock_package_version(repo_root: Path, package_name: str, fallback: str
     return match.group(1) if match else fallback
 
 
-def _load_frontend_deps(repo_root: Path) -> tuple[TrackedComponentItem, ...]:
+def _load_frontend_deps(
+    repo_root: Path,
+    manifest_deps: Mapping[str, object] = _EMPTY_MAP,
+) -> tuple[TrackedComponentItem, ...]:
     pkg: Final = _read_json(repo_root / "ui" / "litellm-dashboard" / "package.json")
-    deps: Final = _as_map(pkg.get("dependencies")) if pkg else _EMPTY_MAP
-    dev_deps: Final = _as_map(pkg.get("devDependencies")) if pkg else _EMPTY_MAP
+    deps: Final = _as_map(pkg.get("dependencies")) if pkg else manifest_deps
+    dev_deps: Final = _as_map(pkg.get("devDependencies")) if pkg else manifest_deps
 
     def pick(name: str, fallback: str, *, is_dev: bool = False) -> str:
         source_map: Final = dev_deps if is_dev else deps
@@ -252,30 +257,76 @@ def _load_frontend_deps(repo_root: Path) -> tuple[TrackedComponentItem, ...]:
     )
 
 
+def _load_build_manifest(repo_root: Path) -> Mapping[str, object]:
+    local_manifest: Final = _read_json(repo_root / "tracked-versions.json")
+    if local_manifest is not None:
+        return local_manifest
+    if not (repo_root / "deploy" / "VERSION").is_file():
+        app_manifest: Final = _read_json(Path("/app/tracked-versions.json"))
+        if app_manifest is not None:
+            return app_manifest
+    return _EMPTY_MAP
+
+
 def _load_snapshot(
     repo_root: Path,
 ) -> tuple[str, str | None, tuple[TrackedProjectItem, ...], tuple[TrackedComponentItem, ...]]:
-    product_series: Final = (_read_text(repo_root / "deploy" / "VERSION") or "v2.2").strip() or "v2.2"
+    manifest: Final = _load_build_manifest(repo_root)
+    product_series: Final = (
+        (_read_text(repo_root / "deploy" / "VERSION") or _as_str(manifest.get("product_series")) or "v2.2").strip()
+        or "v2.2"
+    )
     product_tag: Final = _as_str(os.environ.get("LITELLM_RELEASE_TAG") or os.environ.get("DEPLOY_TAG"))
     sources: Final = _read_json(repo_root / "account-pool" / "cliproxy-adapter" / "sources.json") or _EMPTY_MAP
     cpa: Final = _as_map(sources.get("cliproxyapi"))
     cockpit: Final = _as_map(sources.get("cockpit"))
     patch: Final = _as_map(sources.get("patch"))
 
-    litellm_version: Final = _load_pyproject_version(repo_root)
-    cpa_commit: Final = _as_str(cpa.get("commit"), "a628a52688b93c182cad12b55381c8869661caab")
+    manifest_litellm: Final = _as_str(manifest.get("litellm_version"))
+    litellm_version: Final = (
+        _load_pyproject_version(repo_root)
+        if (repo_root / "pyproject.toml").is_file() or manifest_litellm is None
+        else manifest_litellm
+    )
+    cpa_commit: Final = _as_str(
+        cpa.get("commit"),
+        _as_str(manifest.get("cpa_commit"), "a628a52688b93c182cad12b55381c8869661caab"),
+    )
     cpa_upstream_head: Final = _as_str(
         sources.get("official_upstream_observed_head"),
-        "bdfbde680ea9ab11d8d8565cf4dc451234caea05",
+        _as_str(manifest.get("cpa_upstream_head"), "bdfbde680ea9ab11d8d8565cf4dc451234caea05"),
     )
-    cpa_observed_date: Final = _as_str(sources.get("observed_date"), "2026-12-20")
-    cpa_patch_sha: Final = _as_str(patch.get("sha256"))
-    cockpit_commit: Final = _as_str(cockpit.get("commit"), "76fbea02ba8ab5a071205a0bfa59ef4db5cc64b4")
-    cockpit_license: Final = _as_str(cockpit.get("license"), "CC-BY-NC-SA-4.0")
+    cpa_observed_date: Final = _as_str(
+        sources.get("observed_date"),
+        _as_str(manifest.get("cpa_observed_date"), "2026-12-20"),
+    )
+    cpa_patch_sha: Final = _as_str(patch.get("sha256"), _as_str(manifest.get("cpa_patch_sha")))
+    cockpit_commit: Final = _as_str(
+        cockpit.get("commit"),
+        _as_str(manifest.get("cockpit_commit"), "76fbea02ba8ab5a071205a0bfa59ef4db5cc64b4"),
+    )
+    cockpit_license: Final = _as_str(
+        cockpit.get("license"),
+        _as_str(manifest.get("cockpit_license"), "CC-BY-NC-SA-4.0"),
+    )
 
-    camoufox_ver: Final = _load_camoufox_binary_version(repo_root)
-    camoufox_sdk: Final = _load_lock_package_version(repo_root, "camoufox", "0.5.9")
-    playwright_ver: Final = _load_lock_package_version(repo_root, "playwright", "1.62.0")
+    camoufox_ver: Final = (
+        _load_camoufox_binary_version(repo_root)
+        if (repo_root / "account-pool" / "browser-worker" / "Dockerfile").is_file()
+        else _as_str(manifest.get("camoufox_ver"), "v158.0.1-beta.41") or "v158.0.1-beta.41"
+    )
+    lock_exists: Final = (repo_root / "account-pool" / "browser-worker" / "requirements.lock").is_file()
+    camoufox_sdk: Final = (
+        _load_lock_package_version(repo_root, "camoufox", "0.5.9")
+        if lock_exists
+        else _as_str(manifest.get("camoufox_sdk"), "0.5.9") or "0.5.9"
+    )
+    playwright_ver: Final = (
+        _load_lock_package_version(repo_root, "playwright", "1.62.0")
+        if lock_exists
+        else _as_str(manifest.get("playwright_ver"), "1.62.0") or "1.62.0"
+    )
+    manifest_frontend_deps: Final = _as_map(manifest.get("frontend_deps"))
 
     projects: Final = (
         TrackedProjectItem(
@@ -403,7 +454,7 @@ def _load_snapshot(
         ),
     )
 
-    return product_series, product_tag, projects, (*infra_components, *_load_frontend_deps(repo_root))
+    return product_series, product_tag, projects, (*infra_components, *_load_frontend_deps(repo_root, manifest_frontend_deps))
 
 
 async def _fetch_github_latest_release(repo: str) -> _ReleaseObservation:
@@ -487,9 +538,25 @@ class TrackedProjectsService:
         self._lock = asyncio.Lock()
         self._last_checked_epoch: float | None = None
         self._observations: Mapping[str, _ReleaseObservation] = _EMPTY_OBS  # rebind-ok: atomic snapshot swap under lock
+        self._snapshot: tuple[str, str | None, tuple[TrackedProjectItem, ...], tuple[TrackedComponentItem, ...]] | None = None  # rebind-ok: lazy cached immutable snapshot
 
-    def _build_response(self, *, cached: bool, refresh_throttled: bool) -> TrackedProjectsResponse:
-        series, tag, base_projects, components = _load_snapshot(self._repo_root)
+    async def _get_snapshot(
+        self,
+    ) -> tuple[str, str | None, tuple[TrackedProjectItem, ...], tuple[TrackedComponentItem, ...]]:
+        if self._snapshot is not None:
+            return self._snapshot
+        loaded: Final = await asyncio.to_thread(_load_snapshot, self._repo_root)
+        self._snapshot = loaded
+        return loaded
+
+    def _build_response(
+        self,
+        snapshot: tuple[str, str | None, tuple[TrackedProjectItem, ...], tuple[TrackedComponentItem, ...]],
+        *,
+        cached: bool,
+        refresh_throttled: bool,
+    ) -> TrackedProjectsResponse:
+        series, tag, base_projects, components = snapshot
         checked_at_iso: Final = (
             _iso_from_epoch(self._last_checked_epoch) if self._last_checked_epoch is not None else None
         )
@@ -515,24 +582,31 @@ class TrackedProjectsService:
             components=components,
         )
 
-    def _cached_or_throttled(self, now: float, *, refresh: bool) -> TrackedProjectsResponse | None:
+    def _cached_or_throttled(
+        self,
+        snapshot: tuple[str, str | None, tuple[TrackedProjectItem, ...], tuple[TrackedComponentItem, ...]],
+        now: float,
+        *,
+        refresh: bool,
+    ) -> TrackedProjectsResponse | None:
         if self._last_checked_epoch is None:
             return None
         age: Final = now - self._last_checked_epoch
         if not refresh and age < self._cache_ttl_seconds:
-            return self._build_response(cached=True, refresh_throttled=False)
+            return self._build_response(snapshot, cached=True, refresh_throttled=False)
         if refresh and age < self._refresh_cooldown_seconds:
-            return self._build_response(cached=True, refresh_throttled=True)
+            return self._build_response(snapshot, cached=True, refresh_throttled=True)
         return None
 
     async def get_tracked_projects(self, *, refresh: bool = False) -> TrackedProjectsResponse:
-        early: Final = self._cached_or_throttled(self._clock(), refresh=refresh)
+        snapshot: Final = await self._get_snapshot()
+        early: Final = self._cached_or_throttled(snapshot, self._clock(), refresh=refresh)
         if early is not None:
             return early
 
         async with self._lock:
             now: Final = self._clock()
-            locked_early: Final = self._cached_or_throttled(now, refresh=refresh)
+            locked_early: Final = self._cached_or_throttled(snapshot, now, refresh=refresh)
             if locked_early is not None:
                 return locked_early
 
@@ -557,7 +631,7 @@ class TrackedProjectsService:
             )
             self._observations = merged
             self._last_checked_epoch = now
-            return self._build_response(cached=False, refresh_throttled=False)
+            return self._build_response(snapshot, cached=False, refresh_throttled=False)
 
 
 def create_tracked_projects_router(service: TrackedProjectsService | None = None) -> APIRouter:

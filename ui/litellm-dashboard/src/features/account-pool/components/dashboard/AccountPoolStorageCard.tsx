@@ -76,6 +76,37 @@ export const AccountPoolStorageCard = ({
 
   const shareWidth = usage ? Math.max(0, Math.min(100, usage.disk.project_share_percent)) : 0;
 
+  const renderSummary = () => {
+    if (loading && !usage) {
+      return <Skeleton className="h-4 w-48" />;
+    }
+    if (error && !usage) {
+      return (
+        <span role="status" className="text-amber-700 dark:text-amber-400">
+          {copy.loadError}
+        </span>
+      );
+    }
+    if (!usage) {
+      return null;
+    }
+    return (
+      <>
+        <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
+          {formatStorageBytes(usage.project_bytes)}
+        </span>
+        <span>
+          {copy.diskShare(
+            usage.disk.project_share_percent,
+            formatStorageBytes(usage.disk.free_bytes),
+            formatStorageBytes(usage.disk.total_bytes),
+          )}
+        </span>
+        <span>{copy.files(usage.project_file_count)}</span>
+      </>
+    );
+  };
+
   return (
     <section
       aria-label={copy.title}
@@ -88,27 +119,7 @@ export const AccountPoolStorageCard = ({
             <HardDrive className="size-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
             {copy.title}
           </span>
-          {loading && !usage ? (
-            <Skeleton className="h-4 w-48" />
-          ) : error && !usage ? (
-            <span role="status" className="text-amber-700 dark:text-amber-400">
-              {copy.loadError}
-            </span>
-          ) : usage ? (
-            <>
-              <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
-                {formatStorageBytes(usage.project_bytes)}
-              </span>
-              <span>
-                {copy.diskShare(
-                  usage.disk.project_share_percent,
-                  formatStorageBytes(usage.disk.free_bytes),
-                  formatStorageBytes(usage.disk.total_bytes),
-                )}
-              </span>
-              <span>{copy.files(usage.project_file_count)}</span>
-            </>
-          ) : null}
+          {renderSummary()}
         </div>
         <div className="flex items-center gap-2">
           {usage && (

@@ -90,11 +90,11 @@ const sampleUsage: AccountPoolStorageUsage = {
   manager_included: true,
 };
 
-const renderPage = (role = "Admin") => {
+const renderPage = (role = "Admin", isViewOnly = false) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <AccountPoolStorageSettings accessToken="token-1" userRole={role} />
+      <AccountPoolStorageSettings accessToken="token-1" userRole={role} isViewOnly={isViewOnly} />
     </QueryClientProvider>,
   );
 };
@@ -112,6 +112,12 @@ describe("AccountPoolStorageSettings", () => {
 
   it("blocks non-admin roles without calling storage APIs", async () => {
     renderPage("Internal User");
+    expect(await screen.findByText("仅代理管理员可查看或清理项目存储空间。")).toBeInTheDocument();
+    expect(getUsageMock).not.toHaveBeenCalled();
+  });
+
+  it("blocks view-only admins without calling storage APIs", async () => {
+    renderPage("Admin", true);
     expect(await screen.findByText("仅代理管理员可查看或清理项目存储空间。")).toBeInTheDocument();
     expect(getUsageMock).not.toHaveBeenCalled();
   });

@@ -2,7 +2,7 @@
 
 日常更新、GitHub/GHCR 凭据核对、兼容性检查和回退统一从 [更新操作手册](UPDATE_RUNBOOK.md) 开始；本文主要用于首次安装
 
-五个基础容器一起起：LiteLLM 主服务、号池 Manager、两个独立数据库、Docker Socket Proxy。账号容器由 Manager 按需创建。镜像从 ghcr.io/vvv-345 拉取，不需要在服务器上构建。LiteLLM、数据库和 Manager 的宿主机端口只绑定回环地址，公网入口必须使用 HTTPS 反向代理
+七个基础容器一起起：LiteLLM 主服务、号池 Manager、两个独立数据库、两个 Docker Socket Proxy 和发布器 `release-worker`。账号容器由 Manager 按需创建。镜像从 ghcr.io/vvv-345 拉取，不需要在服务器上构建。LiteLLM、数据库、Manager 和 `release-worker` 的宿主机端口只绑定回环地址，公网入口必须使用 HTTPS 反向代理
 
 ## 首次部署
 
@@ -20,6 +20,7 @@
    - `DEPLOY_TAG`：镜像版本号，用 commit 号，本指南写的是 `47b84b0023`
    - `LITELLM_MASTER_KEY`、`UI_PASSWORD`、`LITELLM_DB_PASSWORD`、`ACCOUNT_POOL_DB_PASSWORD`：使用 `openssl rand -hex 32` 分别生成
    - `ACCOUNT_POOL_MANAGER_TOKEN`：`openssl rand -hex 32` 生成
+   - `ACCOUNT_POOL_RELEASE_TOKEN`：`openssl rand -hex 32` 生成（至少 32 位，`release-worker` 启动必填）
    - `ACCOUNT_POOL_SECRET_SEED`：`openssl rand -hex 32` 生成，**定了以后不能换**
    - `ACCOUNT_POOL_OAUTH_BROWSER_IMAGE`：填写 GitHub Actions 发布后返回的 worker 镜像完整 `@sha256:` 引用；留空则不启用受控浏览器
    - `ACCOUNT_POOL_SSH_HOST`：服务器公网 IP 或域名
@@ -30,7 +31,7 @@
    ```bash
    echo "<GitHub PAT>" | docker login ghcr.io -u VVV-345 --password-stdin
    docker compose up -d
-   docker compose ps   # 五个服务都应为 healthy/running
+   docker compose ps   # 七个服务都应为 healthy/running
    ```
 
    GitHub PAT 需要 `read:packages` 权限。包目前是私有的；如果不想服务器登录，可以在 GitHub 包设置里改成 public
@@ -96,13 +97,14 @@ Clash 在宿主机上时设置 `ACCOUNT_POOL_PROXY_GATEWAY_HOST=host.docker.inte
 
 ### 发布新版本
 
-向 `CLIProxyAPI分支` 推送提交后，GitHub Actions 会自动构建并发布以下两个镜像到 GHCR。镜像 tag 是该提交号的前 10 位，例如 `56db4cf0a3`
+向 `CLIProxyAPI分支` 推送提交后，GitHub Actions 会自动构建并发布统一镜像包 `ghcr.io/vvv-345/litellm-cliproxyapi`。镜像 tag 前缀区分组件，后面跟提交号前 10 位（例如 `eddfde1372`）：
 
-- `ghcr.io/vvv-345/litellm:<DEPLOY_TAG>`
-- `ghcr.io/vvv-345/account-pool-manager:<DEPLOY_TAG>`
-- `ghcr.io/vvv-345/account-pool-browser-worker:<DEPLOY_TAG>`
+- `ghcr.io/vvv-345/litellm-cliproxyapi:litellm-<DEPLOY_TAG>`
+- `ghcr.io/vvv-345/litellm-cliproxyapi:manager-<DEPLOY_TAG>`
+- `ghcr.io/vvv-345/litellm-cliproxyapi:browser-worker-<DEPLOY_TAG>`
+- `ghcr.io/vvv-345/litellm-cliproxyapi:cliproxyapi-<DEPLOY_TAG>`
 受控浏览器只接受完整 digest，不接受 tag。先在 Actions 的 worker 发布结果中复制 digest，再写入 `ACCOUNT_POOL_OAUTH_BROWSER_IMAGE`；未完成远程镜像和真实 Docker 验收前保持留空
-首次启用前，需要在 GitHub 的三个 GHCR 包设置中进入 `Package settings` -> `Manage Actions access`，添加仓库 `VVV-345/litellm` 并授予 `Admin`。三个包分别是 `litellm`、`account-pool-manager` 和 `account-pool-browser-worker`。这是一次性设置，授权后 Actions 使用短期 `GITHUB_TOKEN` 发布和清理旧版本，不需要创建或保存个人访问令牌
+首次启用前，需要在 GitHub 的统一 GHCR 包 `litellm-cliproxyapi` 设置中进入 `Package settings` -> `Manage Actions access`，添加仓库 `VVV-345/litellm` 并授予 `Admin`。这是一次性设置，授权后 Actions 使用短期 `GITHUB_TOKEN` 发布和清理旧版本，不需要创建或保存个人访问令牌
 
 发布完成后，**当前日常更新不再要求先做镜像或数据库备份**，可直接只替换两个业务容器，验收通过后再删除旧镜像（**绝不能加 `-v` 删除数据卷，也不要修改 `.env` 里的 `ACCOUNT_POOL_SECRET_SEED` 和数据库密码**）：
 

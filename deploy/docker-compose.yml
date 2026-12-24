@@ -31,6 +31,7 @@ services:
   litellm:
     container_name: litellm
     image: ghcr.io/vvv-345/litellm-cliproxyapi:litellm-${DEPLOY_TAG:?set DEPLOY_TAG}
+    command: ["--port", "4000", "--use_v2_migration_resolver"]
     restart: unless-stopped
     ports:
       - "127.0.0.1:4000:4000"

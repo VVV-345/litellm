@@ -154,3 +154,46 @@ def test_endpoint_allows_non_admin_authenticated_users(tmp_path: Path) -> None:
     body: Final = response.json()
     assert body["product_series"] == "v2.2"
     assert len(body["projects"]) == 4
+
+
+@pytest.mark.asyncio
+async def test_prerelease_comparison_and_manifest_snapshot_caching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from litellm.proxy.management_endpoints import tracked_projects as module
+
+    assert module._compare_status("camoufox", "v158.0.1-beta.41", "v158.0.1") == "update_available"
+    assert module._compare_status("camoufox", "v158.0.1-beta.41", "v158.0.1-beta.41") == "up_to_date"
+
+    manifest: Final = MappingProxyType(
+        {
+            "product_series": "v2.9",
+            "litellm_version": "1.105.2",
+            "cpa_commit": "1234567890abcdef",
+            "camoufox_ver": "v158.0.1-beta.41",
+            "frontend_deps": MappingProxyType({"next": "16.5.0"}),
+        }
+    )
+    (tmp_path / "tracked-versions.json").write_text(json.dumps(manifest, default=dict), encoding="utf-8")
+
+    load_calls = 0
+    real_load: Final = module._load_snapshot
+
+    def counting_load(root: Path):
+        nonlocal load_calls
+        load_calls += 1
+        return real_load(root)
+
+    monkeypatch.setattr(module, "_load_snapshot", counting_load)
+
+    async def fake_fetcher(_repo: str) -> _ReleaseObservation:
+        return _ReleaseObservation(check_status="error", check_error="offline")
+
+    service: Final = TrackedProjectsService(repo_root=tmp_path, fetcher=fake_fetcher)
+    first: Final = await service.get_tracked_projects()
+    second: Final = await service.get_tracked_projects()
+    assert first.product_series == "v2.9"
+    assert second.cached is True
+    assert load_calls == 1
+    assert any(c.id == "fw-next" and c.version == "16.5.0" for c in first.components)
+    assert any(p.id == "litellm" and p.current_version == "v1.105.2" for p in first.projects)

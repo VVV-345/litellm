@@ -6,7 +6,7 @@
 
 ## 关键入口
 
-[页面装配](../../../ui/litellm-dashboard/src/app/%28dashboard%29/account-pool/page.tsx)、[功能模块](../../../ui/litellm-dashboard/src/features/account-pool/)、[API 客户端](../../../ui/litellm-dashboard/src/features/account-pool/api/AccountPoolApi.ts)、[查询键](../../../ui/litellm-dashboard/src/features/account-pool/hooks/accountPoolQueryKeys.ts)、[LiteLLM 管理接口](../../../litellm/proxy/management_endpoints/account_pool_endpoints.py)、[Manager API](../../../account-pool/account_pool/api.py)、[Manager 装配](../../../account-pool/account_pool/app.py)
+[页面装配](<../../../ui/litellm-dashboard/src/app/(dashboard)/account-pool/page.tsx>)、[功能模块](../../../ui/litellm-dashboard/src/features/account-pool/)、[API 客户端](../../../ui/litellm-dashboard/src/features/account-pool/api/AccountPoolApi.ts)、[查询键](../../../ui/litellm-dashboard/src/features/account-pool/hooks/accountPoolQueryKeys.ts)、[LiteLLM 管理接口](../../../litellm/proxy/management_endpoints/account_pool_endpoints.py)、[Manager API](../../../account-pool/account_pool/api.py)、[Manager 装配](../../../account-pool/account_pool/app.py)
 
 ## 输入输出与流程
 

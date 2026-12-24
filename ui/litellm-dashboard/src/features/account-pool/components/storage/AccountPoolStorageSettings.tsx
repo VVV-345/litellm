@@ -44,7 +44,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { clearFullLogs, fullLogStorage } from "@/components/view_logs/fullLogsApi";
 import { clearOperationLogs, getOperationLogStorage } from "@/components/view_logs/operationLogsApi";
 import { pageHref } from "@/utils/migratedPages";
-import { isAdminRole } from "@/utils/roles";
 import { toast } from "@/lib/toast";
 import {
   cleanupAccountPoolStorage,
@@ -58,6 +57,7 @@ import {
 } from "../../api/AccountPoolStorageApi";
 import { accountPoolQueryKeys } from "../../hooks/accountPoolQueryKeys";
 import { formatDateTime } from "../../utils/AccountPoolFormatters";
+import { canManageAccountPool } from "../../utils/AccountPoolPermissions";
 import { formatStorageBytes } from "../dashboard/AccountPoolStorageCard";
 
 type RetentionChoice = "all" | "7" | "14" | "30" | "45";
@@ -71,6 +71,7 @@ type PendingAction =
 export interface AccountPoolStorageSettingsProps {
   accessToken: string | null;
   userRole: string | null;
+  isViewOnly?: boolean;
 }
 
 const RETENTION_CHOICES: readonly RetentionChoice[] = ["all", "7", "14", "30", "45"];
@@ -94,7 +95,11 @@ const SUMMARY_KEYS: ReadonlySet<string> = new Set<AccountPoolStorageSummaryCateg
 
 const formatNumber = (value: number, locale: string): string => new Intl.NumberFormat(locale).format(value);
 
-export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoolStorageSettingsProps) => {
+export const AccountPoolStorageSettings = ({
+  accessToken,
+  userRole,
+  isViewOnly = false,
+}: AccountPoolStorageSettingsProps) => {
   const { t, i18n } = useTranslation();
   const locale = i18n.language || "zh-CN";
   const categoryLabel = (category: string): string =>
@@ -102,7 +107,7 @@ export const AccountPoolStorageSettings = ({ accessToken, userRole }: AccountPoo
   const retentionLabel = (value: RetentionChoice | ManagerLogRetentionChoice): string =>
     value === "all" ? t("storageSettings.retentionAll") : t("storageSettings.retentionDays", { days: value });
   const queryClient = useQueryClient();
-  const authorized = Boolean(accessToken && userRole && isAdminRole(userRole));
+  const authorized = Boolean(accessToken && userRole && canManageAccountPool(userRole, isViewOnly));
 
   const [fullLogDays, setFullLogDays] = useState<RetentionChoice>("30");
   const [operationLogDays, setOperationLogDays] = useState<RetentionChoice>("30");
