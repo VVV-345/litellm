@@ -2679,3 +2679,78 @@ def test_saved_login_can_replace_allows_active_at_fallback_and_refresh_failures_
         {"credential_refresh": CredentialRefreshStatus(save_pending=True, schedule_reason="reauthorization_required")},
     ):
         assert not saved_login_can_replace(fallback_ready.model_copy(update=blocked_updates), "user@example.test", now)
+
+
+def test_antigravity_automation_digest_credentials_and_script_store(tmp_path: Path) -> None:
+    import base64
+
+    from account_pool.credential_ownership import oauth_account_digest
+    from account_pool.domain import SupplierKind
+    from account_pool.oauth_automation.login_scripts import (
+        LoginScriptFile,
+        LoginScriptPackage,
+        LoginScriptStore,
+        LoginScriptUpdate,
+    )
+    from account_pool.oauth_automation.service import credential_email
+    from pydantic import SecretStr
+
+    secrets: Final = EnvironmentSecretDeriver("x" * 32)
+    assert credential_email("user@gmail.com----pw", SupplierKind.GOOGLE_ANTIGRAVITY) == "user@gmail.com"
+    assert (
+        credential_email("user@gmail.com----pw----JBSWY3DPEHPK3PXP", SupplierKind.GOOGLE_ANTIGRAVITY)
+        == "user@gmail.com"
+    )
+    assert credential_email("user@gmail.com----pw", SupplierKind.OPENAI_CODEX) is None
+    assert oauth_account_digest("user@gmail.com", secrets, SupplierKind.OPENAI_CODEX) != oauth_account_digest(
+        "user@gmail.com", secrets, SupplierKind.GOOGLE_ANTIGRAVITY
+    )
+
+    store: Final = LoginScriptStore(tmp_path / "login.json", "k" * 32)
+    codex_path: Final = store._path_for("openai_codex")
+    ag_path: Final = store._path_for("google_antigravity")
+    assert codex_path != ag_path
+    assert "google_antigravity" in ag_path.name
+    pkg: Final = LoginScriptPackage(
+        entrypoint="login.mjs",
+        files=(
+            LoginScriptFile(
+                path="login.mjs",
+                data=base64.b64encode(b"export function automateLogin() {}").decode(),
+            ),
+        ),
+    )
+    assert isinstance(
+        store.update(LoginScriptUpdate(publisher_key=SecretStr("k" * 32), package=pkg, supplier="google_antigravity")),
+        Success,
+    )
+    assert store.status("openai_codex").active is None
+    assert store.status("google_antigravity").active is not None
+
+
+async def test_antigravity_recovery_sets_oauth_verification_pending(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from account_pool.application.environments.authorization import EnvironmentAuthorization
+    from account_pool.domain import AuthorizationFlow, ChannelKind, SupplierKind
+
+    record: Final = _record(status=EnvironmentStatus.AWAITING_AUTHORIZATION).model_copy(
+        update={
+            "supplier": SupplierKind.GOOGLE_ANTIGRAVITY,
+            "channel": ChannelKind.CLIPROXYAPI,
+            "authorization_flow": AuthorizationFlow.BROWSER_OAUTH,
+            "oauth_automation_operation": None,
+            "auth_file_name": "antigravity.json",
+        }
+    )
+    service: Final = _service(record, FakeCLIProxy(), tmp_path)
+    validated_record: Final = record.model_copy(update={"status": EnvironmentStatus.READY})
+    with (
+        patch.object(EnvironmentAuthorization, "validate_authorized", AsyncMock(return_value=validated_record)),
+        patch.object(EnvironmentAuthorization, "_discard_confirmed_stage", AsyncMock()),
+    ):
+        result: Final = await service._authorization_operations.complete_authorization(
+            record, recovery_content=b'{"access_token":"t"}'
+        )
+    assert isinstance(result, Success)
+    assert result.value.oauth_verification_pending is True

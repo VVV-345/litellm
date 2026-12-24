@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypeAlias
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress, SecretStr, model_validator
 
 Locale = Annotated[str, Field(pattern=r"^[a-z]{2,3}-[A-Z]{2}$")]
+AutomationSupplier: TypeAlias = Literal["openai_codex", "google_antigravity"]
 
 
 Stage = Literal[
@@ -80,6 +81,7 @@ class AutomationDraft(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     name: str = Field(min_length=1, max_length=80, pattern=r".*\S.*")
     proxy_profile_id: str = Field(min_length=1, max_length=120)
+    supplier: AutomationSupplier = "openai_codex"
 
 
 class JobInput(BaseModel):
@@ -97,6 +99,7 @@ class JobView(BaseModel):
     id: UUID
     environment_id: UUID
     profile_id: UUID
+    supplier: AutomationSupplier = "openai_codex"
     stage: Stage = "queued"
     message: str = "等待开启自动化后串行执行"
     proxy_profile_id: str
@@ -173,6 +176,7 @@ class LoginScriptUpdate(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     publisher_key: SecretStr = Field(min_length=32, max_length=128)
     package: LoginScriptPackage | None = Field(repr=False)
+    supplier: AutomationSupplier = "openai_codex"
 
 
 class LoginScriptInfo(BaseModel):

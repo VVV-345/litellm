@@ -11,6 +11,7 @@ from fastapi.routing import APIRoute
 from account_pool.oauth_automation.login_scripts import LoginScriptStatus, LoginScriptUpdate
 from account_pool.oauth_automation.models import (
     AutomationScreen,
+    AutomationSupplier,
     AutomationView,
     JobAction,
     JobInput,
@@ -71,8 +72,8 @@ def create_automation_router(runner: AutomationRunner, authorize: Callable[..., 
     async def self_check() -> AutomationView:
         return _unwrap(await registry.self_check())
 
-    async def login_script() -> LoginScriptStatus:
-        return LoginScriptStatus() if registry.login_scripts is None else registry.login_scripts.status()
+    async def login_script(supplier: AutomationSupplier = "openai_codex") -> LoginScriptStatus:
+        return LoginScriptStatus() if registry.login_scripts is None else registry.login_scripts.status(supplier)
 
     async def update_login_script(request: LoginScriptUpdate) -> LoginScriptStatus:
         if registry.login_scripts is None:

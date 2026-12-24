@@ -102,9 +102,13 @@ def credential_identity(content: bytes, supplier: str, secrets: EnvironmentSecre
     )
 
 
-def oauth_account_digest(email: str, secrets: EnvironmentSecretDeriver) -> str:
+def oauth_account_digest(
+    email: str, secrets: EnvironmentSecretDeriver, supplier: str = "openai_codex"
+) -> str:
+    # 兼容既有 Codex 指纹摘要；其余供应商按独立命名空间隔离，避免同邮箱跨供应商碰撞。
+    scope: Final = "codex" if supplier in ("openai_codex", "codex") else supplier
     key: Final = secrets.derive(UUID(int=0), SecretPurpose.CREDENTIAL_IDENTITY).encode()
-    return hmac.new(key, f"oauth-automation:codex:{email.casefold()}".encode(), hashlib.sha256).hexdigest()
+    return hmac.new(key, f"oauth-automation:{scope}:{email.casefold()}".encode(), hashlib.sha256).hexdigest()
 
 
 class CredentialOwnership:

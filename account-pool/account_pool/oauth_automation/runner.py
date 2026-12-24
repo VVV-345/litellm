@@ -18,7 +18,7 @@ import httpx
 from account_pool.application.authorization import saved_login_can_replace
 from account_pool.controlled_oauth_browser import ControlledOAuthBrowser
 from account_pool.credential_ownership import OAUTH_AUTOMATION_LOCK
-from account_pool.domain import CreateEnvironmentRequest, EnvironmentRecord, EnvironmentStatus, utc_now
+from account_pool.domain import CreateEnvironmentRequest, EnvironmentRecord, EnvironmentStatus, SupplierKind, utc_now
 from account_pool.manager_logs import (
     BrowserPageDiagnostic,
     ManagerDiagnostic,
@@ -425,7 +425,7 @@ class AutomationRunner:
 
     async def _launch(self, row: StoredJob) -> None:
         scripts: Final = self.registry.login_scripts
-        script: Final = Success(None) if scripts is None else scripts.read()
+        script: Final = Success(None) if scripts is None else scripts.read(row.item.supplier)
         if isinstance(script, Failure):
             await self._finish(row, "failed", script.message, reason="script_invalid")
             return
@@ -440,7 +440,9 @@ class AutomationRunner:
                 return
             draft: Final = await self.browser.service.prepare_oauth_draft(
                 CreateEnvironmentRequest(
-                    name=row.draft.name, proxy_profile_id=row.draft.proxy_profile_id,
+                    name=row.draft.name,
+                    supplier=SupplierKind(row.draft.supplier),
+                    proxy_profile_id=row.draft.proxy_profile_id,
                     operation_id=f"oauth-draft:{row.item.id.hex}",
                 ),
                 row.item.environment_id,
@@ -472,12 +474,14 @@ class AutomationRunner:
             record: Final = await self.registry.environments.get(row.item.environment_id)
             email: Final = None if record is None else record.credential_email
             reauthorize_email: Final = (
-                email if record is not None and email is not None and self.registry.identity(email) == row.account_digest
+                email if record is not None and email is not None
+                and self.registry.identity(email, record.supplier) == row.account_digest
                 and saved_login_can_replace(record, email, self.clock()) else None
             )
             if (
                 record is None
                 or record.status is EnvironmentStatus.DELETING
+                or record.supplier.value != row.item.supplier
                 or ((record.auth_file_name or record.credential_fingerprints) and reauthorize_email is None)
                 or not record.enabled
                 or record.manual_cooldown
@@ -560,6 +564,7 @@ class AutomationRunner:
                         expires_at=claimed.item.expires_at,
                         human_timeout_seconds=state.settings.human_timeout_seconds,
                         login_script_package=bundle.payload if bundle else None,
+                        supplier=row.item.supplier,
                     ),
                 )
                 durable: Final = next(
@@ -733,7 +738,7 @@ class AutomationRunner:
                     reason="credentials_unavailable",
                 )
             return
-        if record.credential_email is None or self.registry.identity(record.credential_email) != row.account_digest:
+        if record.credential_email is None or self.registry.identity(record.credential_email, record.supplier) != row.account_digest:
             async with self.registry.ownership.operation(record.id):
                 current: Final = await self.registry.environments.get(record.id)
                 if current is None or current != record or current.oauth_automation_operation != operation(row):
@@ -794,6 +799,7 @@ class AutomationRunner:
                 row, "verification_failed", "凭据已保存，但选定模型不可路由或仍在冷却；请仅重试验收", reason="model_unavailable",
             )
             return
+        antigravity: Final = record.supplier is SupplierKind.GOOGLE_ANTIGRAVITY
         checking: Final = await self._save(
             row.model_copy(
                 update={
@@ -802,7 +808,11 @@ class AutomationRunner:
                         update={
                             "stage": "verifying",
                             "model": model,
-                            "message": "凭据已保存，正在验证同卡 Chat 与 Responses 实际返回",
+                            "message": (
+                                "凭据已保存，正在验证同卡 Chat 实际返回"
+                                if antigravity
+                                else "凭据已保存，正在验证同卡 Chat 与 Responses 实际返回"
+                            ),
                         }
                     ),
                 }
@@ -811,7 +821,7 @@ class AutomationRunner:
         try:
             assert row.item.expires_at is not None
             async with asyncio.timeout(max(0.1, (row.item.expires_at - self.clock()).total_seconds())):
-                inference: Final = asyncio.create_task(self.worker.verify(endpoint, model))
+                inference: Final = asyncio.create_task(self.worker.verify(endpoint, model, supplier=record.supplier))
                 cancellation: Final = asyncio.create_task(self._wait_for_cancel(row.item.id))
                 try:
                     done, _ = await asyncio.wait((inference, cancellation), return_when=asyncio.FIRST_COMPLETED)
@@ -823,6 +833,7 @@ class AutomationRunner:
             if accepted is None:
                 await self._finish(checking, "cancelled", "任务已取消；已中止本地请求，上游是否已处理无法保证")
                 return
+            passed: Final = accepted.chat if antigravity else (accepted.chat and accepted.responses)
             result: Final = checking.model_copy(
                 update={
                     "model_check_deferred": accepted.temporary_failure and row.email_rebinding_job_id is None,
@@ -836,11 +847,11 @@ class AutomationRunner:
             )
             await self._finish(
                 result,
-                "completed" if accepted.chat and accepted.responses else "verification_failed",
-                "同卡 Chat 与 Responses 验收通过"
-                if accepted.chat and accepted.responses
+                "completed" if passed else "verification_failed",
+                ("同卡 Chat 验收通过" if antigravity else "同卡 Chat 与 Responses 验收通过")
+                if passed
                 else f"凭据已保存，但模型推理未通过（{accepted.failure_detail or '结果未知'}）；请仅重试验收，不重新登录",
-                reason=None if accepted.chat and accepted.responses else "model_check_failed",
+                reason=None if passed else "model_check_failed",
             )
         except Exception:
             await self._finish(
@@ -948,7 +959,7 @@ class AutomationRunner:
                         onboarding_card_name(current.supplier.value, email.lower(), current.quota.plan_type)
                         if row.item.stage == "completed" and email and current.quota.plan_type
                         and not current.configuration_pending
-                        and self.registry.identity(email) == row.account_digest
+                        and self.registry.identity(email, current.supplier) == row.account_digest
                         and current.name == onboarding_card_name(current.supplier.value, email.lower())
                         else current.name
                     )
@@ -961,7 +972,7 @@ class AutomationRunner:
                                 row.model_check_deferred and row.item.stage == "verification_failed"
                                 and row.item.credentials_saved and current.oauth_verification_pending
                                 and current.email_rebinding_job_id is None and email is not None
-                                and self.registry.identity(email) == row.account_digest
+                                and self.registry.identity(email, current.supplier) == row.account_digest
                             ),
                             "desired_configuration": configuration.model_copy(update={"name": name})
                             if name != current.name and configuration is not None else configuration,
@@ -1080,6 +1091,7 @@ class AutomationRunner:
                 return Failure(FailureCode.NOT_FOUND, "原卡片已删除，不会自动重建")
             if (
                 record is not None and (record.status is EnvironmentStatus.DELETING
+                or record.supplier.value != row.item.supplier
                 or not record.enabled
                 or record.manual_cooldown
                 or record.configuration_pending
@@ -1100,7 +1112,7 @@ class AutomationRunner:
             replacing: Final = (
                 not row.item.callback_consumed
                 and record is not None and email is not None
-                and self.registry.identity(email) == row.account_digest
+                and self.registry.identity(email, record.supplier) == row.account_digest
                 and saved_login_can_replace(record, email, self.clock())
             )
             verify_only: Final = record is not None and (
@@ -1115,7 +1127,7 @@ class AutomationRunner:
                 record is None or record.oauth_staged or not record.auth_file_name
                 or not record.credential_fingerprints
                 or record.credential_email is None
-                or self.registry.identity(record.credential_email) != row.account_digest
+                or self.registry.identity(record.credential_email, record.supplier) != row.account_digest
             ):
                 return Failure(
                     FailureCode.CONFLICT, "回调已经消费或凭据状态不明，请先核实已有认证；不会再次登录覆盖凭据"

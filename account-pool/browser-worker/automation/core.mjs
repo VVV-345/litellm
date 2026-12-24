@@ -1,12 +1,26 @@
-// 从 PR #4 复用 Codex 授权地址校验；只接受 Manager 生成的受信域和回调。
-export function validateAuthorization(value) {
+// 复用受控授权地址校验；按供应商白名单只接受 Manager 生成的受信域和本机回调。
+const AUTHORIZATION_CONTRACTS = {
+  openai_codex: {
+    hostname: "auth.openai.com",
+    authPaths: ["/oauth/authorize", "/authorize"],
+    callbackPath: "/auth/callback",
+  },
+  google_antigravity: {
+    hostname: "accounts.google.com",
+    authPaths: ["/o/oauth2/auth", "/o/oauth2/v2/auth"],
+    callbackPath: "/oauth-callback",
+  },
+};
+
+export function validateAuthorization(value, supplier = "openai_codex") {
   try {
-    if (typeof value !== "string" || value.length > 8192) throw new Error();
+    const contract = AUTHORIZATION_CONTRACTS[supplier];
+    if (!contract || typeof value !== "string" || value.length > 8192) throw new Error();
     const url = new URL(value);
     if (
-      url.protocol !== "https:" || url.hostname !== "auth.openai.com" || url.port ||
+      url.protocol !== "https:" || url.hostname !== contract.hostname || url.port ||
       url.username || url.password || url.hash ||
-      !["/oauth/authorize", "/authorize"].includes(url.pathname) ||
+      !contract.authPaths.includes(url.pathname) ||
       url.searchParams.getAll("state").length !== 1 ||
       url.searchParams.getAll("redirect_uri").length !== 1
     ) throw new Error();
@@ -16,7 +30,7 @@ export function validateAuthorization(value) {
     if (
       callback.protocol !== "http:" ||
       !["localhost", "127.0.0.1", "[::1]"].includes(callback.hostname) ||
-      !callback.port || callback.pathname !== "/auth/callback" ||
+      !callback.port || callback.pathname !== contract.callbackPath ||
       callback.username || callback.password || callback.search || callback.hash
     ) throw new Error();
     return { url, callback };

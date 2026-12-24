@@ -14,6 +14,7 @@ const exec = promisify(execFile);
 const readyFile = "/tmp/oauth-browser-ready";
 const automatic = process.env.OAUTH_AUTOMATION === "true";
 const binding = automatic && process.env.OAUTH_BROWSER_PURPOSE === "email_rebind";
+const supplier = process.env.OAUTH_SUPPLIER || "openai_codex";
 const deadline = Date.parse(process.env.OAUTH_BROWSER_EXPIRES_AT ?? "") || Date.now() + AUTOMATION_LOGIN_TIMEOUT_MS;
 const input = async (enabled) => {
   await exec("x11vnc", ["-display", ":99", "-sync", "-R", enabled ? "noviewonly" : "viewonly"], {
@@ -34,9 +35,12 @@ async function main() {
       if (process.env.CHROME_PROXY !== "http://egress-relay:8080") throw new Error("proxy");
       const authorization = process.env.OAUTH_AUTHORIZATION_URL;
       if (binding && authorization !== "https://chatgpt.com/auth/login") throw new Error("binding_origin");
-      const trusted = automatic && !binding ? validateAuthorization(authorization) : null;
+      if (automatic && !binding && !["openai_codex", "google_antigravity"].includes(supplier)) throw new Error("supplier");
+      const trusted = automatic && !binding ? validateAuthorization(authorization, supplier) : null;
       if (automatic) {
-        loginScript = await runStartupStage("login_script", () => loadLoginScript(process.env.OAUTH_LOGIN_SCRIPT_PACKAGE, binding ? { rebindEmail } : null));
+        loginScript = await runStartupStage("login_script", () => loadLoginScript(
+          process.env.OAUTH_LOGIN_SCRIPT_PACKAGE, binding ? { rebindEmail } : null, supplier,
+        ));
       }
       const options = await runStartupStage("profile", async () => JSON.parse(execFileSync(
         "python", ["/app/camoufox_profile.py"], { encoding: "utf8", maxBuffer: 2_000_000 },
@@ -45,7 +49,7 @@ async function main() {
       browser = await runStartupStage("browser_launch", () => firefox.launch(options));
       const context = await browser.newContext({ viewport: null });
       const page = await context.newPage();
-      const loginDiagnostics = automatic ? observeLoginPage(page, locale) : null;
+      const loginDiagnostics = automatic ? observeLoginPage(page, locale, supplier) : null;
       if (automatic) await input(false);
       await openAuthorizationPage(page, authorization, process.env.OAUTH_BROWSER_NAVIGATION_TIMEOUT_SECONDS);
       if (loginDiagnostics) {
@@ -58,7 +62,7 @@ async function main() {
           token: process.env.OAUTH_AUTOMATION_TOKEN,
           loginScriptDigest: loginScript.digest, purpose: binding ? "email_rebind" : "oauth",
           createController: async (text, target) => {
-            const credential = parseCredential(text);
+            const credential = parseCredential(text, binding ? "openai_codex" : supplier);
             if (binding) {
               controller = createRebindingControl({ page, account: credential, input, close: () => context.close(),
                 script: loginScript, locale, deadline, humanMs: Number(process.env.OAUTH_HUMAN_TIMEOUT_SECONDS ?? "300") * 1000, target });
@@ -73,8 +77,14 @@ async function main() {
                     step: "login", reason: "page_observation_failed", httpStatus: null,
                   }));
                   const failure = loginFailureDiagnostic(result.diagnostic);
-                  const diagnostic = failure?.step === status.step && status.reason === "form_or_transition_not_confirmed"
-                    ? failure : toPageDiagnostic(status);
+                  const diagnostic =
+                    failure &&
+                    status.reason === "form_or_transition_not_confirmed" &&
+                    (failure.step === status.step ||
+                      failure.reason === "email_verification" ||
+                      failure.reason === "browser_security_challenge")
+                      ? failure
+                      : toPageDiagnostic(status);
                   process.stderr.write(`OAuth form state: ${JSON.stringify(diagnostic)}\n`);
                   return { status: result.status, diagnostic };
                 }
@@ -85,6 +95,15 @@ async function main() {
               onManualResume: () => {
                 try {
                   const current = new URL(page.url());
+                  if (supplier === "google_antigravity" && current.origin === "https://accounts.google.com") {
+                    const p = current.pathname;
+                    if (p.includes("/oauthchooseaccount")) submitted.delete("account_chooser");
+                    else if (p.includes("/signin/oauth/consent") || p.includes("/o/oauth2/approval")) submitted.delete("consent");
+                    else if (p.includes("/challenge/totp")) submitted.delete("authenticator");
+                    else if (p.includes("/challenge/pwd") || p.includes("/signin/v2/sl/pwd")) submitted.delete("password");
+                    else submitted.delete("email");
+                    return;
+                  }
                   if (current.origin !== "https://auth.openai.com") return;
                   const normalized = current.pathname.replace(/^\/[a-z]{2}(?:-[a-z]{2,4}){0,2}\//i, "/");
                   const stepKey = ["/log-in", "/log-in-or-create-account", "/u/login/identifier"].includes(normalized)

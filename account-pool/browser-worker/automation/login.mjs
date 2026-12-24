@@ -25,11 +25,19 @@ function decodeSecret(value) {
   return Buffer.from(bits.match(/.{8}/g).map((byte) => parseInt(byte, 2)));
 }
 
-export function parseCredential(text) {
+export function parseCredential(text, supplier = "openai_codex") {
   if (typeof text !== "string" || Buffer.byteLength(text) > 8192) throw new Error("credential");
+  if (!["openai_codex", "google_antigravity"].includes(supplier)) throw new Error("credential");
   const records = text.split(/\r?\n/).filter((line) => line.includes("----"));
   if (records.length !== 1) throw new Error("credential");
   const fields = records[0].trim().split("----");
+  if (supplier === "google_antigravity") {
+    if (fields.length !== 2 && fields.length !== 3) throw new Error("credential");
+    const [email, password, totpSecret = null] = fields;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password || password.length > 4096) throw new Error("credential");
+    if (totpSecret !== null) decodeSecret(totpSecret);
+    return { email, password, totpSecret };
+  }
   if (fields.length !== 3) throw new Error("credential");
   const [email, password, totpSecret] = fields;
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password || password.length > 4096) throw new Error("credential");
