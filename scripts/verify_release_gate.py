@@ -45,6 +45,7 @@ class WorkflowGateSpec:
     pytest_targets: tuple[str, ...]
     node_tests: tuple[str, ...]
     vitest_batches: tuple[VitestBatch, ...]
+    repo_node_tests: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +94,7 @@ def parse_verify_quota_workflow(workflow_path: Path) -> WorkflowGateSpec:
 
     pytest_targets: list[str] = []
     node_tests: list[str] = []
+    repo_node_tests: list[str] = []
     vitest_batches: list[VitestBatch] = []
 
     for step_raw in steps:
@@ -100,6 +102,7 @@ def parse_verify_quota_workflow(workflow_path: Path) -> WorkflowGateSpec:
         run_script = step.get("run")
         if not isinstance(run_script, str):
             continue
+        is_ui_step = step.get("working-directory") == UI_REL
         joined = re.sub(r"\\\r?\n", " ", run_script)
         for raw_line in joined.splitlines():
             line = raw_line.strip()
@@ -113,7 +116,8 @@ def parse_verify_quota_workflow(workflow_path: Path) -> WorkflowGateSpec:
                 targets = tuple(tok for tok in tokens[pytest_idx + 1 :] if not tok.startswith("-"))
                 pytest_targets.extend(targets)
             elif len(tokens) >= 2 and tokens[0] == "node" and tokens[1] == "--test":
-                node_tests.extend(tok for tok in tokens[2:] if not tok.startswith("-"))
+                target_list = node_tests if is_ui_step else repo_node_tests
+                target_list.extend(tok for tok in tokens[2:] if not tok.startswith("-"))
             else:
                 batch = _extract_vitest_batch(tokens)
                 if batch is not None:
@@ -129,6 +133,7 @@ def parse_verify_quota_workflow(workflow_path: Path) -> WorkflowGateSpec:
         pytest_targets=tuple(pytest_targets),
         node_tests=tuple(node_tests),
         vitest_batches=tuple(vitest_batches),
+        repo_node_tests=tuple(repo_node_tests),
     )
 
 
@@ -172,6 +177,9 @@ def validate_workflow_selectors(repo_root: Path, spec: WorkflowGateSpec) -> tupl
     for rel_path in spec.node_tests:
         if not (ui_root / rel_path).is_file():
             errors.append(f"Missing UI node test referenced by workflow: {UI_REL}/{rel_path}")
+    for rel_path in spec.repo_node_tests:
+        if not (repo_root / rel_path).is_file():
+            errors.append(f"Missing repo node test referenced by workflow: {rel_path}")
     for batch in spec.vitest_batches:
         for rel_path in batch.files:
             if not (ui_root / rel_path).is_file():
@@ -349,6 +357,12 @@ def _run_quick_checks(
         ["node", "--test", *spec.node_tests],
         cwd=ui_root, env=_ui_env(), capture=True,
     ))
+    if spec.repo_node_tests:
+        results.append(_run_cmd(
+            "browser-worker-node-tests",
+            ["node", "--test", *spec.repo_node_tests],
+            cwd=repo_root, capture=True,
+        ))
 
     if not skip_static:
         effective_base: Final = _resolve_gate_base(repo_root, base_ref)

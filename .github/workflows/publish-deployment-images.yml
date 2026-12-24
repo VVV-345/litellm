@@ -175,6 +175,17 @@ jobs:
             tests/test_litellm/proxy/management_endpoints/test_account_pool_protocols.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_releases.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_storage.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_accounting.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_automation.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_email_rebinding.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_feedback.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_management.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_manager_logs.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_model_test.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_onboarding.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_session.py \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_window_policy.py \
+            tests/proxy_unit_tests/test_tracked_projects.py \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_retired_upstream_routes_are_not_exposed \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_compatible_identity_reaches_gateway_candidate_without_enabling_legacy_cards \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_inactive_compatible_identity_uses_legacy_wire_shape \
@@ -223,6 +234,15 @@ jobs:
           node-version-file: ui/litellm-dashboard/.nvmrc
           cache: npm
           cache-dependency-path: ui/litellm-dashboard/package-lock.json
+      - name: Run browser-worker automation tests
+        run: |
+          node --test \
+            account-pool/browser-worker/automation/core.test.mjs \
+            account-pool/browser-worker/automation/control.test.mjs \
+            account-pool/browser-worker/automation/login.test.mjs \
+            account-pool/browser-worker/automation/login_antigravity.test.mjs \
+            account-pool/browser-worker/automation/login_script.test.mjs \
+            account-pool/browser-worker/automation/rebinding.test.mjs
       - name: Install and verify quota settings UI
         working-directory: ui/litellm-dashboard
         env:

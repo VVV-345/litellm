@@ -308,6 +308,10 @@ def test_verify_quota_workflow_selectors_and_local_gate_script_stay_in_sync() ->
         "test_glm_explicit_native_messages_keeps_original_thinking" in target
         for target in parsed.pytest_targets
     )
+    assert any("test_account_pool_automation.py" in target for target in parsed.pytest_targets)
+    assert any("test_tracked_projects.py" in target for target in parsed.pytest_targets)
+    assert "account-pool/browser-worker/automation/login_antigravity.test.mjs" in parsed.repo_node_tests
+    assert len(parsed.repo_node_tests) == 6
     assert gate.validate_workflow_selectors(root, parsed) == ()
 
     bogus: Final = gate.WorkflowGateSpec(

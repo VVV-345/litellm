@@ -9503,5 +9503,108 @@
       "versionDiff": "Pinned version differs across Dockerfiles.",
       "mutableTag": "Digest resolved dynamically at CI build time."
     }
+  },
+  "policyCenter": {
+    "title": "Policy Center",
+    "subtitle": "Cross-card scheduling writes LiteLLM Router settings, card defaults write account-pool global settings, and per-card overrides apply only to that card",
+    "summary": "Currently {{inherited}} card(s) inherit global defaults and {{independent}} card(s) use independent overrides. Click a tab to expand and edit; switching keeps drafts.",
+    "workspaceTitle": "Policy Categories",
+    "loading": "Loading",
+    "saveFailed": "Save failed. Please refresh and try again",
+    "inheritGlobal": "Inherits global",
+    "independentVersion": "Override v{{version}}",
+    "tabs": {
+      "router": "Cross-Card Routing",
+      "routerSummary": "Selection & session",
+      "defaults": "Quota Thresholds",
+      "defaultsSummary": "Inherited card defaults",
+      "common": "New Card Defaults",
+      "access": "Model Access",
+      "network": "Network & Retries",
+      "quota": "Quota Fallback",
+      "streaming": "Streaming",
+      "advanced": "Advanced Runtime",
+      "payload": "Payload Rules",
+      "cards": "Per-Card Overrides",
+      "status": "Routing Check",
+      "statusSummary": "Model & routing"
+    },
+    "router": {
+      "title": "Cross-Card Routing",
+      "description": "Writes LiteLLM Router account_pool_routing for all cards; saving writes back the full Router settings, so refresh first if editing in multiple tabs",
+      "save": "Save Cross-Card Routing",
+      "saved": "Cross-card routing saved"
+    },
+    "defaults": {
+      "title": "Card Defaults",
+      "description": "Currently {{inherited}} card(s) inherit global defaults and {{independent}} card(s) use independent overrides; quota thresholds apply automatically only to inheriting cards, and group tiers override only the fallback toggle",
+      "quotaReserve": "Quota Reserve (%)",
+      "quotaReserveHelp": "Switch cards when remaining quota reaches or falls below this reserve. For example, 2% switches after 98% is used",
+      "snapshotMaxAge": "Snapshot Max Age (seconds)",
+      "snapshotMaxAgeHelp": "Must not be lower than two quota refresh intervals; expiration affects confidence only and does not block routing alone",
+      "quotaReserve5h": "5-Hour Window Reserve (%)",
+      "quotaReserveWeekly": "Weekly Window Reserve (%)",
+      "inheritPlaceholder": "Leave blank to use general reserve",
+      "save": "Save Card Defaults",
+      "saving": "Saving",
+      "saved": "Card default policy saved"
+    },
+    "cards": {
+      "title": "Per-Card Overrides",
+      "description": "Cards with independent overrides do not follow the global defaults above, including quota reserves and snapshot max age",
+      "failoverDisabled": "Failover off",
+      "editOverride": "Edit Override",
+      "setOverride": "Set Override",
+      "resetGlobal": "Reset to Global",
+      "resetSuccess": "Reset to global defaults",
+      "resetFailed": "Reset failed; runtime sync did not finish, policy kept unchanged",
+      "resetDialogTitle": "Reset to Global Defaults",
+      "resetDialogDescription": "Reset \"{{name}}\" back to global defaults? This deletes the card's independent policy.",
+      "resetConfirm": "Confirm Reset"
+    },
+    "routingStatus": {
+      "title": "Routing Check",
+      "description": "Check whether a card is eligible for a model and which gate blocked it",
+      "selectCard": "Select card",
+      "modelPlaceholder": "Model",
+      "check": "Check Status",
+      "checking": "Checking",
+      "missingInputs": "Select a card and enter a model",
+      "unavailable": "No routing snapshot is available for this card yet. Wait for a reconciliation cycle and retry",
+      "eligible": "Eligible",
+      "modelAge": "Model {{model}}, snapshot age {{age}}",
+      "ageSeconds": "{{seconds}} s",
+      "unknown": "Unknown",
+      "sourceLabel": "Policy source: {{source}}",
+      "maxAgeGrace": "Max age {{maxAge}} s, grace until {{grace}} s",
+      "windowMinutes": "{{minutes}}-min window",
+      "generalWindow": "General window",
+      "windowStats": "Remaining {{remaining}}%, threshold {{threshold}}%, {{state}}",
+      "tripped": "Tripped",
+      "notTripped": "Not tripped",
+      "infoOnlySuffix": " (informational only)",
+      "passed": "Passed",
+      "blocked": "Blocked",
+      "gateLine": "{{gate}}: {{result}}{{detail}}"
+    },
+    "reasons": {
+      "model_cooldown": "Model cooling down",
+      "subscription_expired": "Subscription expired",
+      "quota_exhausted": "Quota threshold reached",
+      "quota_snapshot_missing": "Quota snapshot missing",
+      "quota_snapshot_expired": "Quota snapshot expired"
+    },
+    "freshness": {
+      "fresh": "Fresh",
+      "stale": "Stale (informational)",
+      "expired": "Expired (informational)",
+      "missing": "No observation yet"
+    },
+    "gates": {
+      "model_cooldown": "Model cooldown",
+      "subscription": "Subscription validity",
+      "quota": "Quota window",
+      "freshness": "Quota data status"
+    }
   }
 }

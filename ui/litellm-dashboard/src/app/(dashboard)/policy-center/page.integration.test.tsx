@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import i18next from "i18next";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import PolicyCenterPage from "./page";
@@ -221,5 +222,17 @@ describe("policy center", () => {
     fireEvent.click(await screen.findByRole("button", { name: "确认回归" }));
 
     await waitFor(() => expect(resetPolicy).toHaveBeenCalledWith("token", cardIndependent.id));
+  });
+
+  it("renders English copy when language is switched to en", async () => {
+    await i18next.changeLanguage("en");
+    renderPage();
+
+    expect(screen.getByRole("heading", { name: "Policy Center" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Cross-Card Routing/ })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Per-Card Overrides/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Per-Card Overrides/ }));
+    expect(await screen.findByText("Inherits global")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reset to Global" })).toBeInTheDocument();
   });
 });

@@ -9503,5 +9503,108 @@
       "versionDiff": "两处镜像锁定的版本存在差异。",
       "mutableTag": "CI 构建时动态解析基础镜像摘要。"
     }
+  },
+  "policyCenter": {
+    "title": "策略中心",
+    "subtitle": "跨卡调度写 LiteLLM 路由配置，卡内默认写号池全局设置，卡片独立配置只覆盖自己",
+    "summary": "当前 {{inherited}} 张卡片继承全局，{{independent}} 张卡片独立配置。点击标签展开编辑，切换不会丢失草稿。",
+    "workspaceTitle": "策略分类",
+    "loading": "加载中",
+    "saveFailed": "保存失败，请刷新后重试",
+    "inheritGlobal": "继承全局",
+    "independentVersion": "独立配置 v{{version}}",
+    "tabs": {
+      "router": "跨卡调度",
+      "routerSummary": "选卡与会话",
+      "defaults": "额度阈值",
+      "defaultsSummary": "继承卡默认",
+      "common": "新卡片默认值",
+      "access": "模型访问",
+      "network": "网络与重试",
+      "quota": "配额回退",
+      "streaming": "流式传输",
+      "advanced": "高级运行",
+      "payload": "请求改写",
+      "cards": "卡片独立配置",
+      "status": "运行判定",
+      "statusSummary": "模型与路由"
+    },
+    "router": {
+      "title": "跨卡调度",
+      "description": "写入 LiteLLM Router 的 account_pool_routing，对所有卡片生效；保存会回写整份 Router 设置，多标签同时编辑请先刷新",
+      "save": "保存跨卡调度",
+      "saved": "跨卡调度已保存"
+    },
+    "defaults": {
+      "title": "卡内默认",
+      "description": "当前 {{inherited}} 张卡片继承全局，{{independent}} 张卡片独立配置；额度阈值只自动作用于继承卡，分组档只能覆盖回退开关",
+      "quotaReserve": "额度预留（%）",
+      "quotaReserveHelp": "剩余额度达到或低于预留值时换卡。例如预留 2%，表示用掉 98% 后换卡",
+      "snapshotMaxAge": "快照有效期（秒）",
+      "snapshotMaxAgeHelp": "不得低于两个额度刷新周期；过期仅影响数据可信度，不单独阻止路由",
+      "quotaReserve5h": "5 小时窗口预留（%）",
+      "quotaReserveWeekly": "周窗口预留（%）",
+      "inheritPlaceholder": "留空沿用通用比例",
+      "save": "保存卡内默认",
+      "saving": "保存中",
+      "saved": "卡内默认策略已保存"
+    },
+    "cards": {
+      "title": "卡片独立配置",
+      "description": "独立配置的卡片不跟随上面的默认值，包括额度预留与快照有效期",
+      "failoverDisabled": "未开换卡",
+      "editOverride": "编辑独立配置",
+      "setOverride": "设为独立配置",
+      "resetGlobal": "回归全局",
+      "resetSuccess": "已回归全局默认",
+      "resetFailed": "回归失败，运行时同步未完成，策略保持不变",
+      "resetDialogTitle": "回归全局默认",
+      "resetDialogDescription": "将「{{name}}」回归全局默认？这会删除这张卡片的独立策略。",
+      "resetConfirm": "确认回归"
+    },
+    "routingStatus": {
+      "title": "路由判定",
+      "description": "查看某张卡片在指定模型下是否可用，以及被哪道门拦下",
+      "selectCard": "选择卡片",
+      "modelPlaceholder": "模型",
+      "check": "查看判定",
+      "checking": "检查中",
+      "missingInputs": "请选择卡片并填写模型",
+      "unavailable": "该卡片还没有可用的路由快照，等待一次对账后重试",
+      "eligible": "可用",
+      "modelAge": "模型 {{model}}，观测年龄 {{age}}",
+      "ageSeconds": "{{seconds}} 秒",
+      "unknown": "未知",
+      "sourceLabel": "策略来源：{{source}}",
+      "maxAgeGrace": "有效期 {{maxAge}} 秒，宽限至 {{grace}} 秒",
+      "windowMinutes": "{{minutes}} 分钟窗口",
+      "generalWindow": "通用窗口",
+      "windowStats": "剩余 {{remaining}}%，阈值 {{threshold}}%，{{state}}",
+      "tripped": "已触线",
+      "notTripped": "未触线",
+      "infoOnlySuffix": "（不单独拦截）",
+      "passed": "通过",
+      "blocked": "拦截",
+      "gateLine": "{{gate}}：{{result}}{{detail}}"
+    },
+    "reasons": {
+      "model_cooldown": "模型冷却中",
+      "subscription_expired": "订阅已过期",
+      "quota_exhausted": "额度已触线",
+      "quota_snapshot_missing": "缺少额度快照",
+      "quota_snapshot_expired": "额度快照过期"
+    },
+    "freshness": {
+      "fresh": "新鲜",
+      "stale": "较旧，仅供参考",
+      "expired": "已过期，仅供参考",
+      "missing": "尚无观测"
+    },
+    "gates": {
+      "model_cooldown": "模型冷却",
+      "subscription": "订阅有效期",
+      "quota": "额度窗口",
+      "freshness": "额度数据状态"
+    }
   }
 }
