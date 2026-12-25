@@ -277,7 +277,16 @@ jobs:
             src/features/account-pool/components/releases/AccountPoolRuntimeCards.integration.test.tsx \
             src/components/Settings/RuntimeSettings/RuntimeConfigDialog.integration.test.tsx \
             src/components/Settings/RuntimeSettings/RuntimePolicyDialog.integration.test.tsx \
-            'src/app/(dashboard)/account-pool/page.integration.test.tsx'
+            'src/app/(dashboard)/account-pool/page.integration.test.tsx' \
+            src/features/account-pool/components/storage/AccountPoolStorageSettings.integration.test.tsx \
+            src/features/tracked-projects/components/TrackedProjectsPage.integration.test.tsx \
+            'src/app/(dashboard)/policy-center/page.integration.test.tsx' \
+            'src/app/(dashboard)/card-ranking/page.integration.test.tsx' \
+            src/features/account-pool/components/feedback/AccountPoolFeedbackPanel.integration.test.tsx \
+            src/features/account-pool/components/logs/ManagerLogsPanel.integration.test.tsx \
+            src/features/account-pool/components/releases/AccountPoolReleasesPanel.integration.test.tsx \
+            src/features/account-pool/components/credentials/AccountPoolEmailRebinding.integration.test.tsx \
+            src/components/view_logs/LogSettingsPanel.integration.test.tsx
 
   build-and-publish:
     name: Build ${{ matrix.image }} (${{ matrix.arch }})

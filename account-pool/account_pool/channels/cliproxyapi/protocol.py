@@ -8,7 +8,12 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from account_pool.domain import AccessTokenFallbackStatus, CredentialRefreshStatus, ModelCooldown, ProviderEndpointFailure
+from account_pool.domain import (
+    AccessTokenFallbackStatus,
+    CredentialRefreshStatus,
+    ModelCooldown,
+    ProviderEndpointFailure,
+)
 from account_pool.providers.usage.contracts import QuotaObservation
 
 
