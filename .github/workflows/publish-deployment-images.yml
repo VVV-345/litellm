@@ -191,6 +191,12 @@ jobs:
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_inactive_compatible_identity_uses_legacy_wire_shape \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_credential_refresh_proxy_requires_confirmation_version_and_admin \
             tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_browser_creation_timeout_leaves_other_manager_requests_unchanged \
+            tests/test_litellm/proxy/management_endpoints/test_account_pool_endpoints.py::test_card_plugin_routes_reject_path_traversal \
+            tests/test_litellm/proxy/spend_tracking/test_spend_tracking_utils.py::test_get_logging_payload_populates_request_telemetry_and_reasoning_tokens \
+            tests/test_litellm/llms/anthropic/experimental_pass_through/adapters/test_handler_reasoning_effort_normalization.py \
+            tests/test_litellm/llms/openai/chat/test_openai_gpt_transformation.py::test_gpt62_and_63_astra_reject_none_effort_on_chat \
+            tests/test_litellm/llms/openai/chat/test_openai_gpt_transformation.py::test_gpt63_astra_rejects_persistent_mode_on_chat \
+            tests/test_litellm/responses/test_responses_api_request_body.py::test_gpt63_astra_persistent_mode_and_clock_tool_survive_wire \
             tests/test_litellm/llms/anthropic/experimental_pass_through/messages/test_anthropic_experimental_pass_through_messages_handler.py::test_glm_messages_translates_thinking_to_chat_thinking_and_effort \
             tests/test_litellm/llms/anthropic/experimental_pass_through/messages/test_anthropic_experimental_pass_through_messages_handler.py::test_glm_explicit_native_messages_keeps_original_thinking \
             tests/test_litellm/proxy/management_endpoints/test_deployment_version.py \
@@ -228,7 +234,12 @@ jobs:
             account-pool/tests/test_release_manifest.py \
             account-pool/tests/test_cpa_build_identity.py \
             account-pool/tests/test_releases.py \
-            account-pool/tests/test_release_runtime.py
+            account-pool/tests/test_release_runtime.py \
+            account-pool/tests/account_pool/batch/test_batch_service.py \
+            account-pool/tests/account_pool/test_error_safety.py \
+            account-pool/tests/account_pool/test_plugins.py \
+            account-pool/tests/account_pool/test_quota_reset.py \
+            account-pool/tests/account_pool/test_runtime_rollout.py
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version-file: ui/litellm-dashboard/.nvmrc
@@ -267,7 +278,9 @@ jobs:
             src/features/account-pool/components/providers/AccountPoolSupplierLogo.test.tsx \
             src/features/account-pool/components/shared/AccountPoolWorkspace.test.tsx \
             src/features/account-pool/hooks/useAccountPoolMutations.test.tsx \
-            src/features/account-pool/hooks/useProxyGatewayDelays.test.tsx
+            src/features/account-pool/hooks/useProxyGatewayDelays.test.tsx \
+            src/components/view_logs/LogDetailsDrawer/DrawerHeader.test.tsx \
+            src/components/view_logs/LogDetailsDrawer/LogDetailContent.test.tsx
           npm exec -- vitest run --project integration \
             src/features/account-pool/components/proxy/ProxyManagerPanel.integration.test.tsx
           npm exec -- vitest run --project unit \
@@ -289,7 +302,8 @@ jobs:
             src/features/account-pool/utils/accountPoolPolicyOptions.test.ts \
             src/features/account-pool/utils/accountPoolSelectors.test.ts \
             src/features/account-pool/utils/cardReferenceSpend.test.ts \
-            src/features/account-pool/utils/oauthCallback.test.ts
+            src/features/account-pool/utils/oauthCallback.test.ts \
+            src/components/view_logs/requestTelemetry.test.ts
           npm exec -- vitest run --project integration \
             src/features/account-pool/components/onboarding/AccountPoolOnboardingPanel.integration.test.tsx \
             src/features/account-pool/components/onboarding/AccountPoolAutomationPanel.integration.test.tsx \
@@ -321,7 +335,8 @@ jobs:
             src/features/account-pool/components/dashboard/AccountPoolDashboard.pagination.integration.test.tsx \
             src/features/account-pool/components/dashboard/ModuleVisibilityPanel.integration.test.tsx \
             src/features/account-pool/components/onboarding/AccountPoolRebindingScript.integration.test.tsx \
-            'src/app/(dashboard)/models-and-endpoints/page.integration.test.tsx'
+            'src/app/(dashboard)/models-and-endpoints/page.integration.test.tsx' \
+            src/components/view_logs/RequestLogsPanel.integration.test.tsx
 
   build-and-publish:
     name: Build ${{ matrix.image }} (${{ matrix.arch }})
