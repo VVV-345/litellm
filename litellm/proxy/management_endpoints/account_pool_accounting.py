@@ -83,6 +83,38 @@ def _catalog_for_price_reference(catalog_map: PriceCatalog, price_reference: str
     return resolved
 
 
+def resolve_account_pool_model_cost(model: str, configured: Mapping[str, object]) -> Mapping[str, object]:
+    if configured.get("base_model"):
+        return account_pool_model_cost(model, configured)
+    price_ref: Final = configured.get("account_pool_price_reference")
+    if isinstance(price_ref, str) and price_ref.strip():
+        catalog_map: Final[object] = vars(litellm).get("model_cost")
+        published: Final[Mapping[str, object]] = (
+            _catalog_for_price_reference(catalog_map, price_ref.strip())
+            if isinstance(catalog_map, PriceCatalog)
+            else MappingProxyType({})
+        )
+        return {
+            **published,
+            **{key: value for key, value in configured.items() if value is not None},
+        }
+    return account_pool_model_cost(model, configured)
+
+
+def _spend_log_call_type(endpoint: str) -> str:
+    if endpoint.endswith(("/responses", "/responses/compact")):
+        return "aresponses"
+    if endpoint.endswith("/messages"):
+        return "anthropic_messages"
+    if endpoint.endswith("/images/generations"):
+        return "aimage_generation"
+    if endpoint.endswith("/embeddings"):
+        return "aembedding"
+    if endpoint.endswith("/realtime"):
+        return "_arealtime"
+    return "acompletion"
+
+
 def price_snapshot(account_id: str, model: str, lookup: ModelLookup | None = None) -> PriceSnapshot:
     model_id: Final = str(uuid5(NAMESPACE_URL, f"litellm-account-pool:{account_id.replace('-', '')}:{model}"))
     runtime: Final = sys.modules.get("litellm.proxy.proxy_server")
@@ -274,7 +306,7 @@ async def sync_spend(
             "VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamp, $9::timestamp, $10, $11, $12, $13, $14, "
             "$15::jsonb, $16, $17, '[\"account_pool\"]'::jsonb, NOW()) ON CONFLICT (request_id) DO NOTHING",
             identifier,
-            "aresponses" if result.endpoint.endswith("/responses") else "acompletion",
+            _spend_log_call_type(result.endpoint),
             key_hash,
             result.cost_usd or 0,
             input_total + output,

@@ -1465,3 +1465,37 @@ async def test_bind_isp_gateway_rejects_private_host(tmp_path: Path) -> None:
     with pytest.raises(ClashError, match="blocked"):
         await service.bind_isp_gateway(7891, bad_isp.id)
     assert catalog.bindings == {}
+
+
+@pytest.mark.parametrize(
+    "existing_mode,expected_mode",
+    [(0o640, 0o640), (0o666, 0o640), (0o600, 0o600), (None, 0o600)],
+)
+def test_replace_config_preserves_group_read_without_world_bits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing_mode: int | None, expected_mode: int
+) -> None:
+    import os
+    from types import SimpleNamespace
+
+    target: Final = tmp_path / "config.yaml"
+    recorded: list[int] = []
+    real_stat: Final = os.stat
+    real_chmod: Final = os.chmod
+
+    def fake_stat(path, *args, **kwargs):
+        if str(path) == str(target):
+            if existing_mode is None:
+                raise FileNotFoundError(path)
+            return SimpleNamespace(st_mode=0o100000 | existing_mode)
+        return real_stat(path, *args, **kwargs)
+
+    def fake_chmod(path, mode):
+        recorded.append(mode)
+        if os.name != "nt":
+            real_chmod(path, mode)
+
+    monkeypatch.setattr(os, "stat", fake_stat)
+    monkeypatch.setattr(os, "chmod", fake_chmod)
+    ProxyGatewayService._replace_config(str(target), str(tmp_path), "mixed-port: 7890\n")
+    assert target.read_text(encoding="utf-8") == "mixed-port: 7890\n"
+    assert recorded == [expected_mode]

@@ -447,3 +447,94 @@ def test_price_snapshot_resolves_usd_price_reference_without_cross_billing_cny_o
     assert explicit_snapshot.source == "configured"
     assert explicit_snapshot.rates["input_cost_per_token"] == pytest.approx(0.005)
     assert explicit_snapshot.rates["cache_read_input_token_cost"] == pytest.approx(0.00000015)
+
+
+def test_enrich_model_info_respects_account_pool_price_reference(monkeypatch) -> None:
+    import litellm
+    from litellm.proxy.proxy_server import _enrich_model_info_with_litellm_data
+    from litellm.utils import _invalidate_model_cost_lowercase_map
+
+    monkeypatch.setattr(
+        litellm,
+        "model_cost",
+        {
+            "zai/glm-5.3": {
+                "litellm_provider": "zai",
+                "input_cost_per_token": 0.0000014,
+                "output_cost_per_token": 0.0000044,
+            },
+            "openai/glm-5.3": {
+                "litellm_provider": "openai",
+                "input_cost_per_token": 0.99,
+                "output_cost_per_token": 0.99,
+            },
+        },
+    )
+    _invalidate_model_cost_lowercase_map()
+
+    usd_model: Final = _enrich_model_info_with_litellm_data(
+        {
+            "model_name": "glm-5.3",
+            "litellm_params": {"model": "openai/glm-5.3"},
+            "model_info": {"managed_by": "account_pool", "account_pool_price_reference": "zai/glm-5.3"},
+        }
+    )["model_info"]
+    assert usd_model["input_cost_per_token"] == pytest.approx(0.0000014)
+    assert usd_model["output_cost_per_token"] == pytest.approx(0.0000044)
+
+    cny_model: Final = _enrich_model_info_with_litellm_data(
+        {
+            "model_name": "glm-5.3",
+            "litellm_params": {"model": "openai/glm-5.3"},
+            "model_info": {"managed_by": "account_pool", "account_pool_price_reference": "bigmodel.cn/glm-5.3"},
+        }
+    )["model_info"]
+    assert cny_model.get("input_cost_per_token") != pytest.approx(0.99)
+
+    override_model: Final = _enrich_model_info_with_litellm_data(
+        {
+            "model_name": "glm-5.3",
+            "litellm_params": {"model": "openai/glm-5.3", "input_cost_per_token": 0.005},
+            "model_info": {"managed_by": "account_pool", "account_pool_price_reference": "zai/glm-5.3"},
+        }
+    )["model_info"]
+    assert override_model["input_cost_per_token"] == pytest.approx(0.005)
+    assert override_model["output_cost_per_token"] == pytest.approx(0.0000044)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "endpoint,expected_call_type",
+    [
+        ("/v1/responses", "aresponses"),
+        ("/v1/responses/compact", "aresponses"),
+        ("/v1/messages", "anthropic_messages"),
+        ("/v1/images/generations", "aimage_generation"),
+        ("/v1/embeddings", "aembedding"),
+        ("/v1/realtime", "_arealtime"),
+        ("/v1/chat/completions", "acompletion"),
+    ],
+)
+async def test_sync_spend_maps_endpoint_call_type(endpoint: str, expected_call_type: str) -> None:
+    db: Final = Database()
+    lease: Final = Lease(
+        lease_id=uuid4(),
+        request_id=uuid4(),
+        card_id=uuid4(),
+        account_id=uuid4(),
+        key_id=uuid4(),
+        channel="cliproxyapi",
+        supplier="openai_codex",
+        model="model-a",
+        started_at=datetime.now(timezone.utc),
+    )
+    result: Final = FinishRequest(
+        lease_id=lease.lease_id,
+        http_status=200,
+        message="done",
+        endpoint=endpoint,
+        input_tokens=10,
+        output_tokens=5,
+    )
+    assert await sync_spend(lease, result, "alias", "private-key", db) == "synced"
+    assert db.calls[0][1][1] == expected_call_type

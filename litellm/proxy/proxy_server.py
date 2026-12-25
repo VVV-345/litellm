@@ -13000,7 +13000,9 @@ def _enrich_model_info_with_litellm_data(
                 if key in litellm.types.utils.CustomPricingLiteLLMParams.model_fields and value is not None
             },
         }
-        model_info.update(litellm.utils.account_pool_model_cost(pool_params.get("model", ""), pool_configured))
+        from litellm.proxy.management_endpoints.account_pool_accounting import resolve_account_pool_model_cost
+
+        model_info.update(resolve_account_pool_model_cost(pool_params.get("model", ""), pool_configured))
     if debug is True:
         _openai_client = "None"
         if llm_router is not None:
@@ -13036,8 +13038,15 @@ def _enrich_model_info_with_litellm_data(
                 litellm_model_info = litellm.get_model_info(model=litellm_model, custom_llm_provider=split_model[0])
             except Exception:
                 litellm_model_info = {}
+    pool_price_ref: Final = model_info.get("account_pool_price_reference")
+    skip_fallback_pricing: Final = (
+        model_info.get("managed_by") == "account_pool"
+        and not model_info.get("base_model")
+        and isinstance(pool_price_ref, str)
+        and bool(pool_price_ref.strip())
+    )
     for k, v in litellm_model_info.items():
-        if k not in model_info:
+        if k not in model_info and not (skip_fallback_pricing and ("cost" in k or k == "tiered_pricing")):
             model_info[k] = v
     model["model_info"] = model_info
     # don't return the api key / vertex credentials

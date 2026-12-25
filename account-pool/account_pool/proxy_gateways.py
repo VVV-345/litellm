@@ -7,6 +7,7 @@ import ipaddress
 import logging
 import os
 import socket
+import stat
 import tempfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -1124,12 +1125,17 @@ class ProxyGatewayService:
 
     @staticmethod
     def _replace_config(config_path: str, directory: str, content: str) -> None:
+        try:
+            mode = (stat.S_IMODE(os.stat(config_path).st_mode) & 0o640) | 0o600
+        except OSError:
+            mode = 0o600
         fd, temporary = tempfile.mkstemp(prefix="mihomo-config-", dir=directory, text=True)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
+            os.chmod(temporary, mode)
             os.replace(temporary, config_path)
         finally:
             if os.path.exists(temporary):
