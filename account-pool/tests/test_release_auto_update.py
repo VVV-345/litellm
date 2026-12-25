@@ -178,6 +178,16 @@ def test_automatic_replacement_failure_is_skipped_until_next_check(tmp_path):
     assert len(service.store.jobs()) == 2
     assert service.store.jobs()[0].status == "queued"
 
+    service.run(service.store.jobs()[0])
+    assert service.store.jobs()[0].status == "recovered"
+    assert service.store.jobs()[0].retryable is False
+    updater.tick()
+    assert not updater.view().enabled
+    assert updater.view().status == "paused"
+    clock.now += 300
+    updater.tick()
+    assert source.calls == 2
+
 
 def test_manual_rollback_pauses_auto_update_in_same_queue_transaction(tmp_path):
     updater, service, runtime, source, clock = configured(tmp_path)

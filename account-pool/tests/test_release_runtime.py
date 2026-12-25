@@ -1202,6 +1202,71 @@ def test_native_rollout_stops_at_failed_card_keeps_old_managers_out_and_resumes(
     assert all(item["image_verified"] and item["model_inference"] == "not_run" for item in reports)
 
 
+def test_rollout_cards_clears_deleted_interrupted_card_marker(tmp_path: Path) -> None:
+    from uuid import UUID
+
+    from account_pool.runtime_rollout_repository import CHECKPOINT, RuntimeCheckpoint
+
+    remaining = (UUID(int=2), UUID(int=3))
+    deleted = UUID(int=99)
+
+    class Commands(ProductCommands):
+        def __init__(self):
+            super().__init__()
+            self.switches = ()
+
+        def __call__(self, *args, timeout=120):
+            if args[0] == "ps":
+                return ("c" * 64).encode()
+            if args[0] != "exec":
+                return super().__call__(*args, timeout=timeout)
+            if args[-1] == "--list":
+                return json.dumps([str(card) for card in remaining]).encode()
+            card = UUID(args[-1])
+            self.switches += (card,)
+            return CHECKPOINT.dump_json(
+                RuntimeCheckpoint(
+                    card,
+                    "a" * 40,
+                    PRODUCT_REPOSITORY + "@sha256:" + "4" * 64,
+                    phase="verified",
+                    image_verified=True,
+                    credential_state="preserved",
+                )
+            )
+
+    class RunningRuntime(DockerReleaseRuntime):
+        selected = None
+
+        def current(self):
+            assert self.selected is not None
+            return self.selected
+
+    command = Commands()
+    runtime = RunningRuntime(
+        ReleaseSettings(token="t" * 32, root=tmp_path, deployment=tmp_path.parent / "deploy", reserve_bytes=0),
+        command,
+    )
+    selected = runtime.pull("a" * 10)
+    runtime.selected = selected
+    configuration = runtime.product_configuration(selected, b'{"services":{"litellm":{},"account-pool":{}}}')
+    marker = tmp_path / "card-rollout-active.json"
+    marker.write_text(
+        json.dumps(
+            {
+                "release_id": selected.commit,
+                "target_image": PRODUCT_REPOSITORY + "@sha256:" + "4" * 64,
+                "environment_id": str(deleted),
+            }
+        ),
+        encoding="utf-8",
+    )
+    phases = []
+    runtime.rollout_cards(selected, configuration, phases.append, card_ids=(remaining[0],))
+    assert command.switches == (remaining[0],)
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize("worker", ("", "ghcr.io/vvv-345/account-pool-browser-worker:old"))
 def test_unified_release_pulls_all_components_and_pins_only_enabled_worker(tmp_path: Path, worker: str) -> None:
     command = ProductCommands()

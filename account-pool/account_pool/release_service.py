@@ -887,6 +887,18 @@ class ReleaseService:
                 )
             )
             return
+        prior_recoveries: Final = sum(
+            1
+            for existing in self.store.jobs()
+            if existing.id != job.id
+            and existing.automatic
+            and existing.status == "recovered"
+            and (
+                existing.action.candidate == job.action.candidate
+                if existing.action.candidate is not None and job.action.candidate is not None
+                else existing.action.tag is not None and existing.action.tag == job.action.tag
+            )
+        )
         self.store.save_job(
             job.model_copy(
                 update={
@@ -894,7 +906,7 @@ class ReleaseService:
                     "phase": "已恢复原版本",
                     "message": message,
                     "updated_at": time.time(),
-                    "retryable": job.automatic,
+                    "retryable": job.automatic and prior_recoveries == 0,
                 }
             )
         )

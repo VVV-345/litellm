@@ -170,3 +170,75 @@ def test_manager_storage_maps_cards_and_cleans_only_expired_temp_dirs(tmp_path: 
     after_cleanable: Final = {entry["key"]: entry for entry in after["cleanable"]}
     assert after_cleanable["oauth_browser_temp"]["item_count"] == 0
     assert after_cleanable["runtime_rollouts"]["item_count"] == 0
+
+
+def test_storage_cleanup_protects_active_rollouts_and_fails_closed(tmp_path: Path) -> None:
+    import os
+
+    now_epoch: Final = 1_800_000_000.0
+    data_dir: Final = tmp_path / "manager-data"
+    active_dir: Final = data_dir / "runtime-rollouts" / "rel-active"
+    active_dir.mkdir(parents=True)
+    active_file: Final = active_dir / "backup.bin"
+    active_file.write_bytes(b"a" * 500)
+    os.utime(active_file, (now_epoch - 100_000, now_epoch - 100_000))
+    os.utime(active_dir, (now_epoch - 100_000, now_epoch - 100_000))
+
+    stale_dir: Final = data_dir / "runtime-rollouts" / "rel-stale"
+    stale_dir.mkdir(parents=True)
+    stale_file: Final = stale_dir / "backup.bin"
+    stale_file.write_bytes(b"s" * 200)
+    os.utime(stale_file, (now_epoch - 100_000, now_epoch - 100_000))
+    os.utime(stale_dir, (now_epoch - 100_000, now_epoch - 100_000))
+
+    headers: Final = (("Authorization", "Bearer secret-token"),)
+
+    async def fail_reader() -> frozenset[str] | None:
+        raise RuntimeError("db unavailable")
+
+    fail_app: Final = FastAPI()
+
+    def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
+        if authorization != "Bearer secret-token":
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid manager token")
+
+    fail_collector: Final = ManagerStorageCollector(
+        data_dir,
+        active_rollout_release_ids_reader=fail_reader,
+        wall_clock=lambda: now_epoch,
+    )
+    fail_app.include_router(create_storage_router(fail_collector, require_token))
+    fail_client: Final = TestClient(fail_app)
+    fail_usage: Final = fail_client.get("/api/storage-usage", headers=headers).json()
+    fail_cleanable: Final = {entry["key"]: entry for entry in fail_usage["cleanable"]}
+    assert fail_cleanable["runtime_rollouts"]["item_count"] == 0
+    assert fail_client.post("/api/storage-cleanup", headers=headers, json={"target": "runtime_rollouts"}).json() == {
+        "target": "runtime_rollouts",
+        "removed_count": 0,
+        "freed_bytes": 0,
+    }
+    assert active_dir.exists()
+    assert stale_dir.exists()
+
+    async def active_reader() -> frozenset[str] | None:
+        return frozenset(("rel-active",))
+
+    app: Final = FastAPI()
+    collector: Final = ManagerStorageCollector(
+        data_dir,
+        active_rollout_release_ids_reader=active_reader,
+        wall_clock=lambda: now_epoch,
+    )
+    app.include_router(create_storage_router(collector, require_token))
+    client: Final = TestClient(app)
+    usage: Final = client.get("/api/storage-usage", headers=headers).json()
+    cleanable: Final = {entry["key"]: entry for entry in usage["cleanable"]}
+    assert cleanable["runtime_rollouts"]["bytes"] == 200
+    assert cleanable["runtime_rollouts"]["item_count"] == 1
+    assert client.post("/api/storage-cleanup", headers=headers, json={"target": "runtime_rollouts"}).json() == {
+        "target": "runtime_rollouts",
+        "removed_count": 1,
+        "freed_bytes": 200,
+    }
+    assert active_dir.exists()
+    assert not stale_dir.exists()

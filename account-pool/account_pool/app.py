@@ -81,7 +81,11 @@ from account_pool.repository import (
 from account_pool.service import EnvironmentService
 from account_pool.settings import AccountPoolSettings, PostgresAccountPoolSettingsRepository
 from account_pool.shared.secrets import EnvironmentSecretDeriver
-from account_pool.storage_usage import ManagerStorageCollector, read_postgres_database_bytes
+from account_pool.storage_usage import (
+    ManagerStorageCollector,
+    read_active_rollout_release_ids,
+    read_postgres_database_bytes,
+)
 
 _LOGGER: Final = logging.getLogger(__name__)
 
@@ -422,6 +426,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 resolved.data_root,
                 database_size_reader=lambda: read_postgres_database_bytes(resolved.database_url),
                 environment_reader=environments.list,
+                active_rollout_release_ids_reader=lambda: read_active_rollout_release_ids(resolved.database_url),
             ),
         )
     )

@@ -371,3 +371,28 @@ async def test_runtime_state_digest_ignores_v8_server_id_only(before_yaml: str, 
         config_text[0] = after_yaml
         after_digest = await client.runtime_state_digest(record, require_unique=True)
         assert (after_digest == before_digest) is same
+
+
+async def test_rollout_passes_none_expected_state_after_stopped_card_backup(tmp_path: Path):
+    from account_pool.runtime_rollout import RuntimeRollout
+
+    record = _record().model_copy(update={"enabled": False, "status": EnvironmentStatus.COOLING_DOWN})
+    environments = Environments((record,))
+    checkpoints = Checkpoints()
+    seen_expected = []
+
+    class StoppedBackupRuntime(Runtime):
+        async def backup_runtime(self, rec, directory, capture):
+            self.events.append(("backup", rec.id))
+            return ""
+
+    async def record_verifier(rec, expected):
+        seen_expected.append(expected)
+        return "fresh-digest"
+
+    runtime = StoppedBackupRuntime(tmp_path)
+    runtime.checkpoints = checkpoints
+    service = RuntimeRollout(environments, checkpoints, runtime, CredentialOwnership(), record_verifier)
+    result = await service.card(record.id, "a" * 40, _NEW_IMAGE)
+    assert result.phase == "verified"
+    assert seen_expected == [None]

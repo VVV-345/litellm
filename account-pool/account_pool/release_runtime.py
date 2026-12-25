@@ -1005,19 +1005,26 @@ class DockerReleaseRuntime:
         pending: Final[Mapping[str, str]] = (
             TypeAdapter(dict[str, str]).validate_json(marker.read_bytes()) if marker.exists() else MappingProxyType({})
         )
-        if marker.exists():
-            if any(pending.get(key) != value for key, value in identity.items()):
-                raise ReleaseError("必须先续跑原逐卡发布，不能改用其他目标镜像")
-            if card_ids is not None and pending.get("environment_id") not in (None, *(str(card) for card in card_ids)):
-                raise ReleaseError("所选卡片必须包含上次未完成的卡片")
+        if marker.exists() and any(pending.get(key) != value for key, value in identity.items()):
+            raise ReleaseError("必须先续跑原逐卡发布，不能改用其他目标镜像")
         command: Final = self._runtime_command(pair, image)
         available: Final = TypeAdapter(tuple[UUID, ...]).validate_json(self.run(*command, "--list", timeout=60))
+        interrupted_raw: Final = pending.get("environment_id")
+        interrupted_candidate: Final = UUID(interrupted_raw) if interrupted_raw is not None else None
+        interrupted: Final = (
+            interrupted_candidate if interrupted_candidate is not None and interrupted_candidate in available else None
+        )
+        if marker.exists() and interrupted is not None and card_ids is not None and interrupted not in card_ids:
+            raise ReleaseError("所选卡片必须包含上次未完成的卡片")
         if card_ids is not None and (not card_ids or not frozenset(card_ids).issubset(available)):
             raise ReleaseError("所选卡片不存在或不支持 CPA 升级")
         selected: Final = available if card_ids is None else card_ids
-        interrupted: Final = UUID(pending["environment_id"]) if "environment_id" in pending else None
         if interrupted is not None and interrupted not in selected:
             raise ReleaseError("上次未完成的卡片不可用，请核对维护检查点")
+        if not selected:
+            if marker.exists():
+                marker.unlink()
+            return
         cards: Final = ((interrupted,) + tuple(card for card in selected if card != interrupted)
                         if interrupted is not None else selected)
         write_private(marker, json.dumps(identity).encode())

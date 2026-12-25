@@ -15,7 +15,8 @@ from typing import Final, Literal
 
 from fastapi import APIRouter, Depends
 from psycopg import Error as PsycopgError
-from pydantic import BaseModel, ConfigDict, Field
+from psycopg.errors import UndefinedTable
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from account_pool.domain import EnvironmentRecord
 from account_pool.repository import database_connection
@@ -162,6 +163,37 @@ async def read_postgres_database_bytes(database_url: str) -> int | None:
         return None
 
 
+async def read_active_rollout_release_ids(database_url: str) -> frozenset[str] | None:
+    try:
+        async with database_connection(database_url) as connection:
+            cursor: Final = await connection.execute(
+                "SELECT DISTINCT payload->>'release_id' AS release_id "
+                "FROM account_pool_runtime_rollouts WHERE phase <> 'verified'"
+            )
+            rows: Final = await cursor.fetchall()
+    except UndefinedTable:
+        return frozenset()
+    except (OSError, PsycopgError, RuntimeError, ValueError):
+        return None
+    return frozenset(
+        raw.strip() for row in rows if isinstance(raw := row.get("release_id"), str) and raw.strip()
+    )
+
+
+def _read_local_active_rollout_marker(data_root: Path) -> frozenset[str] | None:
+    marker: Final = data_root / "card-rollout-active.json"
+    if not marker.exists():
+        return frozenset()
+    try:
+        payload: Final = TypeAdapter(dict[str, object]).validate_json(marker.read_bytes())
+    except (OSError, ValueError):
+        return None
+    raw_release: Final = payload.get("release_id")
+    if isinstance(raw_release, str) and raw_release.strip():
+        return frozenset((raw_release.strip(),))
+    return None
+
+
 class ManagerStorageCollector:
     def __init__(
         self,
@@ -169,12 +201,14 @@ class ManagerStorageCollector:
         *,
         database_size_reader: Callable[[], Awaitable[int | None]] | None = None,
         environment_reader: Callable[[], Awaitable[Sequence[EnvironmentRecord]]] | None = None,
+        active_rollout_release_ids_reader: Callable[[], Awaitable[frozenset[str] | None]] | None = None,
         cache_ttl_seconds: float = 60.0,
         wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self._data_root: Final = data_root
         self._database_size_reader: Final = database_size_reader
         self._environment_reader: Final = environment_reader
+        self._active_rollout_release_ids_reader: Final = active_rollout_release_ids_reader
         self._cache_ttl_seconds: Final = max(1.0, cache_ttl_seconds)
         self._wall_clock: Final = wall_clock
         self._lock: Final = asyncio.Lock()
@@ -190,8 +224,9 @@ class ManagerStorageCollector:
         rollouts_dir: Path,
         now_epoch: float,
         remaining_budget: int,
+        active_release_ids: frozenset[str] | None,
     ) -> tuple[ManagerCleanableItem, int]:
-        if not rollouts_dir.exists() or not rollouts_dir.is_dir():
+        if active_release_ids is None or not rollouts_dir.exists() or not rollouts_dir.is_dir():
             return (
                 ManagerCleanableItem(
                     key="runtime_rollouts",
@@ -212,6 +247,8 @@ class ManagerStorageCollector:
                         truncated = True  # rebind-ok: mark entry budget reached
                         break
                     budget -= 1  # rebind-ok: consume scan budget
+                    if entry.name in active_release_ids:
+                        continue
                     try:
                         if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
                             continue
@@ -239,6 +276,7 @@ class ManagerStorageCollector:
     def _scan_data_root(
         self,
         env_by_hex: dict[str, EnvironmentRecord],
+        active_release_ids: frozenset[str] | None,
     ) -> tuple[tuple[ManagerStorageItem, ...], tuple[ManagerCardStorageItem, ...], tuple[ManagerCleanableItem, ...], bool]:
         if not self._data_root.exists() or not self._data_root.is_dir():
             return (), (), (), False
@@ -305,6 +343,7 @@ class ManagerStorageCollector:
                                     child_path,
                                     now_epoch,
                                     budget,
+                                    active_release_ids,
                                 )
                     except OSError:
                         continue
@@ -341,8 +380,14 @@ class ManagerStorageCollector:
         )
         return tuple(items[:_MAX_ITEMS]), tuple(cards[:_MAX_CARDS]), cleanable, truncated
 
-    def _cleanup_sync(self, target: CleanupTarget) -> StorageCleanupResult:
+    def _cleanup_sync(
+        self,
+        target: CleanupTarget,
+        active_release_ids: frozenset[str] | None = frozenset(),
+    ) -> StorageCleanupResult:
         if not self._data_root.exists() or not self._data_root.is_dir():
+            return StorageCleanupResult(target=target, removed_count=0, freed_bytes=0)
+        if target == "runtime_rollouts" and active_release_ids is None:
             return StorageCleanupResult(target=target, removed_count=0, freed_bytes=0)
         now_epoch: Final = self._wall_clock()
         base_dir: Final = self._data_root if target == "oauth_browser_temp" else (self._data_root / "runtime-rollouts")
@@ -363,6 +408,8 @@ class ManagerStorageCollector:
         for entry in candidates:
             if target == "oauth_browser_temp" and _OAUTH_BROWSER_DIR_PATTERN.fullmatch(entry.name) is None:
                 continue
+            if target == "runtime_rollouts" and active_release_ids is not None and entry.name in active_release_ids:
+                continue
             try:
                 if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
                     continue
@@ -379,9 +426,26 @@ class ManagerStorageCollector:
                 continue
         return StorageCleanupResult(target=target, removed_count=removed_count, freed_bytes=freed_bytes)
 
+    async def _read_active_rollout_release_ids(self) -> frozenset[str] | None:
+        local_ids: Final = await asyncio.to_thread(_read_local_active_rollout_marker, self._data_root)
+        if local_ids is None:
+            return None
+        if self._active_rollout_release_ids_reader is None:
+            return local_ids
+        try:
+            remote_ids: Final = await self._active_rollout_release_ids_reader()
+        except Exception:
+            return None
+        if remote_ids is None:
+            return None
+        return local_ids | remote_ids
+
     async def cleanup(self, target: CleanupTarget) -> StorageCleanupResult:
         async with self._lock:
-            result: Final = await asyncio.to_thread(self._cleanup_sync, target)
+            active_release_ids: Final = (
+                await self._read_active_rollout_release_ids() if target == "runtime_rollouts" else frozenset()
+            )
+            result: Final = await asyncio.to_thread(self._cleanup_sync, target, active_release_ids)
             self.invalidate()
             return result
 
@@ -405,7 +469,10 @@ class ManagerStorageCollector:
             if not refresh and locked_cached is not None and (locked_now - self._cached_at) < self._cache_ttl_seconds:
                 return locked_cached
             env_by_hex: Final = await self._read_environments_by_hex()
-            dir_items, cards, cleanable, truncated = await asyncio.to_thread(self._scan_data_root, env_by_hex)
+            active_release_ids: Final = await self._read_active_rollout_release_ids()
+            dir_items, cards, cleanable, truncated = await asyncio.to_thread(
+                self._scan_data_root, env_by_hex, active_release_ids
+            )
             db_bytes: Final = (
                 await self._database_size_reader() if self._database_size_reader is not None else None
             )

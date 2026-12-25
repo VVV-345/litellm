@@ -320,7 +320,7 @@ class ComposeRuntime:
         running: Final = await self._is_running(record.id)
         image_id: Final = await self._runtime_image_id(record.id)
         await self._require_runtime_volume(record.id)
-        state: Final = await capture(record)
+        state: Final = await capture(record) if running else ""
         process: Final = await self._runner(
             ("docker", "run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "tar", "--mount",
              f"type=volume,src={data_volume_name(record.id)},dst=/data,readonly",

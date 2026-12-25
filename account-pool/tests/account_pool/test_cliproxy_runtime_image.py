@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import hashlib
+import importlib.util
 import io
 import socket
 import struct
@@ -293,6 +293,29 @@ async def test_rollout_backup_is_private_verified_and_never_recaptured_after_swi
     (directory / "data.tar").write_bytes(b"corrupted")
     with pytest.raises(ValueError, match="backup checksum"):
         await runtime.backup_runtime(record, directory, capture)
+
+
+async def test_backup_runtime_skips_capture_when_card_is_stopped(tmp_path: Path, monkeypatch) -> None:
+    record = _record()
+    runner = _BackupRunner()
+    runtime = ComposeRuntime(_settings(tmp_path), EnvironmentSecretDeriver("s" * 32), runner=runner)
+    compose = runtime.environment_dir(record.id) / "compose.yaml"
+    compose.parent.mkdir()
+    compose.write_text(render_compose(record, runtime.settings).replace(_NEW_IMAGE, _OLD_IMAGE), encoding="utf-8")
+
+    async def stopped(_environment_id):
+        return False
+
+    monkeypatch.setattr(runtime, "_is_running", stopped)
+    calls = []
+
+    async def capture(current):
+        calls.append(current.id)
+        return "should-not-run"
+
+    directory = tmp_path / "runtime-rollouts" / ("b" * 40) / record.id.hex
+    assert await runtime.backup_runtime(record, directory, capture) == ""
+    assert calls == []
 
 
 def test_cancelled_image_backup_drains_pipes_and_removes_partial_archive(tmp_path: Path) -> None:

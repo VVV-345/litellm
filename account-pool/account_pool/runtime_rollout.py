@@ -124,7 +124,7 @@ class RuntimeRollout:
                 await self.checkpoints.save(replace(checkpoint, phase="switching"))
 
                 async def verify(current: EnvironmentRecord) -> None:
-                    await self.verifier(current, expected)
+                    await self.verifier(current, expected or None)
 
                 await self.runtime.rollout_runtime_image(record, directory, verify=verify)
                 return await self.checkpoints.save(replace(
