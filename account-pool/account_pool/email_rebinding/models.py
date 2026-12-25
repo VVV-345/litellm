@@ -88,6 +88,7 @@ class StoredBinding(BaseModel):
     verify_only: bool = False
     mail_poll_failed: bool = False
     code_requested_at: datetime | None = None
+    auto_aborted: bool = False
 
 
 class BindingState(BaseModel):

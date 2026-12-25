@@ -98,10 +98,16 @@ export class BrowserControl {
     this.reason = null;
     this.waitDiagnostic = null;
     this.abort = new AbortController();
-    this.pending = this.login(this.abort.signal).then((result) => {
+    this.pending = this.login(this.abort.signal).then(async (result) => {
       if (result.status === "stopped") return;
       if (result.status === "callback_received") this.status = "callback_received";
-      else {
+      else if (result.status === "abnormal_abort") {
+        await this.enableInput(false);
+        await this.close();
+        this.status = "failed";
+        this.reason = result.reason || "abnormal_flow";
+        this.waitDiagnostic = result.diagnostic ?? null;
+      } else {
         const reason = ["account_mismatch", "confirmation_required"].includes(result.status)
           ? result.status : "verification_required";
         this.wait("waiting", reason);

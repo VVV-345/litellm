@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from types import MappingProxyType
@@ -12,7 +13,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from account_pool.domain import utc_now
+from account_pool.domain import SupplierKind, utc_now
 from account_pool.email_rebinding.mailbox import MailboxReader, MailboxUnavailable
 from account_pool.email_rebinding.models import (
     BindingStage,
@@ -30,6 +31,20 @@ from account_pool.oauth_browser import OAuthBrowserAutomation, OAuthBrowserSessi
 from account_pool.shared.result import Failure, FailureCode, Result, Success
 
 _LOGGER: Final = logging.getLogger(__name__)
+_PRECOMMIT_ABNORMAL_REASONS: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
+    {
+        "old_email_verification_required": ("步骤 4（修改邮箱）", "检测到页面要求验证原邮箱"),
+        "challenge_detected": ("步骤 4（修改邮箱）", "检测到人机验证或风控挑战"),
+        "unexpected_page": ("步骤 4（修改邮箱）", "跳转到未知或非预期页面"),
+        "account_settings_unavailable": ("步骤 4（修改邮箱）", "未找到账号设置中的邮箱修改入口"),
+        "password_input_missing": ("步骤 4（修改邮箱）", "缺少密码确认输入框"),
+        "email_input_missing": ("步骤 4（修改邮箱）", "缺少新邮箱输入框"),
+        "send_button_missing": ("步骤 4（修改邮箱）", "缺少发送验证邮件按钮"),
+        "login_failed": ("步骤 3（启动与登录）", "原账号自动登录失败或出现异常页面"),
+        "account_mismatch": ("步骤 3（启动与登录）", "登录账号与当前卡片邮箱不一致"),
+        "abnormal_flow": ("步骤 4（修改邮箱）", "页面步骤校验未通过"),
+    }
+)
 
 
 class WorkerSecrets(BaseModel):
@@ -273,6 +288,37 @@ class EmailBindingRunner:
             return
         if status.status in {"failed", "expired", "cancelled"}:
             cleaned_stop: Final = await self._cleanup(row)
+            abnormal: Final = (
+                _PRECOMMIT_ABNORMAL_REASONS.get(status.reason)
+                if status.status == "failed"
+                and status.reason is not None
+                and not row.item.irreversible_started
+                and not row.item.email_changed
+                else None
+            )
+            if abnormal is not None:
+                if cleaned_stop:
+                    step_label, reason_text = abnormal
+                    message: Final = (
+                        f"{step_label}触发异常自动终止：{reason_text}；"
+                        "已自动关闭浏览器、解除卡片占用并释放预占邮箱，可重新发起换绑"
+                    )
+                    aborted: Final = await self.service.auto_abort_precommit(row.item.id, message)
+                    if isinstance(aborted, Success) and self.oauth.record_diagnostic is not None:
+                        await self.oauth.record_diagnostic(
+                            row.item.environment_id,
+                            row.item.browser_session_id,
+                            ManagerDiagnostic(step="email_verification", state="failed"),
+                        )
+                        return
+                    if isinstance(aborted, Success):
+                        return
+                await self._progress(
+                    row,
+                    "failed",
+                    f"{abnormal[0]}触发异常终止（{abnormal[1]}），等待旧浏览器清理或卡片同步后再释放占用",
+                )
+                return
             target_stop: Final = (
                 row.model_copy(update={"worker_ciphertext": None, "item": row.item.model_copy(update={"browser_session_id": None})})
                 if cleaned_stop
@@ -326,7 +372,11 @@ class EmailBindingRunner:
                 async def persist(updated: MailboxSecret) -> None:
                     await self.service.save_mail_secret(row.item.mailbox_id, updated)
 
-                code: Final = await self.reader.poll(secret, since, persist)
+                record_for_mail: Final = await self.service.automation.environments.get(row.item.environment_id)
+                supplier: Final = (
+                    record_for_mail.supplier if record_for_mail is not None else SupplierKind.OPENAI_CODEX
+                )
+                code: Final = await self.reader.poll(secret, since, persist, supplier=supplier)
                 if code:
                     await self._command(timed, "code", {"code": code})
             except MailboxUnavailable:
@@ -473,6 +523,8 @@ class EmailBindingRunner:
             row: Final = next((j for j in (await self.service.repository.read()).jobs if j.item.id == job_id), None)
             if row is None:
                 return Failure(FailureCode.NOT_FOUND, "换绑任务不存在")
+            if row.auto_aborted:
+                return Failure(FailureCode.CONFLICT, "任务已在提交前自动终止并释放卡片与邮箱，请重新发起换绑")
             if action == "abort":
                 if not await self._cleanup(row):
                     return Failure(FailureCode.CONFLICT, "旧浏览器仍在清理，暂未终止")

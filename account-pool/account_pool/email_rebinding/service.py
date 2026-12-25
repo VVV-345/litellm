@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
-from account_pool.domain import EnvironmentStatus, SupplierKind, utc_now
+from account_pool.domain import EnvironmentStatus, utc_now
 from account_pool.email_rebinding.imports import parse_mailboxes
 from account_pool.email_rebinding.models import (
     BindingPoolView,
@@ -24,6 +24,7 @@ from account_pool.email_rebinding.models import (
     StoredMailbox,
 )
 from account_pool.email_rebinding.repository import PostgresBindingRepository
+from account_pool.email_rebinding.suppliers import is_rebinding_supplier_enabled
 from account_pool.oauth_automation.models import ACTIVE
 from account_pool.oauth_automation.service import AutomationRegistry
 from account_pool.shared.result import Failure, FailureCode, Result, Success
@@ -153,7 +154,7 @@ class BindingService:
             record: Final = await self.automation.environments.get(request.environment_id)
             if (
                 record is None
-                or record.supplier is not SupplierKind.OPENAI_CODEX
+                or not is_rebinding_supplier_enabled(record.supplier)
                 or record.status is not EnvironmentStatus.READY
                 or record.proxy_profile_id is None
                 or not record.credential_email
@@ -199,7 +200,9 @@ class BindingService:
                     (
                         x
                         for x in tx.snapshot.jobs
-                        if x.item.environment_id == record.id and x.item.stage not in {"completed", "cancelled"}
+                        if x.item.environment_id == record.id
+                        and x.item.stage not in {"completed", "cancelled"}
+                        and not x.auto_aborted
                     ),
                     None,
                 )
@@ -421,7 +424,82 @@ class BindingService:
                 tx.snapshot.model_copy(
                     update={
                         "jobs": tuple(
-                            j.model_copy(update={"item": updated}) if j.item.id == job_id else j
+                            j.model_copy(update={"item": updated, "worker_ciphertext": None})
+                            if j.item.id == job_id
+                            else j
+                            for j in tx.snapshot.jobs
+                        ),
+                        "mailboxes": tuple(
+                            m.model_copy(
+                                update={
+                                    "item": m.item.model_copy(
+                                        update={"status": "available", "job_id": None, "environment_id": None}
+                                    )
+                                }
+                            )
+                            if m.item.job_id == job_id and m.item.status == "reserved"
+                            else m
+                            for m in tx.snapshot.mailboxes
+                        ),
+                    }
+                )
+            )
+            return Success(updated)
+
+    async def auto_abort_precommit(self, job_id: UUID, message: str) -> Result[BindingView]:
+        row: Final = next((j for j in (await self.repository.read()).jobs if j.item.id == job_id), None)
+        if row is None:
+            return Failure(FailureCode.NOT_FOUND, "换绑任务不存在")
+        if row.item.stage in {"completed", "cancelled"}:
+            return Success(row.item)
+        if row.item.irreversible_started or row.item.email_changed:
+            return Failure(FailureCode.CONFLICT, "已过提交边界，禁止自动释放卡片与邮箱")
+        async with self.automation.ownership.operation(row.item.environment_id), self.repository.transaction() as tx:
+            latest: Final = next(j for j in tx.snapshot.jobs if j.item.id == job_id)
+            if latest.item.stage in {"completed", "cancelled"}:
+                return Success(latest.item)
+            if latest.item.irreversible_started or latest.item.email_changed:
+                return Failure(FailureCode.CONFLICT, "已过提交边界，禁止自动释放卡片与邮箱")
+            record: Final = await self.automation.environments.get(row.item.environment_id)
+            if record is not None and (
+                record.oauth_automation_operation == operation(job_id) or record.email_rebinding_job_id == job_id
+            ):
+                saved: Final = await self.automation.environments.save_if_version(
+                    record.model_copy(
+                        update={
+                            "version": record.version + 1,
+                            **(
+                                {"oauth_automation_operation": None}
+                                if record.oauth_automation_operation == operation(job_id)
+                                else {}
+                            ),
+                            **(
+                                {"email_rebinding_job_id": None}
+                                if record.email_rebinding_job_id == job_id
+                                else {}
+                            ),
+                        }
+                    ),
+                    record.version,
+                )
+                if saved is None:
+                    return Failure(FailureCode.CONFLICT, "卡片已改变，未自动释放占用")
+            updated: Final = latest.item.model_copy(
+                update={
+                    "stage": "failed",
+                    "browser_session_id": None,
+                    "version": latest.item.version + 1,
+                    "updated_at": utc_now(),
+                    "message": message,
+                }
+            )
+            await tx.save(
+                tx.snapshot.model_copy(
+                    update={
+                        "jobs": tuple(
+                            j.model_copy(update={"item": updated, "worker_ciphertext": None, "auto_aborted": True})
+                            if j.item.id == job_id
+                            else j
                             for j in tx.snapshot.jobs
                         ),
                         "mailboxes": tuple(
@@ -539,7 +617,14 @@ class BindingService:
 
 
 def _prune_oldest_terminal_job(jobs: tuple[StoredBinding, ...]) -> tuple[StoredBinding, ...] | None:
-    oldest: Final = next((index for index, job in enumerate(jobs) if job.item.stage in {"completed", "cancelled"}), None)
+    oldest: Final = next(
+        (
+            index
+            for index, job in enumerate(jobs)
+            if job.item.stage in {"completed", "cancelled"} or job.auto_aborted
+        ),
+        None,
+    )
     if oldest is None:
         return None
     return (*jobs[:oldest], *jobs[oldest + 1 :])

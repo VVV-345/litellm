@@ -20,18 +20,33 @@ from typing import Final
 import httpx
 from pydantic import BaseModel, Field
 
-from account_pool.domain import utc_now
+from account_pool.domain import SupplierKind, utc_now
 from account_pool.email_rebinding.imports import IMAP_HOSTS
 from account_pool.email_rebinding.models import MailboxSecret
+from account_pool.email_rebinding.suppliers import sender_domains_for_supplier
 
 
 class MailboxUnavailable(RuntimeError):
     pass
 
 
-def verification_code(sender: str, subject: str, body: str, received: datetime, since: datetime) -> str | None:
+def verification_code(
+    sender: str,
+    subject: str,
+    body: str,
+    received: datetime,
+    since: datetime,
+    *,
+    supplier: SupplierKind = SupplierKind.OPENAI_CODEX,
+) -> str | None:
+    allowed_domains: Final = sender_domains_for_supplier(supplier)
+    if not allowed_domains:
+        return None
     domain: Final = parseaddr(sender)[1].rsplit("@", 1)[-1].casefold()
-    if (domain != "openai.com" and not domain.endswith(".openai.com")) or received < since:
+    domain_allowed: Final = any(
+        domain == allowed or domain.endswith(f".{allowed}") for allowed in allowed_domains
+    )
+    if not domain_allowed or received < since:
         return None
     without_blocks: Final = re.sub(r"<(style|script)\b[^>]*>[\s\S]*?</\1>", " ", body, flags=re.IGNORECASE)
     without_hex_colors: Final = re.sub(r"#[0-9a-fA-F]{6}\b", " ", without_blocks)
@@ -103,13 +118,17 @@ class MailboxReader:
         secret: MailboxSecret,
         since: datetime,
         persist: Callable[[MailboxSecret], Awaitable[None]],
+        *,
+        supplier: SupplierKind = SupplierKind.OPENAI_CODEX,
     ) -> str | None:
         if secret.method == "manual":
             return None
         try:
             if secret.method == "imap":
-                return await asyncio.get_running_loop().run_in_executor(self.threads, self._imap, secret, since)
-            return await self._microsoft(secret, since, persist)
+                return await asyncio.get_running_loop().run_in_executor(
+                    self.threads, self._imap, secret, since, supplier
+                )
+            return await self._microsoft(secret, since, persist, supplier=supplier)
         except MailboxUnavailable:
             raise
         except Exception:
@@ -120,6 +139,8 @@ class MailboxReader:
         secret: MailboxSecret,
         since: datetime,
         persist: Callable[[MailboxSecret], Awaitable[None]],
+        *,
+        supplier: SupplierKind = SupplierKind.OPENAI_CODEX,
     ) -> str | None:
         current: Final = await self._refresh(secret, persist)
         async with self.http.stream(
@@ -151,6 +172,7 @@ class MailboxReader:
                         message.body.content,
                         message.receivedDateTime,
                         since,
+                        supplier=supplier,
                     )
                 )
                 is not None
@@ -197,7 +219,11 @@ class MailboxReader:
         return current
 
     @staticmethod
-    def _imap(secret: MailboxSecret, since: datetime) -> str | None:
+    def _imap(
+        secret: MailboxSecret,
+        since: datetime,
+        supplier: SupplierKind = SupplierKind.OPENAI_CODEX,
+    ) -> str | None:
         host: Final = IMAP_HOSTS[secret.email.rsplit("@", 1)[1]]
         with _LimitedIMAPSSL(host, ssl_context=ssl.create_default_context(), timeout=15) as client:
             client.login(secret.email, secret.password)
@@ -213,7 +239,7 @@ class MailboxReader:
                     continue
                 code = next(
                     (
-                        _imap_code(part[1], since)
+                        _imap_code(part[1], since, supplier=supplier)
                         for part in parts
                         if isinstance(part, tuple) and isinstance(part[1], bytes)
                     ),
@@ -232,7 +258,12 @@ def _part_text(part: Message[str, str]) -> str:
     return payload.decode(part.get_content_charset() or "utf-8", errors="replace") if isinstance(payload, bytes) else ""
 
 
-def _imap_code(raw: bytes, since: datetime) -> str | None:
+def _imap_code(
+    raw: bytes,
+    since: datetime,
+    *,
+    supplier: SupplierKind = SupplierKind.OPENAI_CODEX,
+) -> str | None:
     if len(raw) > 262144:
         return None
     message: Final = email.message_from_bytes(raw)
@@ -246,8 +277,8 @@ def _imap_code(raw: bytes, since: datetime) -> str | None:
     subject: Final = message.get("Subject", "")
     plain: Final = " ".join(_part_text(part) for part in message.walk() if part.get_content_type() == "text/plain")
     if plain:
-        plain_code: Final = verification_code(sender, subject, plain, received, since)
+        plain_code: Final = verification_code(sender, subject, plain, received, since, supplier=supplier)
         if plain_code is not None:
             return plain_code
     html: Final = " ".join(_part_text(part) for part in message.walk() if part.get_content_type() == "text/html")
-    return verification_code(sender, subject, html, received, since) if html else None
+    return verification_code(sender, subject, html, received, since, supplier=supplier) if html else None

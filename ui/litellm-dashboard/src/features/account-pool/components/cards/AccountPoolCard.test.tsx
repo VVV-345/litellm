@@ -755,3 +755,71 @@ it("triggers in-place policy editing when onEditPolicy is provided", async () =>
   fireEvent.click(screen.getByRole("button", { name: i18n.t("accountPool.policy.manage", { name: "Codex Quick" }) }));
   expect(onEditPolicy).toHaveBeenCalledExactlyOnceWith(environment);
 });
+
+it("shows email rebinding action on codex browser_oauth cards only when accessToken is provided", async () => {
+  await i18n.changeLanguage("zh-CN");
+  const baseEnvironment = {
+    id: "env-rebind-card",
+    version: 1,
+    name: "Codex Card",
+    provider: "openai",
+    channel: "cliproxyapi",
+    supplier: "openai_codex",
+    authorization_flow: "browser_oauth",
+    status: "ready",
+    configuration_pending: false,
+    desired_configuration_version: 0,
+    observed_configuration_version: 0,
+    enabled: true,
+    manual_cooldown: false,
+    concurrency_limit: 2,
+    proxy_mode: "default_gateway",
+    proxy_profile_id: null,
+    available_models: ["gpt-5"],
+    enabled_models: ["gpt-5"],
+    quota: { observed_at: null, plan_type: null, windows: [], balances: [] },
+    model_quotas: [],
+    cooldown_until: null,
+    automatic_cooldown: false,
+    last_error: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  } as AccountPoolEnvironment;
+  const { rerender } = render(
+    <AccountPoolCard
+      accessToken="fixture-admin"
+      environment={baseEnvironment}
+      onConfigure={vi.fn()}
+      onEnabledChange={vi.fn()}
+      onAuthorize={vi.fn()}
+      onDelete={vi.fn()}
+      onManageKey={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "换绑邮箱 Codex Card" })).toBeVisible();
+
+  rerender(
+    <AccountPoolCard
+      accessToken="fixture-admin"
+      environment={{ ...baseEnvironment, authorization_flow: "direct_credential" }}
+      onConfigure={vi.fn()}
+      onEnabledChange={vi.fn()}
+      onAuthorize={vi.fn()}
+      onDelete={vi.fn()}
+      onManageKey={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "换绑邮箱 Codex Card" })).not.toBeInTheDocument();
+
+  rerender(
+    <AccountPoolCard
+      environment={baseEnvironment}
+      onConfigure={vi.fn()}
+      onEnabledChange={vi.fn()}
+      onAuthorize={vi.fn()}
+      onDelete={vi.fn()}
+      onManageKey={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "换绑邮箱 Codex Card" })).not.toBeInTheDocument();
+});

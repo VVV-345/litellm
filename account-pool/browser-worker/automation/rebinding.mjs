@@ -56,14 +56,75 @@ export async function loginWeb(page, account, { signal, locale, submitted }) {
   return null;
 }
 
+const TRUSTED_WEB_ORIGINS = new Set(["https://chatgpt.com", "https://chat.openai.com"]);
+const TRUSTED_LOGIN_ORIGINS = new Set([...TRUSTED_WEB_ORIGINS, "https://auth.openai.com"]);
+
+function isTrustedOrigin(page, origins = TRUSTED_WEB_ORIGINS) {
+  try {
+    return origins.has(new URL(page.url()).origin);
+  } catch {
+    return false;
+  }
+}
+
+async function hasChallenge(page) {
+  if (typeof page.locator !== "function") return false;
+  try {
+    const challenge = page.locator(
+      'iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], iframe[src*="arkoselabs"], iframe[src*="hcaptcha"], iframe[src*="recaptcha"], #challenge-form, #cf-challenge-running, [data-sitekey]',
+    );
+    if ((await challenge.count()) > 0) return true;
+    const bodyText = typeof page.evaluate === "function"
+      ? await page.evaluate(() => document?.body?.innerText?.slice(0, 2000) ?? "").catch(() => "")
+      : "";
+    return typeof bodyText === "string" &&
+      /verify you are human|checking your browser|just a moment\.\.\.|请完成人机验证|确认您是真人|unusual activity/iu.test(bodyText);
+  } catch {
+    return false;
+  }
+}
+
+async function hasOldEmailVerification(page) {
+  if (typeof page.locator !== "function") return false;
+  try {
+    const otp = page.locator('input[autocomplete="one-time-code"]');
+    if ((await otp.count()) > 0 && await otp.first().isVisible().catch(() => false)) return true;
+    const bodyText = typeof page.evaluate === "function"
+      ? await page.evaluate(() => document?.body?.innerText?.slice(0, 2000) ?? "").catch(() => "")
+      : "";
+    return typeof bodyText === "string" &&
+      /verify your (?:old |current )?email|code sent to|enter the code|验证.*原邮箱|向.*原邮箱.*发送|旧邮箱.*验证码|現在のメール.*確認/iu.test(bodyText);
+  } catch {
+    return false;
+  }
+}
+
+const abnormalAbort = (reason, step) => ({ status: "abnormal_abort", reason, step });
+
 export async function rebindEmail(page, account, options) {
   const { signal, locale, targetEmail, state, checkpoint, receiveCode, submitted } = options;
   if (state.submitted) return { status: "verification_required" };
   const identity = await loginWeb(page, account, { signal, locale, submitted });
-  if (!identity) return { status: "verification_required" };
-  if (!await checkpoint(identity)) return { status: "stopped" };
   if (signal.aborted) return { status: "stopped" };
-  await page.goto("https://chatgpt.com/#settings/Account", { waitUntil: "commit", timeout: 30000 });
+  if (!identity) {
+    if (!isTrustedOrigin(page, TRUSTED_LOGIN_ORIGINS)) return abnormalAbort("unexpected_page", "login");
+    if (await hasChallenge(page)) return abnormalAbort("challenge_detected", "login");
+    const observed = await webIdentity(page);
+    if (observed && observed.email.toLowerCase() !== account.email.toLowerCase()) {
+      return abnormalAbort("account_mismatch", "login");
+    }
+    return abnormalAbort("login_failed", "login");
+  }
+  if (!isTrustedOrigin(page)) return abnormalAbort("unexpected_page", "login");
+  if (await hasChallenge(page)) return abnormalAbort("challenge_detected", "login");
+  try {
+    await page.goto("https://chatgpt.com/#settings/Account", { waitUntil: "commit", timeout: 30000 });
+  } catch {
+    return signal.aborted ? { status: "stopped" } : abnormalAbort("unexpected_page", "changing");
+  }
+  if (signal.aborted) return { status: "stopped" };
+  if (!isTrustedOrigin(page)) return abnormalAbort("unexpected_page", "changing");
+  if (await hasChallenge(page)) return abnormalAbort("challenge_detected", "changing");
   const dialog = page.locator('[role="dialog"]');
   const scopedEmail = dialog.getByText(account.email, { exact: true }).first();
   const visibleEmail = (await scopedEmail.count().catch(() => 0)) > 0
@@ -71,7 +132,11 @@ export async function rebindEmail(page, account, options) {
     : page.getByText(account.email, { exact: true }).first();
   await visibleEmail.waitFor({ state: "visible", timeout: 10000 }).catch(() => {});
   if (signal.aborted) return { status: "stopped" };
-  if (!await visibleEmail.isVisible().catch(() => false)) return { status: "verification_required" };
+  if (!await visibleEmail.isVisible().catch(() => false)) {
+    if (!isTrustedOrigin(page)) return abnormalAbort("unexpected_page", "changing");
+    if (await hasChallenge(page)) return abnormalAbort("challenge_detected", "changing");
+    return abnormalAbort("account_settings_unavailable", "changing");
+  }
   await visibleEmail.click({ timeout: 3000 });
   const usePassword = await button(page, [labels(locale).password, text.en.password]);
   if (usePassword) {
@@ -79,17 +144,30 @@ export async function rebindEmail(page, account, options) {
     const password = page.locator('input[type="password"]');
     await password.waitFor({ state: "visible", timeout: 10000 }).catch(() => {});
     if (signal.aborted) return { status: "stopped" };
-    if (await password.count() !== 1 || !await password.isVisible()) return { status: "verification_required" };
+    if (await password.count() !== 1 || !await password.isVisible()) {
+      if (await hasChallenge(page)) return abnormalAbort("challenge_detected", "changing");
+      if (await hasOldEmailVerification(page)) return abnormalAbort("old_email_verification_required", "changing");
+      return abnormalAbort("password_input_missing", "changing");
+    }
     await password.fill(account.password, { timeout: 3000 });
     await password.press("Enter", { timeout: 3000, noWaitAfter: true });
   }
   const address = page.locator('input[type="email"]');
   await address.waitFor({ state: "visible", timeout: 10000 }).catch(() => {});
   if (signal.aborted) return { status: "stopped" };
-  if (await address.count() !== 1 || !await address.isVisible()) return { status: "verification_required" };
+  if (await address.count() !== 1 || !await address.isVisible()) {
+    if (!isTrustedOrigin(page)) return abnormalAbort("unexpected_page", "changing");
+    if (await hasChallenge(page)) return abnormalAbort("challenge_detected", "changing");
+    if (await hasOldEmailVerification(page)) return abnormalAbort("old_email_verification_required", "changing");
+    return abnormalAbort("email_input_missing", "changing");
+  }
   await address.fill(targetEmail, { timeout: 3000 });
   const send = await button(page, [labels(locale).send, text.en.send]);
-  if (!send || signal.aborted) return { status: "verification_required" };
+  if (signal.aborted) return { status: "stopped" };
+  if (!send) return abnormalAbort("send_button_missing", "changing");
+  // 仅在提交前所有页面校验与表单填写全部通过后才请求 Manager 落盘不可逆边界。
+  if (!await checkpoint(identity)) return { status: "stopped" };
+  if (signal.aborted) return { status: "stopped" };
   state.submitted = true;
   state.step = "changing";
   await send.click({ timeout: 3000, noWaitAfter: true });
@@ -143,7 +221,7 @@ export function createRebindingControl({ page, account, input, close, script, lo
         state.before = { subject: target.subject, email: account.email };
         await loginWeb(page, { ...account, email: target.email }, { signal, locale, submitted });
       } else if (!state.submitted && !await validAfter()) {
-        await script.rebindEmail(page, account, {
+        const outcome = await script.rebindEmail(page, account, {
           signal, locale, targetEmail: target.email, state, submitted,
           checkpoint: async identity => {
             const observed = await webIdentity(page);
@@ -161,6 +239,13 @@ export function createRebindingControl({ page, account, input, close, script, lo
             return wait(signal, value => { releaseCode = value; });
           },
         });
+        if (!state.submitted && outcome?.status === "abnormal_abort") {
+          return {
+            status: "abnormal_abort",
+            reason: outcome.reason || "abnormal_flow",
+            diagnostic: outcome.diagnostic ?? null,
+          };
+        }
       }
       if (await validAfter()) { state.step = "changed"; return { status: "callback_received" }; }
       return { status: "verification_required" };

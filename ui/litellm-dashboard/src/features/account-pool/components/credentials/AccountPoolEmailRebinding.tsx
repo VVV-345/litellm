@@ -2,10 +2,12 @@
 "use client";
 
 import type { TFunction } from "i18next";
+import { AlertCircle, CheckCircle2, Circle, Loader2, XCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import dynamic from "next/dynamic";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -25,9 +27,157 @@ import {
   type BindingView,
 } from "../../api/AccountPoolEmailRebindingApi";
 import { createAccountPoolJobId, getAccountPoolOAuthBrowserUrl } from "../../api/AccountPoolManagementApi";
-import { getAutomation } from "../../api/AccountPoolAutomationApi";
+import { getAutomation, type AutomationView } from "../../api/AccountPoolAutomationApi";
 import { accountPoolQueryKeys } from "../../hooks/accountPoolQueryKeys";
 import type { AccountPoolEnvironment } from "../../utils/AccountPoolTypes";
+
+const REBINDING_SUPPLIER_OPTIONS = [
+  { value: "openai_codex", labelKey: "accountPool.supplier.openai_codex", enabled: true },
+  { value: "anthropic_claude", labelKey: "accountPool.supplier.anthropic_claude", enabled: false },
+  { value: "google_antigravity", labelKey: "accountPool.supplier.google_antigravity", enabled: false },
+] as const;
+
+const REBINDING_STEPS = [
+  { step: 1, key: "confirm" },
+  { step: 2, key: "drain" },
+  { step: 3, key: "start" },
+  { step: 4, key: "change" },
+  { step: 5, key: "code" },
+  { step: 6, key: "reauthorize" },
+  { step: 7, key: "complete" },
+] as const;
+
+type PreconditionState = "met" | "missing" | "loading" | "unknown";
+type StepVisualState = "completed" | "active" | "pending" | "terminated";
+
+interface PreconditionItem {
+  id: string;
+  state: PreconditionState;
+  labelKey: string;
+  missingKey: string;
+}
+
+function buildPreconditions(
+  environment: AccountPoolEnvironment,
+  automationData: AutomationView | undefined,
+  automationLoading: boolean,
+  automationError: boolean,
+): readonly PreconditionItem[] {
+  const oauthBound = Boolean(environment.auth_file_bound);
+  const hasActiveOAuthJob = Boolean(
+    automationData?.jobs.some(
+      (item) =>
+        item.environment_id === environment.id &&
+        (item.cleanup_pending ||
+          !["completed", "cancelled", "failed", "expired", "verification_failed"].includes(item.stage)),
+    ),
+  );
+  const cardReady =
+    environment.status === "ready" &&
+    Boolean(environment.enabled) &&
+    !environment.manual_cooldown &&
+    !environment.configuration_pending &&
+    !environment.oauth_verification_pending &&
+    !environment.operation_id &&
+    !hasActiveOAuthJob;
+  const proxyConfigured = Boolean(environment.proxy_profile_id);
+  const resolveAutomationState = (check: (data: AutomationView) => boolean): PreconditionState => {
+    if (automationError) return "unknown";
+    if (!automationData) return automationLoading ? "loading" : "unknown";
+    return check(automationData) ? "met" : "missing";
+  };
+  return [
+    {
+      id: "oauth",
+      state: oauthBound ? "met" : "missing",
+      labelKey: "accountPool.mailboxChange.checkOauthBound",
+      missingKey: "accountPool.mailboxChange.checkOauthBoundMissing",
+    },
+    {
+      id: "ready",
+      state: cardReady ? "met" : "missing",
+      labelKey: "accountPool.mailboxChange.checkCardReady",
+      missingKey: "accountPool.mailboxChange.checkCardReadyMissing",
+    },
+    {
+      id: "proxy",
+      state: proxyConfigured ? "met" : "missing",
+      labelKey: "accountPool.mailboxChange.checkProxyConfigured",
+      missingKey: "accountPool.mailboxChange.checkProxyConfiguredMissing",
+    },
+    {
+      id: "profile",
+      state: resolveAutomationState((data) =>
+        data.profiles.some(
+          (profile) => profile.bound_environment_id === environment.id && profile.enabled && profile.login_saved,
+        ),
+      ),
+      labelKey: "accountPool.mailboxChange.checkProfileSaved",
+      missingKey: "accountPool.mailboxChange.checkProfileSavedMissing",
+    },
+    {
+      id: "browser",
+      state: resolveAutomationState((data) => Boolean(data.settings.enabled && data.image_checked)),
+      labelKey: "accountPool.mailboxChange.checkBrowserReady",
+      missingKey: "accountPool.mailboxChange.checkBrowserReadyMissing",
+    },
+  ];
+}
+
+function inferFailureStep(job: BindingView): number {
+  if (job.email_changed || job.oauth_job_id || job.stage === "verification_failed") return 6;
+  if (job.irreversible_started) return 5;
+  if (job.message.includes("步骤 2") || job.message.includes("排空")) return 2;
+  if (job.message.includes("步骤 4") || job.message.includes("修改邮箱") || job.message.includes("账号设置")) return 4;
+  if (job.message.includes("步骤 3") || job.message.includes("启动") || job.message.includes("登录")) return 3;
+  if (job.stage === "cancelled" && !job.confirmed_at) return 1;
+  return 3;
+}
+
+function preconditionBadgeText(t: TFunction, automationError: boolean, missingCount: number): string {
+  if (automationError) return t("accountPool.mailboxChange.automationCheckUnavailable");
+  if (missingCount === 0) return t("accountPool.mailboxChange.preconditionsAllMet");
+  return t("accountPool.mailboxChange.preconditionsMissingCount", { count: missingCount });
+}
+
+function stepBadgeVariant(terminated: boolean, completed: boolean): "destructive" | "secondary" | "outline" {
+  if (terminated) return "destructive";
+  if (completed) return "secondary";
+  return "outline";
+}
+
+function stepToneClass(state: StepVisualState): string {
+  if (state === "completed") {
+    return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400";
+  }
+  if (state === "active") return "border-primary/60 bg-primary/10 text-primary";
+  if (state === "terminated") return "border-destructive/60 bg-destructive/10 text-destructive";
+  return "border-border bg-muted/30 text-muted-foreground";
+}
+
+function resolveStepperState(job: BindingView) {
+  const stageToStep: Partial<Record<BindingView["stage"], number>> = {
+    awaiting_confirmation: 1,
+    draining: 2,
+    starting: 3,
+    changing: 4,
+    manual: job.irreversible_started ? 5 : 4,
+    waiting_code: 5,
+    email_changed: 6,
+    reauthorizing: 6,
+    verification_failed: 6,
+    completed: 7,
+  };
+  const terminated = ["failed", "cancelled", "uncertain", "verification_failed"].includes(job.stage);
+  const currentStep = stageToStep[job.stage] ?? inferFailureStep(job);
+  const stepState = (step: number): StepVisualState => {
+    if (job.stage === "completed") return "completed";
+    if (step < currentStep) return "completed";
+    if (step === currentStep) return terminated ? "terminated" : "active";
+    return "pending";
+  };
+  return { currentStep, terminated, stepState };
+}
 
 function mailboxLabel(t: TFunction, status: string) {
   if (status === "bound") return t("accountPool.automation.bound");
@@ -95,6 +245,7 @@ export function BindingPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [supplier, setSupplier] = useState("openai_codex");
   const [target, setTarget] = useState("");
   const [scripts, setScripts] = useState(false);
   const [screen, setScreen] = useState<string | null>(null);
@@ -107,10 +258,42 @@ export function BindingPanel({
         ? 2000
         : false,
   });
+  const automationQuery = useQuery({
+    queryKey: accountPoolQueryKeys.automation(accessToken),
+    queryFn: () => getAutomation(accessToken),
+    retry: false,
+  });
   const jobs = query.data?.jobs.filter((j) => j.environment_id === environment.id) ?? [];
   const job = jobs.at(-1);
-  const pending = job && !["completed", "cancelled"].includes(job.stage);
+  const jobMailbox = job ? query.data?.mailboxes.find((m) => m.id === job.mailbox_id) : undefined;
+  const isAutoAborted = Boolean(
+    job &&
+      job.stage === "failed" &&
+      !job.irreversible_started &&
+      !job.email_changed &&
+      !(jobMailbox && jobMailbox.job_id === job.id && jobMailbox.status === "reserved"),
+  );
+  const pending = Boolean(job && !["completed", "cancelled"].includes(job.stage) && !isAutoAborted);
   const available = query.data?.mailboxes.filter((m) => m.status === "available") ?? [];
+  const preconditions = buildPreconditions(
+    environment,
+    automationQuery.data,
+    automationQuery.isLoading,
+    automationQuery.isError,
+  );
+  const missingCount = preconditions.filter((item) => item.state === "missing").length;
+  const handleSupplierChange = (value: string | null) => {
+    if (value) setSupplier(value);
+  };
+  const handleTargetChange = (value: string | null) => {
+    setTarget(value ?? "");
+  };
+  const supplierItems = REBINDING_SUPPLIER_OPTIONS.map((option) => ({
+    value: option.value,
+    label: option.enabled
+      ? t(option.labelKey)
+      : `${t(option.labelKey)} (${t("accountPool.mailboxChange.supplierComingSoon")})`,
+  }));
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     setError("");
@@ -174,16 +357,68 @@ export function BindingPanel({
           {t("accountPool.mailboxChange.yourOriginalFileIsNotModified")}</p>
       </section>
       {query.isError && <p role="alert">{t("accountPool.mailboxChange.couldNotLoadMailboxesCheckYour")}</p>}
+      <section
+        aria-label={t("accountPool.mailboxChange.preconditionsTitle")}
+        className="space-y-2 rounded-lg border p-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-medium">{t("accountPool.mailboxChange.preconditionsTitle")}</h3>
+          <Badge variant={missingCount === 0 && !automationQuery.isError ? "secondary" : "outline"}>
+            {preconditionBadgeText(t, automationQuery.isError, missingCount)}
+          </Badge>
+        </div>
+        <ul className="space-y-1.5 text-xs">
+          {preconditions.map((item) => (
+            <li key={item.id} className="flex items-start gap-2">
+              {item.state === "met" && (
+                <CheckCircle2 aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-emerald-600" />
+              )}
+              {item.state === "missing" && (
+                <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+              )}
+              {item.state === "loading" && (
+                <Loader2 aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 animate-spin text-muted-foreground" />
+              )}
+              {item.state === "unknown" && (
+                <Circle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <div className="min-w-0">
+                <span className={item.state === "missing" ? "font-medium text-amber-700 dark:text-amber-400" : ""}>
+                  {t(item.labelKey)}
+                </span>
+                {item.state === "missing" && (
+                  <p className="text-muted-foreground">{t(item.missingKey)}</p>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
       <section className="space-y-2">
+        <Label htmlFor={`${id}-supplier`}>{t("accountPool.mailboxChange.supplierLabel")}</Label>
+        <Select value={supplier} disabled={busy || pending} items={supplierItems} onValueChange={handleSupplierChange}>
+          <SelectTrigger id={`${id}-supplier`} className="w-full bg-background">
+            <SelectValue placeholder={t("accountPool.supplier.openai_codex")} />
+          </SelectTrigger>
+          <SelectContent>
+            {REBINDING_SUPPLIER_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value} disabled={!option.enabled}>
+                {option.enabled
+                  ? t(option.labelKey)
+                  : `${t(option.labelKey)} (${t("accountPool.mailboxChange.supplierComingSoon")})`}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Label htmlFor={`${id}-target`}>{t("accountPool.mailboxChange.availableMailboxes", { total: available.length })}</Label>
         <Select
           value={target}
-          disabled={busy || Boolean(pending)}
+          disabled={busy || pending}
           items={[
             { value: "", label: t("accountPool.mailboxChange.allocateAnUnusedMailbox") },
             ...available.map((m) => ({ value: m.id, label: m.email })),
           ]}
-          onValueChange={(value) => setTarget(value ?? "")}
+          onValueChange={handleTargetChange}
         >
           <SelectTrigger id={`${id}-target`} className="w-full bg-background">
             <SelectValue placeholder={t("accountPool.mailboxChange.allocateAnUnusedMailbox")} />
@@ -199,7 +434,7 @@ export function BindingPanel({
         </Select>
         <Button
           type="button"
-          disabled={busy || Boolean(pending) || !available.length || environment.status !== "ready"}
+          disabled={busy || pending || !available.length || environment.status !== "ready"}
           onClick={() =>
             void run(async () => {
               await proposeEmailBinding(accessToken, createAccountPoolJobId(), environment.id, target || undefined);
@@ -216,7 +451,8 @@ export function BindingPanel({
           busy={busy}
           run={run}
           setScreen={setScreen}
-          mailboxStatus={query.data?.mailboxes.find((m) => m.id === job.mailbox_id)?.status}
+          isAutoAborted={isAutoAborted}
+          mailboxStatus={jobMailbox?.status}
         />
       )}
       <details>
@@ -262,6 +498,7 @@ function BindingProgress({
   busy,
   run,
   setScreen,
+  isAutoAborted,
   mailboxStatus,
 }: {
   accessToken: string;
@@ -269,12 +506,14 @@ function BindingProgress({
   busy: boolean;
   run: (action: () => Promise<unknown>) => Promise<void>;
   setScreen: (id: string) => void;
+  isAutoAborted: boolean;
   mailboxStatus?: string;
 }) {
   const { t } = useTranslation();
   const id = useId();
   const code = useRef<HTMLInputElement>(null);
   const [ack, setAck] = useState(false);
+  const stepper = resolveStepperState(job);
   const authorized = useQuery({
     queryKey: accountPoolQueryKeys.automation(accessToken),
     queryFn: () => getAutomation(accessToken),
@@ -289,18 +528,54 @@ function BindingProgress({
     if (code.current) code.current.value = "";
     if (job) void run(() => provideEmailBindingCode(accessToken, job.id, value));
   };
+  const mailboxStatusText = (() => {
+    if (mailboxStatus === "bound") return t("accountPool.automation.bound");
+    if (mailboxStatus === "available") return t("accountPool.mailboxChange.released");
+    return t("accountPool.mailboxChange.reserved");
+  })();
   return (
     <section className="space-y-3 rounded-lg border p-3" aria-label={t("accountPool.mailboxChange.emailChangeProgress")}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-medium">{t("accountPool.mailboxChange.stepperTitle")}</span>
+        <Badge variant={stepBadgeVariant(stepper.terminated, job.stage === "completed")}>
+          {t("accountPool.mailboxChange.stepCounter", { current: stepper.currentStep, total: REBINDING_STEPS.length })}
+        </Badge>
+      </div>
+      <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7" aria-label={t("accountPool.mailboxChange.stepperTitle")}>
+        {REBINDING_STEPS.map((item) => {
+          const state = stepper.stepState(item.step);
+          const tone = stepToneClass(state);
+          return (
+            <li
+              key={item.key}
+              aria-current={state === "active" || state === "terminated" ? "step" : undefined}
+              className={`rounded-md border px-2 py-1.5 text-xs ${tone}`}
+            >
+              <div className="flex items-center gap-1 font-medium">
+                {state === "completed" && <CheckCircle2 aria-hidden="true" className="size-3.5 shrink-0" />}
+                {state === "active" && <Loader2 aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />}
+                {state === "terminated" && <XCircle aria-hidden="true" className="size-3.5 shrink-0" />}
+                {state === "pending" && <Circle aria-hidden="true" className="size-3.5 shrink-0" />}
+                <span>{item.step}</span>
+              </div>
+              <p className="mt-0.5 leading-snug">{t(`accountPool.mailboxChange.steps.${item.key}`)}</p>
+            </li>
+          );
+        })}
+      </ol>
       <p className="break-all text-sm">
         {t("accountPool.mailboxChange.originalEmail")}{job.old_email}
         <br />
         {t("accountPool.mailboxChange.targetEmail")}{job.target_email}
       </p>
-      <p role="status" className="text-sm">
+      <p role="status" className={stepper.terminated ? "text-sm font-medium text-destructive" : "text-sm"}>
         {job.message}
       </p>
+      {isAutoAborted && (
+        <p className="text-xs text-muted-foreground">{t("accountPool.mailboxChange.autoAbortedHint")}</p>
+      )}
       <p className="text-xs text-muted-foreground">
-        {t("accountPool.mailboxChange.targetMailboxStatus")}{mailboxStatus === "bound" ? t("accountPool.automation.bound") : t("accountPool.mailboxChange.reserved")}{t("accountPool.mailboxChange.submittedChangesAreNotRepeatedAnd")}</p>
+        {t("accountPool.mailboxChange.targetMailboxStatus")}{mailboxStatusText}{t("accountPool.mailboxChange.submittedChangesAreNotRepeatedAnd")}</p>
       {job.stage === "awaiting_confirmation" && (
         <>
           <p className="text-sm">
@@ -320,7 +595,7 @@ function BindingProgress({
         </>
       )}
       <div className="flex flex-wrap gap-2">
-        {!job.irreversible_started && !["completed", "cancelled"].includes(job.stage) && (
+        {!isAutoAborted && !job.irreversible_started && !["completed", "cancelled"].includes(job.stage) && (
           <Button
             type="button"
             variant="outline"
@@ -329,7 +604,7 @@ function BindingProgress({
           >
             {t("accountPool.mailboxChange.cancelAndReleaseUnusedMailbox")}</Button>
         )}
-        {["failed", "verification_failed", "waiting_code"].includes(job.stage) && (
+        {!isAutoAborted && ["failed", "verification_failed", "waiting_code"].includes(job.stage) && (
           <Button
             type="button"
             variant="outline"

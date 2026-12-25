@@ -53,6 +53,7 @@ import type {
 import { accountPoolFamilyKind } from "../../utils/AccountPoolTypes";
 import { accountPoolLatency } from "../../utils/accountPoolLatency";
 import { AccountPoolCardQuota } from "./AccountPoolCardQuota";
+import { AccountPoolEmailRebinding } from "../credentials/AccountPoolEmailRebinding";
 import { AccountPoolSupplierLogo } from "../providers/AccountPoolSupplierLogo";
 import {
   accountPoolHiddenModelCount,
@@ -61,6 +62,7 @@ import {
 } from "../../utils/accountPoolDashboardSelectors";
 
 interface AccountPoolCardProps {
+  accessToken?: string | null;
   environment: AccountPoolEnvironment;
   proxyGateway?: AccountPoolProxyGateway;
   proxyName?: string;
@@ -132,6 +134,7 @@ const healthToneClass = (status: AccountPoolEnvironment["status"]): string => {
 };
 
 const AccountPoolCardComponent = ({
+  accessToken = null,
   environment,
   proxyGateway,
   proxyName,
@@ -567,6 +570,11 @@ const AccountPoolCardComponent = ({
               {t("accountPool.quotaReset.action")}
             </Button>
           )}
+          {accessToken &&
+            environment.supplier === "openai_codex" &&
+            environment.authorization_flow === "browser_oauth" && (
+              <AccountPoolEmailRebinding accessToken={accessToken} environment={environment} />
+            )}
         </div>
         <div className="grid gap-1.5 rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
           <div className="min-w-0">

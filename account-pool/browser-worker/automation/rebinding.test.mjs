@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { createRebindingControl, webIdentity } from "./rebinding.mjs";
+import { createRebindingControl, rebindEmail, webIdentity } from "./rebinding.mjs";
 import { loadLoginScript } from "./login_script.mjs";
 import { createControlServer } from "./control.mjs";
 
@@ -123,4 +123,156 @@ test("old OAuth worker purpose refuses binding attestation before controller rec
       body: JSON.stringify({ action: "script_check", purpose: "email_rebind", sha256: null }) });
     assert.equal(response.status, 409); assert.equal(started, 0);
   } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+function fakeLocator({ count = 0, visible = false, onClick = async () => {}, onFill = async () => {} } = {}) {
+  const self = {
+    count: async () => count,
+    isVisible: async () => visible,
+    waitFor: async () => {},
+    first: () => self,
+    or: () => self,
+    click: onClick,
+    fill: onFill,
+    press: async () => {},
+  };
+  return self;
+}
+
+function fakeRebindPage(config = {}) {
+  let currentUrl = config.initialUrl ?? "https://chatgpt.com/";
+  const events = [];
+  const challengeCount = config.challenge ? 1 : 0;
+  const emailVisible = config.emailEntryVisible ?? true;
+  const otpVisible = config.otpVisible ?? false;
+  const emailInputVisible = config.emailInputVisible ?? true;
+  const sendVisible = config.sendVisible ?? true;
+  const page = {
+    url: () => currentUrl,
+    goto: async url => {
+      events.push("goto");
+      currentUrl = config.redirectUrl ?? url;
+    },
+    evaluate: async fn => {
+      const source = String(fn);
+      if (source.includes("innerText")) return config.bodyText ?? "";
+      return config.session ?? old;
+    },
+    locator: selector => {
+      if (selector.includes("challenges.cloudflare.com")) return fakeLocator({ count: challengeCount, visible: challengeCount > 0 });
+      if (selector === '[role="dialog"]') return { getByText: () => fakeLocator({ count: 0, visible: false }) };
+      if (selector === 'input[autocomplete="one-time-code"]') return fakeLocator({ count: otpVisible ? 1 : 0, visible: otpVisible });
+      if (selector === 'input[type="email"]') {
+        return fakeLocator({
+          count: emailInputVisible ? 1 : 0,
+          visible: emailInputVisible,
+          onFill: async () => { events.push("fillTarget"); },
+        });
+      }
+      return fakeLocator();
+    },
+    getByText: () => fakeLocator({
+      count: emailVisible ? 1 : 0,
+      visible: emailVisible,
+      onClick: async () => { events.push("clickEmail"); },
+    }),
+    getByRole: (_role, options = {}) => {
+      if (["Send verification email", "確認メールを送信", "发送验证邮件"].includes(options.name)) {
+        return fakeLocator({
+          count: sendVisible ? 1 : 0,
+          visible: sendVisible,
+          onClick: async () => { events.push("clickSend"); },
+        });
+      }
+      return fakeLocator();
+    },
+  };
+  return { page, events };
+}
+
+test("checkpoint runs immediately before send click and never before form validation", async () => {
+  const { page, events } = fakeRebindPage();
+  const state = { step: "login", submitted: false };
+  const result = await rebindEmail(page, { email: old.email, password: "fixture-password" }, {
+    signal: new AbortController().signal,
+    locale: "en-US",
+    targetEmail: target.email,
+    state,
+    submitted: new Set(),
+    checkpoint: async () => {
+      events.push("checkpoint");
+      return false;
+    },
+    receiveCode: async () => null,
+  });
+  assert.deepEqual(events, ["goto", "clickEmail", "fillTarget", "checkpoint"]);
+  assert.equal(state.submitted, false);
+  assert.deepEqual(result, { status: "stopped" });
+});
+
+test("pre-submit abnormal flows close browser with failed status and exact reason without committing", async () => {
+  const cases = [
+    { name: "old email verification", config: { emailInputVisible: false, otpVisible: true }, expected: "old_email_verification_required" },
+    { name: "challenge detected", config: { challenge: true }, expected: "challenge_detected" },
+    { name: "unexpected redirect", config: { redirectUrl: "https://evil.example/login" }, expected: "unexpected_page" },
+    { name: "missing account entry", config: { emailEntryVisible: false }, expected: "account_settings_unavailable" },
+    { name: "missing email input", config: { emailInputVisible: false }, expected: "email_input_missing" },
+    { name: "missing send button", config: { sendVisible: false }, expected: "send_button_missing" },
+  ];
+  for (const item of cases) {
+    let closed = false;
+    let committed = false;
+    const { page } = fakeRebindPage(item.config);
+    const control = createRebindingControl({
+      page,
+      account: { email: old.email, password: "fixture-password" },
+      input: async () => {},
+      close: async () => { closed = true; },
+      script: {
+        rebindEmail: async (p, a, o) => rebindEmail(p, a, {
+          ...o,
+          checkpoint: async identity => {
+            committed = true;
+            return o.checkpoint(identity);
+          },
+        }),
+      },
+      locale: "en-US",
+      deadline: Date.now() + 30000,
+      humanMs: 10000,
+      target,
+    });
+    await control.command("start");
+    const view = await waitFor(control, v => v.status === "failed");
+    assert.equal(view.reason, item.expected, item.name);
+    assert.equal(closed, true, item.name);
+    assert.equal(committed, false, item.name);
+    assert.equal(view.step, "login", item.name);
+  }
+});
+
+test("post-submit abnormal_abort from script is ignored and stays in manual verification", async () => {
+  let closed = false;
+  const f = createRebindingControl({
+    page: { url: () => "https://chatgpt.com/", evaluate: async () => old },
+    account: { email: old.email, password: "fixture-password" },
+    input: async () => {},
+    close: async () => { closed = true; },
+    script: {
+      rebindEmail: async (_, __, o) => {
+        await o.checkpoint(old);
+        return { status: "abnormal_abort", reason: "old_email_verification_required" };
+      },
+    },
+    locale: "en-US",
+    deadline: Date.now() + 30000,
+    humanMs: 10000,
+    target,
+  });
+  await f.command("start");
+  await waitFor(f, v => v.step === "awaiting_commit");
+  await f.command("commit");
+  const view = await waitFor(f, v => v.status === "waiting");
+  assert.equal(closed, false);
+  assert.equal(view.reason, "verification_required");
 });

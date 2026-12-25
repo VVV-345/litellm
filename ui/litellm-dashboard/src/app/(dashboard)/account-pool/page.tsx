@@ -298,6 +298,7 @@ export default function AccountPoolPage() {
       return (
         <AccountPoolCard
           key={environment.id}
+          accessToken={canManageAccountPool(userRole, isViewOnly) ? accessToken : null}
           environment={environment}
           requestStats={requestStats}
           referenceSpend={referenceByCard.get(environment.id)}
@@ -346,6 +347,9 @@ export default function AccountPoolPage() {
       referenceByCard,
       priceIndex,
       priceNotice,
+      accessToken,
+      userRole,
+      isViewOnly,
     ],
   );
   const isTabVisited = (tab: string) => tab === activeTab || visitedTabs.has(tab);

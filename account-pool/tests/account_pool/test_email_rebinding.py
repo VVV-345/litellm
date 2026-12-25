@@ -708,3 +708,174 @@ async def test_retry_and_reconcile_respect_stage_guards_and_upload_recovers_rese
         service.cipher.open(recovered.item.id, recovered.ciphertext)
     )
     assert recovered_secret.refresh_pending is False
+
+
+def test_supplier_registry_and_sender_domain_filtering():
+    from datetime import datetime, timezone
+
+    from account_pool.domain import SupplierKind
+    from account_pool.email_rebinding.mailbox import verification_code
+    from account_pool.email_rebinding.suppliers import is_rebinding_supplier_enabled, sender_domains_for_supplier
+
+    now = datetime(2026, 11, 19, 0, 1, tzinfo=timezone.utc)
+    since = datetime(2026, 11, 19, 0, 0, tzinfo=timezone.utc)
+    assert is_rebinding_supplier_enabled(SupplierKind.OPENAI_CODEX) is True
+    assert is_rebinding_supplier_enabled(SupplierKind.ANTHROPIC_CLAUDE) is False
+    assert is_rebinding_supplier_enabled(SupplierKind.GOOGLE_ANTIGRAVITY) is False
+    assert sender_domains_for_supplier(SupplierKind.OPENAI_CODEX) == ("openai.com",)
+    assert sender_domains_for_supplier(SupplierKind.ANTHROPIC_CLAUDE) == ()
+    assert verification_code("noreply@tm.openai.com", "Code", "Use 654321", now, since) == "654321"
+    assert (
+        verification_code(
+            "noreply@tm.openai.com",
+            "Code",
+            "Use 654321",
+            now,
+            since,
+            supplier=SupplierKind.ANTHROPIC_CLAUDE,
+        )
+        is None
+    )
+
+
+def test_standard_four_field_import_handles_bom_status_and_ignores_recovery_fields():
+    from account_pool.email_rebinding.imports import parse_mailboxes
+
+    csv_with_status = (
+        "\ufeffemail,password,client_id,refresh_token,binding_status,recovery_email,recovery_password\n"
+        "\n"
+        "new@outlook.com,mail-pwd,client-1,rt-1,bound,rec@example.test,rec-secret\n"
+    )
+    rows = parse_mailboxes(csv_with_status)
+    assert len(rows) == 1
+    assert rows[0].bound is True
+    assert rows[0].secret.email == "new@outlook.com"
+    assert not hasattr(rows[0].secret, "recovery_email")
+    assert not hasattr(rows[0].secret, "recovery_password")
+    assert "rec@example.test" not in repr(rows)
+    assert "rec-secret" not in repr(rows)
+    assert rows[0].secret.model_dump().keys() == {
+        "email",
+        "password",
+        "client_id",
+        "refresh_token",
+        "access_token",
+        "access_expires_at",
+        "method",
+        "refresh_pending",
+    }
+    with pytest.raises(ValueError, match="列数"):
+        parse_mailboxes("new@outlook.com----only-two----parts")
+
+
+@pytest.mark.asyncio
+async def test_propose_rejects_disabled_supplier(bindings):
+    from account_pool.domain import SupplierKind
+    from account_pool.email_rebinding.models import ProposeBinding
+    from account_pool.shared.result import Failure
+
+    service, card, _ = bindings
+    claude_card = card.model_copy(update={"supplier": SupplierKind.ANTHROPIC_CLAUDE, "version": card.version + 1})
+    await service.automation.environments.save_if_version(claude_card, card.version)
+    result = await service.propose(ProposeBinding(id=uuid4(), environment_id=card.id))
+    assert isinstance(result, Failure)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason,expected_step",
+    [
+        ("old_email_verification_required", "步骤 4"),
+        ("challenge_detected", "步骤 4"),
+        ("unexpected_page", "步骤 4"),
+        ("account_settings_unavailable", "步骤 4"),
+        ("login_failed", "步骤 3"),
+    ],
+)
+async def test_precommit_abnormal_flow_auto_aborts_releases_resources_and_allows_repropose(
+    bindings, tmp_path, reason, expected_step
+):
+    from account_pool.domain import utc_now
+    from account_pool.email_rebinding.models import ProposeBinding, RebindingWorkerView
+    from account_pool.shared.result import Failure, Success
+
+    class AbnormalWorker(BindingWorker):
+        async def binding_command(self, session_id, token, action, payload):
+            if action == "status":
+                return RebindingWorkerView(status="failed", reason=reason, step="login", expires_at=utc_now())
+            return await super().binding_command(session_id, token, action, payload)
+
+    service, card, _ = bindings
+    row = await confirmed_row(service, card)
+    runner, browser, worker = binding_runner(service, tmp_path, AbnormalWorker(service))
+    await runner.run_once()
+    await runner.run_once()
+
+    job = (await service.view()).jobs[-1]
+    assert job.stage == "failed"
+    assert job.irreversible_started is False
+    assert job.browser_session_id is None
+    assert expected_step in job.message
+    assert len(browser.cleaned) == 1
+    assert all(action != "commit" for action, _ in worker.commands)
+
+    restored_card = await service.automation.environments.get(card.id)
+    assert restored_card is not None
+    assert restored_card.oauth_automation_operation is None
+    assert restored_card.email_rebinding_job_id is None
+    assert (await service.view()).mailboxes[0].status == "available"
+    assert isinstance(await runner.action(row.item.id, "retry"), Failure)
+
+    next_job = await service.propose(ProposeBinding(id=uuid4(), environment_id=card.id))
+    assert isinstance(next_job, Success)
+    assert next_job.value.id != row.item.id
+    assert (await service.view()).mailboxes[0].status == "reserved"
+
+
+@pytest.mark.asyncio
+async def test_post_commit_abnormal_reason_never_auto_releases_card_or_mailbox(bindings, tmp_path):
+    from account_pool.domain import utc_now
+    from account_pool.email_rebinding.models import RebindingWorkerView
+
+    class PostCommitAbnormalWorker(BindingWorker):
+        fail_now = False
+
+        async def binding_command(self, session_id, token, action, payload):
+            if action == "status" and self.fail_now:
+                return RebindingWorkerView(
+                    status="failed",
+                    reason="old_email_verification_required",
+                    step="changing",
+                    expires_at=utc_now(),
+                )
+            return await super().binding_command(session_id, token, action, payload)
+
+    service, card, _ = bindings
+    await confirmed_row(service, card)
+    worker = PostCommitAbnormalWorker(service)
+    runner, _, _ = binding_runner(service, tmp_path, worker)
+    await runner.run_once()
+    worker.step = "awaiting_commit"
+    await runner.run_once()
+    worker.fail_now = True
+    await runner.run_once()
+
+    job = (await service.view()).jobs[-1]
+    assert job.stage == "uncertain"
+    assert job.irreversible_started is True
+    assert (await service.view()).mailboxes[0].status == "reserved"
+    protected_card = await service.automation.environments.get(card.id)
+    assert protected_card is not None and protected_card.email_rebinding_job_id == job.id
+
+
+@pytest.mark.asyncio
+async def test_cancel_clears_worker_ciphertext(bindings, tmp_path):
+    from account_pool.shared.result import Success
+
+    service, card, _ = bindings
+    row = await confirmed_row(service, card)
+    await service.save(row.model_copy(update={"worker_ciphertext": "stale-ciphertext"}))
+    cancelled = await service.cancel(row.item.id)
+    assert isinstance(cancelled, Success)
+    stored = (await service.repository.read()).jobs[-1]
+    assert stored.worker_ciphertext is None
