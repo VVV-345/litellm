@@ -289,8 +289,8 @@ const GeneralSettings: React.FC<GeneralSettingsPageProps> = ({ accessToken, user
           <TabsTrigger value="general">{t("ui.General")}</TabsTrigger>
           {canManageAccountPool(userRole, isViewOnly) && (
             <>
-              <TabsTrigger value="streaming">流式传输</TabsTrigger>
-              <TabsTrigger value="payload">请求参数</TabsTrigger>
+              <TabsTrigger value="streaming">{t("ui.Streaming")}</TabsTrigger>
+              <TabsTrigger value="payload">{t("ui.Request Payload")}</TabsTrigger>
             </>
           )}
         </TabsList>
@@ -364,21 +364,21 @@ const GeneralSettings: React.FC<GeneralSettingsPageProps> = ({ accessToken, user
             </CardContent>
           </Card>
           <p className="text-sm text-muted-foreground">
-  流式、插件与请求改写设置已统一到策略中心。
-  <Link href={pageHref("policy-center")} className="ml-1 underline">前往策略中心</Link>
-</p>
+            {t("ui.Policy center redirect")}
+            <Link href={pageHref("policy-center")} className="ml-1 underline">{t("ui.Go to Policy Center")}</Link>
+          </p>
         </TabsContent>
         <TabsContent value="streaming" className="px-8 py-6">
           <p className="text-sm text-muted-foreground">
-  流式、插件与请求改写设置已统一到策略中心。
-  <Link href={pageHref("policy-center")} className="ml-1 underline">前往策略中心</Link>
-</p>
+            {t("ui.Policy center redirect")}
+            <Link href={pageHref("policy-center")} className="ml-1 underline">{t("ui.Go to Policy Center")}</Link>
+          </p>
         </TabsContent>
         <TabsContent value="payload" className="px-8 py-6">
           <p className="text-sm text-muted-foreground">
-  流式、插件与请求改写设置已统一到策略中心。
-  <Link href={pageHref("policy-center")} className="ml-1 underline">前往策略中心</Link>
-</p>
+            {t("ui.Policy center redirect")}
+            <Link href={pageHref("policy-center")} className="ml-1 underline">{t("ui.Go to Policy Center")}</Link>
+          </p>
         </TabsContent>
       </Tabs>
     </div>

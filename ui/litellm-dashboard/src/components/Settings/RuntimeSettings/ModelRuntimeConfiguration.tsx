@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import { canManageAccountPool } from "@/features/account-pool/utils/AccountPoolPermissions";
@@ -11,6 +12,7 @@ import { RuntimeConfigDialog } from "./RuntimeConfigDialog";
 import { RuntimePolicyDialog } from "./RuntimePolicyDialog";
 
 export default function ModelRuntimeConfiguration({ accountId }: { accountId: string }) {
+  const { t } = useTranslation();
   const { accessToken, userRole, isViewOnly } = useAuthorized();
   const allowed = canManageAccountPool(userRole, isViewOnly);
   const accounts = useAccountPoolQuery(accessToken, allowed, false);
@@ -20,22 +22,22 @@ export default function ModelRuntimeConfiguration({ accountId }: { accountId: st
   });
   const [editing, setEditing] = useState<"runtime" | "policy" | null>(null);
   if (!allowed || !accessToken) return null;
-  if (accounts.isPending || policies.isPending) return <p>正在读取卡片配置…</p>;
-  if (accounts.isError || policies.isError) return <p role="alert">卡片配置读取失败，请刷新重试</p>;
+  if (accounts.isPending || policies.isPending) return <p>{t("ui.Reading card configuration")}</p>;
+  if (accounts.isError || policies.isError) return <p role="alert">{t("ui.Failed to read card configuration")}</p>;
   const account = accounts.data?.find((item) => item.id === accountId);
-  if (!account) return <p role="alert">卡片不存在或已删除</p>;
+  if (!account) return <p role="alert">{t("ui.Card not found or deleted")}</p>;
   return (
     <div className="my-4 space-y-3 rounded-lg border p-4">
-      <p className="font-medium">{account.name} · 卡片配置</p>
+      <p className="font-medium">{account.name} · {t("ui.Card configuration")}</p>
       <p className="text-sm text-muted-foreground">
-        同一卡片的模型共用授权、配额和出站代理。模型权限、护栏、预算和路由使用 LiteLLM 设置。
+        {t("ui.Card shared scope hint")}
       </p>
       <div className="flex gap-2">
         <Button variant="outline" onClick={() => setEditing("runtime")}>
-          运行配置
+          {t("ui.Runtime configuration")}
         </Button>
         <Button variant="outline" onClick={() => setEditing("policy")}>
-          账号策略
+          {t("ui.Account policy")}
         </Button>
       </div>
       {editing === "runtime" && (

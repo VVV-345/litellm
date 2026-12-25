@@ -351,12 +351,15 @@ export const TrackedProjectsView = ({ accessToken }: TrackedProjectsPageProps) =
           </CardHeader>
           <CardContent className="space-y-0.5 text-xs text-muted-foreground">
             <p>
-              {t("trackedProjects.lastChecked")}：
+              {t("trackedProjects.lastChecked")}
+              {locale.startsWith("zh") ? "：" : ": "}
               {data?.last_checked_at ? formatDateTime(data.last_checked_at, locale) : t("trackedProjects.neverChecked")}
             </p>
             {data?.next_auto_check_at && (
               <p>
-                {t("trackedProjects.nextCheck")}：{formatDateTime(data.next_auto_check_at, locale)}
+                {t("trackedProjects.nextCheck")}
+                {locale.startsWith("zh") ? "：" : ": "}
+                {formatDateTime(data.next_auto_check_at, locale)}
               </p>
             )}
           </CardContent>

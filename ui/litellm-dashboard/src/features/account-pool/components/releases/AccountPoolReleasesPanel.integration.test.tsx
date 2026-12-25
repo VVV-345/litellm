@@ -7,10 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountPoolReleaseConfirmation } from "./AccountPoolReleaseConfirmation";
 import { AccountPoolReleasesPanel } from "./AccountPoolReleasesPanel";
 import {
+  checkAutoUpdate,
   executeRelease,
+  getAutoUpdate,
   listReleases,
   prepareRelease,
   releaseCommands,
+  saveAutoUpdate,
   scanReleaseImages,
   type ReleaseView,
   type ReleaseJob,
@@ -18,10 +21,13 @@ import {
 } from "../../api/AccountPoolReleasesApi";
 
 vi.mock("../../api/AccountPoolReleasesApi", () => ({
+  checkAutoUpdate: vi.fn(),
   executeRelease: vi.fn(),
+  getAutoUpdate: vi.fn(),
   listReleases: vi.fn(),
   prepareRelease: vi.fn(),
   releaseCommands: vi.fn(),
+  saveAutoUpdate: vi.fn(),
   scanReleaseImages: vi.fn(),
 }));
 
@@ -171,6 +177,25 @@ describe("project releases", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    const disabledAutoUpdate = {
+      authorized_by: "admin",
+      check_requested: false,
+      enabled: false,
+      interval_minutes: 5,
+      revision: 1,
+      status: "disabled" as const,
+      message: "自动更新已关闭",
+      last_checked_at: null,
+      next_check_at: null,
+      candidate_commit: null,
+      current_commit: current.commit,
+      last_job_id: null,
+      branch: "CLIProxyAPI分支" as const,
+      database_backups_enabled: true,
+    };
+    vi.mocked(getAutoUpdate).mockResolvedValue(disabledAutoUpdate);
+    vi.mocked(saveAutoUpdate).mockResolvedValue(disabledAutoUpdate);
+    vi.mocked(checkAutoUpdate).mockResolvedValue(disabledAutoUpdate);
     vi.mocked(listReleases).mockResolvedValue(view);
     vi.mocked(scanReleaseImages).mockResolvedValue({
       revision: 3,

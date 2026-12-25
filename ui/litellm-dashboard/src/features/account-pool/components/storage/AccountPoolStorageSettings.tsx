@@ -413,7 +413,9 @@ export const AccountPoolStorageSettings = ({
                 </p>
                 <p className="mt-0.5">
                   {t("storageSettings.files", { count: formatNumber(usage.project_file_count, locale) })} ·{" "}
-                  {t("storageSettings.updated")}：{formatDateTime(usage.collected_at, locale)}
+                  {t("storageSettings.updated")}
+                  {locale.startsWith("zh") ? "：" : ": "}
+                  {formatDateTime(usage.collected_at, locale)}
                   {usage.cached ? ` (${t("storageSettings.cached")})` : ""}
                 </p>
               </div>

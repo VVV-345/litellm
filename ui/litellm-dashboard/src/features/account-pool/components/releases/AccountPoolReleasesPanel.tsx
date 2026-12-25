@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { toast } from "@/lib/toast";
 import { ReleaseVersionCard, ReleaseStorageCard, ReleaseCommandsCard } from "./AccountPoolReleaseCards";
 import { AccountPoolReleaseConfirmation } from "./AccountPoolReleaseConfirmation";
+import { AccountPoolAutoUpdatePanel } from "./AccountPoolAutoUpdatePanel";
 import { AccountPoolImageManager } from "./AccountPoolImageManager";
 import { AccountPoolRuntimeCards } from "./AccountPoolRuntimeCards";
 import {
@@ -170,6 +171,7 @@ export function AccountPoolReleasesPanel({ accessToken }: { accessToken: string 
       </div>
       <AccountPoolImageManager accessToken={accessToken} data={data} busy={busy} prepare={prepare} />
       <AccountPoolRuntimeCards accessToken={accessToken} busy={busy} prepare={prepare} />
+      <AccountPoolAutoUpdatePanel accessToken={accessToken} />
       {query.isError && (
         <p role="alert" className="rounded-lg border border-destructive/30 p-3 text-sm text-destructive">
           {t("accountPool.releaseManagement.temporarilyDisconnectedShowingTheLastData")}</p>

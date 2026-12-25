@@ -6,7 +6,6 @@ import {
   getAccountPoolQuotaRefreshStatus,
   listAccountPolicies,
 } from "../api/AccountPoolManagementApi";
-import { getAccountPoolStorageUsage } from "../api/AccountPoolStorageApi";
 import type { AccountPoolEnvironment } from "../utils/AccountPoolTypes";
 import { accountPoolQueryKeys } from "./accountPoolQueryKeys";
 
@@ -63,16 +62,5 @@ export const accountPoolProxyProfileOptions = (accessToken: string | null) =>
       if (!accessToken) throw new Error("Access token required");
       return listAccountPoolProxyProfiles(accessToken);
     },
-    retry: false,
-  });
-
-export const accountPoolStorageUsageOptions = (accessToken: string | null) =>
-  queryOptions({
-    queryKey: accountPoolQueryKeys.storageUsage(accessToken),
-    queryFn: ({ signal }) => {
-      if (!accessToken) throw new Error("Access token required");
-      return getAccountPoolStorageUsage(accessToken, { signal });
-    },
-    staleTime: 60_000,
     retry: false,
   });

@@ -257,7 +257,17 @@ jobs:
             src/components/view_logs/OperationLogsPanel.test.tsx \
             src/components/view_logs/index.test.tsx \
             src/features/account-pool/components/dashboard/AccountPoolSettingsOverview.test.tsx \
-            'src/app/(dashboard)/layout.test.tsx'
+            'src/app/(dashboard)/layout.test.tsx' \
+            src/features/account-pool/components/cards/AccountPoolBatchPanel.test.tsx \
+            src/features/account-pool/components/cards/AccountPoolSourceModelPicker.test.tsx \
+            src/features/account-pool/components/dashboard/AccountPoolQuotaPanel.test.tsx \
+            src/features/account-pool/components/feedback/FeedbackHeaderButton.test.tsx \
+            src/features/account-pool/components/onboarding/AccountPoolLoginScriptSettings.test.tsx \
+            src/features/account-pool/components/providers/AccountPoolProviderFamilies.test.tsx \
+            src/features/account-pool/components/providers/AccountPoolSupplierLogo.test.tsx \
+            src/features/account-pool/components/shared/AccountPoolWorkspace.test.tsx \
+            src/features/account-pool/hooks/useAccountPoolMutations.test.tsx \
+            src/features/account-pool/hooks/useProxyGatewayDelays.test.tsx
           npm exec -- vitest run --project integration \
             src/features/account-pool/components/proxy/ProxyManagerPanel.integration.test.tsx
           npm exec -- vitest run --project unit \
@@ -266,7 +276,20 @@ jobs:
             src/components/view_logs/conversationExport.test.ts \
             src/features/account-pool/api/AccountPoolApi.test.ts \
             src/features/account-pool/api/AccountPoolStorageApi.test.ts \
-            src/features/account-pool/utils/AccountPoolFormatters.test.ts
+            src/features/account-pool/utils/AccountPoolFormatters.test.ts \
+            src/features/account-pool/api/AccountPoolAutomationApi.test.ts \
+            src/features/account-pool/api/AccountPoolFeedbackApi.test.ts \
+            src/features/account-pool/api/AccountPoolOnboardingApi.test.ts \
+            src/features/account-pool/utils/AccountPoolPluginRuntime.test.ts \
+            src/features/account-pool/utils/AccountPoolProxyOptions.test.ts \
+            src/features/account-pool/utils/AuthFileTemplate.test.ts \
+            src/features/account-pool/utils/accountPoolCodexPlan.test.ts \
+            src/features/account-pool/utils/accountPoolDashboardSelectors.test.ts \
+            src/features/account-pool/utils/accountPoolLatency.test.ts \
+            src/features/account-pool/utils/accountPoolPolicyOptions.test.ts \
+            src/features/account-pool/utils/accountPoolSelectors.test.ts \
+            src/features/account-pool/utils/cardReferenceSpend.test.ts \
+            src/features/account-pool/utils/oauthCallback.test.ts
           npm exec -- vitest run --project integration \
             src/features/account-pool/components/onboarding/AccountPoolOnboardingPanel.integration.test.tsx \
             src/features/account-pool/components/onboarding/AccountPoolAutomationPanel.integration.test.tsx \
@@ -286,7 +309,19 @@ jobs:
             src/features/account-pool/components/logs/ManagerLogsPanel.integration.test.tsx \
             src/features/account-pool/components/releases/AccountPoolReleasesPanel.integration.test.tsx \
             src/features/account-pool/components/credentials/AccountPoolEmailRebinding.integration.test.tsx \
-            src/components/view_logs/LogSettingsPanel.integration.test.tsx
+            src/components/view_logs/LogSettingsPanel.integration.test.tsx \
+            src/features/account-pool/components/releases/AccountPoolAutoUpdatePanel.integration.test.tsx \
+            src/features/account-pool/components/cards/AccountPoolCreateDialog.integration.test.tsx \
+            src/features/account-pool/components/cards/AccountPoolModelTestDialog.integration.test.tsx \
+            src/features/account-pool/components/cards/AccountPoolOpenAICompatibleForm.integration.test.tsx \
+            src/features/account-pool/components/cards/AccountPoolQuotaResetDialog.integration.test.tsx \
+            src/features/account-pool/components/cards/AccountPoolSortableCards.integration.test.tsx \
+            src/features/account-pool/components/credentials/AccountPoolCredentialsPanel.integration.test.tsx \
+            src/features/account-pool/components/dashboard/AccountPoolDashboard.integration.test.tsx \
+            src/features/account-pool/components/dashboard/AccountPoolDashboard.pagination.integration.test.tsx \
+            src/features/account-pool/components/dashboard/ModuleVisibilityPanel.integration.test.tsx \
+            src/features/account-pool/components/onboarding/AccountPoolRebindingScript.integration.test.tsx \
+            'src/app/(dashboard)/models-and-endpoints/page.integration.test.tsx'
 
   build-and-publish:
     name: Build ${{ matrix.image }} (${{ matrix.arch }})
