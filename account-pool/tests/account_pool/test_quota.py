@@ -603,6 +603,31 @@ def test_parse_claude_usage_reads_dynamic_limits_fable_and_zero_extra_usage() ->
     assert refreshed.quota.windows[-1].used_percent == 0
 
 
+def test_parse_claude_extra_usage_scales_fractional_utilization_and_parsers_normalize_naive_datetimes() -> None:
+    from account_pool.providers.usage.antigravity import _AntigravityQuotaInfo
+    from account_pool.providers.usage.codex import _CodexSubscriptionPayload
+    from account_pool.providers.usage.signals import _provider_reset_at
+
+    refreshed: Final = parse_claude_usage_quota(
+        '{"extra_usage": {"is_enabled": true, "utilization": 0.95, "resets_at": "2026-10-01T00:00:00Z"}}',
+        None,
+        datetime(2026, 9, 14, tzinfo=timezone.utc),
+    )
+    assert refreshed is not None
+    assert refreshed.quota.windows[0].used_percent == 95.0
+
+    codex_sub: Final = _CodexSubscriptionPayload(active_until="2026-10-01T00:00:00")
+    assert codex_sub.active_until is not None and codex_sub.active_until.tzinfo == timezone.utc
+
+    ag_info: Final = _AntigravityQuotaInfo(remainingFraction=0.5, resetTime="2026-10-01T00:00:00")
+    assert ag_info.reset_time is not None and ag_info.reset_time.tzinfo == timezone.utc
+
+    sig_dt: Final = _provider_reset_at(
+        "x-provider", {"x-provider-reset-at": "2026-10-01T00:00:00"}, datetime(2026, 9, 14, tzinfo=timezone.utc)
+    )
+    assert sig_dt is not None and sig_dt.tzinfo == timezone.utc
+
+
 def test_parse_xai_billing_keeps_credit_bags_products_tasks_and_subscription() -> None:
     refreshed: Final = parse_xai_billing_quota(
         """

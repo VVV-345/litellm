@@ -130,6 +130,16 @@ class PostgresResetStore:
             row: Final = await cursor.fetchone()
             return row is not None and row["request_id"] == operation.request_id
 
+    async def release_credit(self, operation: ResetOperation) -> None:
+        if operation.before.provider_scope is None:
+            return
+        async with database_connection(self.database_url) as connection:
+            await connection.execute(
+                "DELETE FROM account_pool_quota_reset_claims "
+                "WHERE provider_scope = %s AND credit_id = %s AND request_id = %s",
+                (operation.before.provider_scope, operation.credit_id, operation.request_id),
+            )
+
     async def save(self, operation: ResetOperation) -> None:
         async with database_connection(self.database_url) as connection:
             await connection.execute(

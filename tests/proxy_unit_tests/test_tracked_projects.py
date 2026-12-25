@@ -197,3 +197,13 @@ async def test_prerelease_comparison_and_manifest_snapshot_caching(
     assert load_calls == 1
     assert any(c.id == "fw-next" and c.version == "16.5.0" for c in first.components)
     assert any(p.id == "litellm" and p.current_version == "v1.105.2" for p in first.projects)
+
+
+def test_semver_prerelease_numeric_sort_build_metadata_and_safe_urls() -> None:
+    import litellm.proxy.management_endpoints.tracked_projects as module
+
+    assert module._compare_status("camoufox", "v158.0.1-beta.9", "v158.0.1-beta.41") == "update_available"
+    assert module._compare_status("camoufox", "v158.0.1-beta.41", "v158.0.1-beta.9") == "up_to_date"
+    assert module._compare_status("camoufox", "v1.0.0+build.123", "v1.0.0") == "up_to_date"
+    assert module._safe_http_url("javascript:alert(1)") is None
+    assert module._safe_http_url("https://github.com/BerriAI/litellm") == "https://github.com/BerriAI/litellm"

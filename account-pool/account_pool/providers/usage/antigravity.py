@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from math import ceil
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from account_pool.domain import ModelQuotaSnapshot, QuotaBalance, QuotaSnapshot, QuotaWindow
 from account_pool.providers.usage.common import parse_model
@@ -72,6 +72,13 @@ class _AntigravityQuotaInfo(BaseModel):
     remaining_fraction: float | None = Field(default=None, alias="remainingFraction")
     reset_time: datetime | None = Field(default=None, alias="resetTime")
 
+    @field_validator("reset_time")
+    @classmethod
+    def _ensure_utc(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
 
 class _AntigravityModelInfo(BaseModel):
     model_config = ConfigDict(extra="ignore", frozen=True)
@@ -92,6 +99,13 @@ class _AntigravitySummaryBucket(BaseModel):
     display_name: str | None = Field(default=None, alias="displayName")
     remaining_fraction: float | None = Field(default=None, alias="remainingFraction")
     reset_time: datetime | None = Field(default=None, alias="resetTime")
+
+    @field_validator("reset_time")
+    @classmethod
+    def _ensure_utc(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
 class _AntigravitySummaryGroup(BaseModel):

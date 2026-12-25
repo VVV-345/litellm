@@ -74,6 +74,7 @@ interface AllModelsTableProps {
   availableModelGroups: string[];
   availableModelAccessGroups: string[];
   userRole: string;
+  isViewOnly?: boolean;
   userID: string;
   onModelIdClick: (modelId: string) => void;
   onTeamIdClick: (teamId: string) => void;
@@ -122,6 +123,7 @@ export function AllModelsTable({
   availableModelGroups,
   availableModelAccessGroups,
   userRole,
+  isViewOnly = false,
   userID,
   onModelIdClick,
   onTeamIdClick,
@@ -136,6 +138,7 @@ export function AllModelsTable({
   const columns = useMemo(() => {
     const columnDeps = {
       userRole,
+      isViewOnly,
       userID,
       onModelIdClick,
       onTeamIdClick,
@@ -145,7 +148,7 @@ export function AllModelsTable({
       ui,
     };
     return getModelsTableColumns(columnDeps);
-  }, [userRole, userID, onModelIdClick, onTeamIdClick, onDeleteClick, onTogglePauseClick, pausingModelId, ui]);
+  }, [userRole, isViewOnly, userID, onModelIdClick, onTeamIdClick, onDeleteClick, onTogglePauseClick, pausingModelId, ui]);
 
   const modelGroupOptions = useMemo(
     () => [

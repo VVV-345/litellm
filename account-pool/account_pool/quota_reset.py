@@ -35,6 +35,7 @@ class ResetStore(Protocol):
     async def get(self, environment_id: UUID, request_id: UUID) -> ResetOperation | None: ...
     async def save(self, operation: ResetOperation) -> None: ...
     async def claim_credit(self, operation: ResetOperation) -> bool: ...
+    async def release_credit(self, operation: ResetOperation) -> None: ...
     async def save_verification(self, environment_id: UUID, verification: ResetVerificationRecord) -> None: ...
     async def latest_verification(self, environment_id: UUID) -> ResetVerificationRecord | None: ...
     async def latest_api_call(self, environment_id: UUID) -> VerifiedAPICall | None: ...
@@ -222,7 +223,9 @@ class QuotaResetService:
             record: Final = await self.record(environment_id)
             latest: Final = await self.store.latest(environment_id)
             if latest is not None and (
-                latest.status in ("prepared", "uncertain") or latest.request_id != previous_request_id
+                (latest.status == "prepared" and latest.credential_fingerprints == record.credential_fingerprints)
+                or latest.status == "uncertain"
+                or (latest.status not in ("prepared", "uncertain") and latest.request_id != previous_request_id)
             ):
                 if credit_id is not None and latest.credit_id != credit_id:
                     raise ValueError("已有待核对的兑换，不能替换已确认的重置权益")
@@ -279,6 +282,8 @@ class QuotaResetService:
                 reply: Final = await self.upstream.consume(record, pending)
             except (httpx.HTTPError, TimeoutError, ValueError):
                 return pending
+            if reply.code == "nothing_to_reset" and pending.before.provider_scope is not None:
+                await self.store.release_credit(pending)
             completed: Final = pending.model_copy(
                 update={
                     "status": reply.code,
@@ -305,15 +310,14 @@ class QuotaResetService:
             operation: Final = await self.store.get(environment_id, request_id)
             if operation is None:
                 raise ValueError("兑换记录不存在")
-            if operation.credential_fingerprints != record.credential_fingerprints:
-                raise ValueError("凭据已变更，禁止核销原凭据的兑换记录")
             if operation.status != "uncertain":
                 raise ValueError("仅支持核销不明确状态的兑换记录")
             after: ResetObservation | None = operation.after
-            try:
-                after = await self.upstream.observe(record)
-            except (httpx.HTTPError, TimeoutError, ValueError):
-                pass
+            if operation.credential_fingerprints == record.credential_fingerprints:
+                try:
+                    after = await self.upstream.observe(record)
+                except (httpx.HTTPError, TimeoutError, ValueError):
+                    pass
             resolved: Final = operation.model_copy(
                 update={
                     "status": outcome,

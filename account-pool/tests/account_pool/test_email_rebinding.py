@@ -656,3 +656,55 @@ async def test_abort_releases_stuck_irreversible_card_while_preserving_reserved_
     assert updated_card.oauth_automation_operation is None
     assert updated_card.email_rebinding_job_id is None
     assert (await service.view()).mailboxes[0].status == "reserved"
+
+
+@pytest.mark.asyncio
+async def test_retry_and_reconcile_respect_stage_guards_and_upload_recovers_reserved_refresh_pending(
+    bindings, tmp_path
+):
+    from account_pool.email_rebinding.models import MailboxSecret, PoolUpload
+    from account_pool.shared.result import Failure, Success
+
+    service, card, _ = bindings
+    row = await confirmed_row(service, card)
+    await service.save(
+        row.model_copy(update={"item": row.item.model_copy(update={"stage": "awaiting_confirmation"})})
+    )
+    runner, _, _ = binding_runner(service, tmp_path)
+    blocked_confirm = await runner.action(row.item.id, "retry")
+    assert isinstance(blocked_confirm, Failure)
+
+    await service.save(row.model_copy(update={"item": row.item.model_copy(update={"stage": "cancelled"})}))
+    blocked_cancelled = await runner.action(row.item.id, "retry")
+    assert isinstance(blocked_cancelled, Failure)
+
+    mailbox = (await service.repository.read()).mailboxes[0]
+    secret = MailboxSecret.model_validate_json(service.cipher.open(mailbox.item.id, mailbox.ciphertext))
+    async with service.repository.transaction() as tx:
+        await tx.save(
+            tx.snapshot.model_copy(
+                update={
+                    "mailboxes": (
+                        mailbox.model_copy(
+                            update={
+                                "item": mailbox.item.model_copy(update={"status": "reserved"}),
+                                "ciphertext": service.cipher.seal(
+                                    mailbox.item.id,
+                                    secret.model_copy(update={"refresh_pending": True}).model_dump_json(),
+                                ),
+                            }
+                        ),
+                    )
+                }
+            )
+        )
+    uploaded = await service.upload(
+        PoolUpload(content=f"{secret.email}----{secret.password}----{secret.client_id}----fresh-token")
+    )
+    assert isinstance(uploaded, Success)
+    recovered = (await service.repository.read()).mailboxes[0]
+    assert recovered.item.status == "reserved"
+    recovered_secret = MailboxSecret.model_validate_json(
+        service.cipher.open(recovered.item.id, recovered.ciphertext)
+    )
+    assert recovered_secret.refresh_pending is False

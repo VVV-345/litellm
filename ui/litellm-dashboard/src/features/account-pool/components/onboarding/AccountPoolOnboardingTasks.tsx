@@ -1,5 +1,5 @@
 /** 展示上号进度、人工接续和分页，密码及授权链接不进入查询缓存。 */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import CopyButton from "@/components/shared/CopyButton";
 import { Badge } from "@/components/ui/badge";
@@ -43,15 +43,28 @@ export function AccountPoolOnboardingTasks({
   const [authorization, setAuthorization] = useState<OnboardingAuthorization | null>(null);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const selectedIdRef = useRef<string | null>(selectedId);
+  const requestSeqRef = useRef(0);
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
   const selected = items.find((item) => item.id === selectedId);
   const pages = Math.max(1, Math.ceil(items.length / pageSize));
   const currentPage = Math.min(page, pages);
   const visible = [...items].reverse().slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const close = () => {
+    requestSeqRef.current += 1;
+    selectedIdRef.current = null;
     setSelectedId(null);
     setSecret(null);
     setAuthorization(null);
     setPassword("");
+    setBusy(false);
+  };
+  const openTask = (taskId: string) => {
+    close();
+    selectedIdRef.current = taskId;
+    setSelectedId(taskId);
   };
   useEffect(() => {
     if (!secret) return;
@@ -59,12 +72,21 @@ export function AccountPoolOnboardingTasks({
     return () => clearTimeout(timer);
   }, [secret]);
   const action = async (item: OnboardingItem, body: OnboardingAction) => {
+    const seq = ++requestSeqRef.current;
     setBusy(true);
     try {
       await actOnboarding(accessToken, item.id, body);
-      setSecret(null);
-      setPassword("");
-      if (body.action === "generate_password") setSecret(await revealOnboarding(accessToken, item.id));
+      const isCurrent = selectedIdRef.current === item.id && requestSeqRef.current === seq;
+      if (isCurrent) {
+        setSecret(null);
+        setPassword("");
+      }
+      if (body.action === "generate_password") {
+        const revealed = await revealOnboarding(accessToken, item.id);
+        if (selectedIdRef.current === item.id && requestSeqRef.current === seq) {
+          setSecret(revealed);
+        }
+      }
       toast.success(
         body.action === "generate_password"
           ? t("accountPool.onboarding.tasks.passwordGeneratedToast")
@@ -74,7 +96,9 @@ export function AccountPoolOnboardingTasks({
     } catch {
       toast.error(t("accountPool.onboarding.tasks.actionFailedToast"));
     } finally {
-      setBusy(false);
+      if (requestSeqRef.current === seq) {
+        setBusy(false);
+      }
     }
   };
   const reveal = async () => {
@@ -83,28 +107,46 @@ export function AccountPoolOnboardingTasks({
       setSecret(null);
       return;
     }
+    const targetId = selected.id;
+    const seq = ++requestSeqRef.current;
     setBusy(true);
     try {
-      setSecret(await revealOnboarding(accessToken, selected.id));
+      const revealed = await revealOnboarding(accessToken, targetId);
+      if (selectedIdRef.current === targetId && requestSeqRef.current === seq) {
+        setSecret(revealed);
+      }
     } catch {
-      toast.error(t("accountPool.onboarding.tasks.revealFailedToast"));
+      if (selectedIdRef.current === targetId && requestSeqRef.current === seq) {
+        toast.error(t("accountPool.onboarding.tasks.revealFailedToast"));
+      }
     } finally {
-      setBusy(false);
+      if (requestSeqRef.current === seq) {
+        setBusy(false);
+      }
     }
   };
   const showAuthorization = async () => {
     if (!selected) return;
+    const targetId = selected.id;
+    const seq = ++requestSeqRef.current;
     setBusy(true);
     try {
-      setAuthorization(await authorizeOnboarding(accessToken, selected.id));
+      const auth = await authorizeOnboarding(accessToken, targetId);
+      if (selectedIdRef.current === targetId && requestSeqRef.current === seq) {
+        setAuthorization(auth);
+      }
     } catch (error) {
-      toast.error(
-        error instanceof Error && error.message.trim()
-          ? error.message
-          : t("accountPool.onboarding.tasks.authorizationUnavailableToast"),
-      );
+      if (selectedIdRef.current === targetId && requestSeqRef.current === seq) {
+        toast.error(
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : t("accountPool.onboarding.tasks.authorizationUnavailableToast"),
+        );
+      }
     } finally {
-      setBusy(false);
+      if (requestSeqRef.current === seq) {
+        setBusy(false);
+      }
     }
   };
 
@@ -155,10 +197,7 @@ export function AccountPoolOnboardingTasks({
                         size="sm"
                         variant="outline"
                         disabled={busy}
-                        onClick={() => {
-                          close();
-                          setSelectedId(item.id);
-                        }}
+                        onClick={() => openTask(item.id)}
                       >
                         {t("accountPool.onboarding.tasks.viewAction")}
                       </Button>

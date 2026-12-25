@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
 from typing import Final, Literal, Protocol, TypeAlias
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends
@@ -38,7 +39,7 @@ _GITHUB_REPOS: Final[Mapping[str, str]] = MappingProxyType(
 )
 _EMPTY_MAP: Final[Mapping[str, object]] = MappingProxyType({})
 _EMPTY_OBS: Final[Mapping[str, _ReleaseObservation]] = MappingProxyType({})
-_SEMVER_RE: Final = re.compile(r"v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+._]?([0-9A-Za-z.-]+))?")
+_SEMVER_RE: Final = re.compile(r"v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?")
 
 
 class TrackedProjectItem(BaseModel):
@@ -131,7 +132,22 @@ def _short_sha(sha: str | None) -> str | None:
     return sha[:10] if sha and len(sha) >= 10 else sha
 
 
-def _parse_version_tuple(raw: str | None) -> tuple[int, int, int, int, str] | None:
+def _safe_http_url(raw: object) -> str | None:
+    value: Final = _as_str(raw)
+    if value is None:
+        return None
+    try:
+        parsed: Final = urlsplit(value)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    return value
+
+
+def _parse_version_tuple(
+    raw: str | None,
+) -> tuple[int, int, int, int, tuple[tuple[int, int, str], ...]] | None:
     if not raw:
         return None
     match: Final = _SEMVER_RE.search(raw)
@@ -140,9 +156,14 @@ def _parse_version_tuple(raw: str | None) -> tuple[int, int, int, int, str] | No
     major: Final = int(match.group(1))
     minor: Final = int(match.group(2))
     patch: Final = int(match.group(3) or "0")
-    prerelease: Final = match.group(4) or ""
-    # 正式版（1）大于同主次修订号的预发布版（0），避免 beta 被误判为已最新。
-    return (major, minor, patch, 0 if prerelease else 1, prerelease)
+    prerelease_raw: Final = match.group(4) or ""
+    # 按 SemVer 2.0 拆分预发布段，数字标识按数值比较，+build 元数据不参与排序。
+    identifiers: Final = tuple(
+        (0, int(part), "") if part.isdigit() else (1, 0, part)
+        for part in prerelease_raw.split(".")
+        if part
+    )
+    return (major, minor, patch, 0 if identifiers else 1, identifiers)
 
 
 def _compare_status(
@@ -488,7 +509,7 @@ async def _fetch_github_latest_release(repo: str) -> _ReleaseObservation:
     tag: Final = _as_str(payload.get("tag_name"))
     if tag is None:
         return _ReleaseObservation(check_status="error", check_error="missing_tag")
-    html_url: Final = _as_str(payload.get("html_url"))
+    html_url: Final = _safe_http_url(payload.get("html_url"))
     published_at: Final = _as_str(payload.get("published_at"))
     return _ReleaseObservation(
         tag=tag,
@@ -506,7 +527,7 @@ def _merge_observation(
     if obs is None:
         return item
     latest_version: Final = obs.tag or item.latest_version
-    latest_url: Final = obs.url or item.latest_url
+    latest_url: Final = _safe_http_url(obs.url) or _safe_http_url(item.latest_url)
     return item.model_copy(
         update={  # mutable-ok: pydantic model_copy expects a plain dict mapping
             "latest_version": latest_version,

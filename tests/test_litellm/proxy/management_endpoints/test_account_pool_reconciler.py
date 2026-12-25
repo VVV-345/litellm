@@ -564,6 +564,24 @@ async def test_policy_center_weight_and_order_changes_sync_and_preserve_later_na
     )
     assert await store.upsert(updated_policy) is False
 
+    partial_clear = desired_deployments(
+        (environment.model_copy(update={"routing_weight": 15, "routing_order": None}),)
+    )[0]
+    assert await store.upsert(partial_clear) is True
+    partial_saved = repository.update_model.call_args.kwargs
+    assert partial_saved["litellm_params"]["weight"] == 15
+    assert "order" not in partial_saved["litellm_params"]
+    assert partial_saved["model_info"]["account_pool_synced_routing"] == {"weight": 15}
+
+    repository.find_by_id.return_value = row.model_copy(
+        update={"litellm_params": partial_saved["litellm_params"], "model_info": partial_saved["model_info"]}
+    )
+    full_clear = desired_deployments(
+        (environment.model_copy(update={"routing_weight": None, "routing_order": None}),)
+    )[0]
+    # 全空策略保留已有原生路由编辑，避免旧版 Manager 或未声明路由字段的策略覆盖手工调优。
+    assert await store.upsert(full_clear) is False
+
 
 @pytest.mark.asyncio
 async def test_reconcile_preserves_active_local_cooldown_without_pinning_cleared_db_cooldown() -> None:

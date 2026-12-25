@@ -256,9 +256,17 @@ def _claude_extra_usage_window(value: _ClaudeExtraUsage | None) -> QuotaWindow |
     used: Final = _first_number_value((value.used_credits, value.used_cents))
     total: Final = _first_number_value((value.monthly_limit, value.limit_cents))
     utilization: Final = _number(value.utilization)
+    scale_one: Final = utilization == 1 and isinstance(value.utilization, float)
+    scaled_utilization: Final = (
+        None
+        if utilization is None
+        else utilization * 100
+        if (0 < utilization < 1 or scale_one)
+        else utilization
+    )
     used_percent: Final = (
-        utilization
-        if utilization is not None
+        scaled_utilization
+        if scaled_utilization is not None
         else min(100.0, used / total * 100)
         if used is not None and total is not None and total > 0
         else None

@@ -4,12 +4,12 @@ import hashlib
 import hmac
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Final, Literal
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from account_pool.channels.cliproxyapi.protocol import APICallResponse, AuthFile, AuthFilesResponse
 from account_pool.channels.cliproxyapi.transport import CLIProxyTransport
@@ -48,6 +48,13 @@ class _Credit(BaseModel):
     status: str
     reset_type: str
     expires_at: datetime | None = None
+
+    @field_validator("expires_at")
+    @classmethod
+    def _ensure_utc(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
 class _Credits(BaseModel):

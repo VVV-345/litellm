@@ -38,6 +38,16 @@ const STATUS_BADGE_VARIANT: Record<TrackedComparisonStatus, "default" | "seconda
 
 const shortHash = (value: string): string => (value.length > 14 ? `${value.slice(0, 12)}…` : value);
 
+const safeHttpUrl = (raw: string | null | undefined): string | null => {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? raw : null;
+  } catch {
+    return null;
+  }
+};
+
 export const TrackedProjectsView = ({ accessToken }: TrackedProjectsPageProps) => {
   const { t, i18n } = useTranslation();
   const locale = i18n.language || "zh-CN";
@@ -100,9 +110,9 @@ export const TrackedProjectsView = ({ accessToken }: TrackedProjectsPageProps) =
             <div className="max-w-[280px] space-y-0.5 whitespace-normal break-words">
               <div className="flex items-center gap-1.5">
                 <span className="font-medium text-foreground">{item.name}</span>
-                {item.repository && (
+                {safeHttpUrl(item.repository) && (
                   <a
-                    href={item.repository}
+                    href={safeHttpUrl(item.repository) ?? undefined}
                     target="_blank"
                     rel="noreferrer noopener"
                     className="inline-flex items-center text-muted-foreground hover:text-foreground"
@@ -165,9 +175,9 @@ export const TrackedProjectsView = ({ accessToken }: TrackedProjectsPageProps) =
           return (
             <div className="space-y-1">
               <div className="flex items-center gap-1.5 font-mono text-xs">
-                {item.latest_url ? (
+                {safeHttpUrl(item.latest_url) ? (
                   <a
-                    href={item.latest_url}
+                    href={safeHttpUrl(item.latest_url) ?? undefined}
                     target="_blank"
                     rel="noreferrer noopener"
                     className="inline-flex items-center gap-1 text-primary underline underline-offset-2"

@@ -123,7 +123,10 @@ def _window_length_from_name(stem: str) -> int | None:
 
 
 def _provider_reset_at(stem: str, signals: Mapping[str, str], observed_at: datetime | None) -> datetime | None:
-    raw: Final = next((signals.get(f"{stem}-{suffix}") for suffix in ("reset", "resets-at", "reset-at")), None)
+    raw: Final = next(
+        (value for suffix in ("reset", "resets-at", "reset-at") if (value := signals.get(f"{stem}-{suffix}")) is not None),
+        None,
+    )
     if raw is None:
         return None
     try:
@@ -132,7 +135,8 @@ def _provider_reset_at(stem: str, signals: Mapping[str, str], observed_at: datet
         if observed_at is None:
             return None
         try:
-            return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            parsed: Final = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
         except ValueError:
             return None
 

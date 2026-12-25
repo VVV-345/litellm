@@ -791,3 +791,18 @@ def test_persistence_failure_reports_only_selected_storage_and_preserves_known_s
     assert failed.model_dump(exclude={"full_log_state"}) == result.model_dump(exclude={"full_log_state"})
     pending = result.model_copy(update={"spend_sync_state": "pending"})
     assert log.persistence_failed(pending).spend_sync_state == "failed"
+
+
+def test_clean_content_redacts_api_key_headers_token_auth_and_cookie_lines() -> None:
+    cleaned = clean_content(
+        {
+            "x-api-key": "raw-x-api-key",
+            "X-Goog-Api-Key": "raw-goog-key",
+            "note": "Authorization: Token tok_abc123\nCookie: a=1; session=secretval",
+        },
+        (),
+    )
+    assert cleaned["x-api-key"] == "[REDACTED]"
+    assert cleaned["X-Goog-Api-Key"] == "[REDACTED]"
+    assert "tok_abc123" not in str(cleaned["note"])
+    assert "secretval" not in str(cleaned["note"])

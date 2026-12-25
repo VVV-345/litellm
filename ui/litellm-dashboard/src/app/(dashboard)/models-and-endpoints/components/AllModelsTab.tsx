@@ -307,6 +307,7 @@ const AllModelsTab = ({
           availableModelGroups={availableModelGroups}
           availableModelAccessGroups={availableModelAccessGroups}
           userRole={userRole}
+          isViewOnly={isViewOnly}
           userID={userId}
           onModelIdClick={setSelectedModelId}
           onTeamIdClick={setSelectedTeamId}

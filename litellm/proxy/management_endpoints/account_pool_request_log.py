@@ -8,7 +8,7 @@ import io
 import re
 from collections.abc import Mapping
 from datetime import datetime, timezone
-from functools import reduce
+from functools import lru_cache, reduce
 from types import MappingProxyType
 from typing import Final, Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -40,6 +40,8 @@ _SECRET_FIELDS: Final = frozenset(
         "set-cookie",
         "api_key",
         "api-key",
+        "x-api-key",
+        "x-goog-api-key",
         "access_token",
         "refresh_token",
         "id_token",
@@ -53,6 +55,19 @@ _SECRET_FIELDS: Final = frozenset(
         "thoughtsignature",
     )
 )
+
+
+@lru_cache(maxsize=64)
+def _redaction_pattern(extra_fields: tuple[str, ...]) -> re.Pattern[str]:
+    sensitive_names: Final = "|".join(re.escape(name) for name in sorted(_SECRET_FIELDS | frozenset(extra_fields)))
+    return re.compile(
+        rf'(?i)(["\']?(?:{sensitive_names})["\']?\s*[:=]\s*["\']?)'
+        rf'(?:(?:Bearer|Basic|Token)\s+)?[^"\'\s,}}]+'
+    )
+
+
+_COOKIE_LINE_RE: Final = re.compile(r'(?i)(["\']?(?:set-)?cookie["\']?\s*[:=]\s*["\']?)[^\r\n"\'}]+')
+_TOKEN_PREFIX_RE: Final = re.compile(r"\b(?:cpk_|sk-)[A-Za-z0-9_-]{12,}\b")
 
 
 def conversation_id(headers: Headers, key_id: str, payload: Mapping[str, object] | None = None) -> str | None:
@@ -83,12 +98,8 @@ def clean_content(value: JsonValue, secrets: tuple[str, ...], extra_fields: tupl
         except ValueError:
             return "[无效链接]"
         return urlunsplit((url.scheme, url.netloc.rsplit("@", 1)[-1], url.path, "", ""))
-    sensitive_names: Final = "|".join(re.escape(name) for name in sorted(_SECRET_FIELDS | frozenset(extra_fields)))
-    return re.sub(
-        rf'(?i)(["\']?(?:{sensitive_names})["\']?\s*[:=]\s*["\']?)[^"\'\s,}}]+',
-        r"\1[REDACTED]",
-        re.sub(r"\b(?:cpk_|sk-)[A-Za-z0-9_-]{12,}\b", "[REDACTED]", scrubbed),
-    )
+    key_scrubbed: Final = _COOKIE_LINE_RE.sub(r"\1[REDACTED]", _TOKEN_PREFIX_RE.sub("[REDACTED]", scrubbed))
+    return _redaction_pattern(extra_fields).sub(r"\1[REDACTED]", key_scrubbed)
 
 
 def session_title(payload: JsonValue) -> str | None:
@@ -433,8 +444,7 @@ class RequestLog:
             verbose_proxy_logger.warning("Account pool Usage sync failed: event=%s", self.lease.lease_id)
             return result.model_copy(update={"spend_sync_state": "failed"})
 
-    async def _save_full(self, result: FinishRequest) -> FinishRequest:
-        saved: Final = result.model_copy(update={"full_log_state": "truncated" if self.truncated else "stored"})
+    def _build_and_append_full(self, saved: FinishRequest) -> None:
         record: Final = FullLogRecord(
             event_id=self.lease.lease_id,
             request_id=self.lease.request_id,
@@ -450,14 +460,20 @@ class RequestLog:
             attempt=self.lease.attempt,
             result=saved,
             transport=self.transport,
-            incomplete=self.incomplete(result),
+            incomplete=self.incomplete(saved),
             truncated=self.truncated,
             skip_failed=self.skip_failed,
             request=self._body(self.client_frames) if self.client_frames else self.request,
             response=self._body(self.response),
         )
+        full_log_store().append(record)
+
+    async def _save_full(self, result: FinishRequest) -> FinishRequest:
+        saved: Final = result.model_copy(
+            update=MappingProxyType({"full_log_state": "truncated" if self.truncated else "stored"})
+        )
         try:
-            await asyncio.to_thread(full_log_store().append, record)
+            await asyncio.to_thread(self._build_and_append_full, saved)
         except Exception:  # noqa: BLE001  # 正文持久化故障不能改变已经发送的上游结果。
             verbose_proxy_logger.warning("Account pool full log persistence failed: event=%s", self.lease.lease_id)
             return result.model_copy(update={"full_log_state": "failed"})

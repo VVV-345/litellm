@@ -86,7 +86,7 @@ class BindingService:
             for row in tx.snapshot.mailboxes:
                 incoming: Final = incoming_by_digest.get(row.digest)
                 can_recover_stuck = False
-                if incoming is not None and row.item.status == "available":
+                if incoming is not None and row.item.status in {"available", "reserved"}:
                     try:
                         current_secret: Final = MailboxSecret.model_validate_json(
                             self.cipher.open(row.item.id, row.ciphertext)
@@ -96,14 +96,21 @@ class BindingService:
                         can_recover_stuck = False
                 if can_recover_stuck and incoming is not None:
                     replaced_count += 1
+                    preserved_reserved: Final = row.item.status == "reserved"
                     updated_rows.append(
                         row.model_copy(
                             update={
                                 "item": row.item.model_copy(
                                     update={
                                         "method": incoming.secret.method,
-                                        "status": "bound" if incoming.bound else "available",
-                                        "bound_at": utc_now() if incoming.bound else None,
+                                        **(
+                                            {}
+                                            if preserved_reserved
+                                            else {
+                                                "status": "bound" if incoming.bound else "available",
+                                                "bound_at": utc_now() if incoming.bound else None,
+                                            }
+                                        ),
                                     }
                                 ),
                                 "ciphertext": self.cipher.seal(

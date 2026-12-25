@@ -29,6 +29,7 @@ interface GeneralSettingsPageProps {
   accessToken: string | null;
   userRole: string | null;
   userID: string | null;
+  isViewOnly?: boolean;
 }
 
 export interface generalSettingsItem {
@@ -191,7 +192,7 @@ export const PromptCachingPanel: React.FC<{
   );
 };
 
-const GeneralSettings: React.FC<GeneralSettingsPageProps> = ({ accessToken, userRole, userID }) => {
+const GeneralSettings: React.FC<GeneralSettingsPageProps> = ({ accessToken, userRole, userID, isViewOnly = false }) => {
   const { t } = useTranslation();
   const [generalSettings, setGeneralSettings] = useState<generalSettingsItem[]>([]);
   const searchParams = useSearchParams();
@@ -204,7 +205,7 @@ const GeneralSettings: React.FC<GeneralSettingsPageProps> = ({ accessToken, user
     "fallbacks",
     "prompt-caching",
     "general",
-    ...(canManageAccountPool(userRole, false) ? ["streaming", "payload"] : []),
+    ...(canManageAccountPool(userRole, isViewOnly) ? ["streaming", "payload"] : []),
   ];
   const activeTab = availableTabs.includes(selectedTab) ? selectedTab : "loadbalancing";
 
@@ -286,7 +287,7 @@ const GeneralSettings: React.FC<GeneralSettingsPageProps> = ({ accessToken, user
           <TabsTrigger value="fallbacks">{t("ui.Fallbacks")}</TabsTrigger>
           <TabsTrigger value="prompt-caching">{t("ui.Prompt Caching")}</TabsTrigger>
           <TabsTrigger value="general">{t("ui.General")}</TabsTrigger>
-          {canManageAccountPool(userRole, false) && (
+          {canManageAccountPool(userRole, isViewOnly) && (
             <>
               <TabsTrigger value="streaming">流式传输</TabsTrigger>
               <TabsTrigger value="payload">请求参数</TabsTrigger>

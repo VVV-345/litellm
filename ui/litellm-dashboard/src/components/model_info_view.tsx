@@ -25,6 +25,7 @@ import {
   isComplexityRouter as isComplexityRouterParams,
 } from "./add_model/auto_router_strategies";
 import { canModifyModel } from "@/utils/modelPermissions";
+import { canManageAccountPool } from "@/features/account-pool/utils/AccountPoolPermissions";
 import { useTeams } from "@/app/(dashboard)/hooks/teams/useTeams";
 import DeleteResourceModal from "./common_components/DeleteResourceModal";
 import EditAutoRouterModal from "./edit_auto_router/edit_auto_router_modal";
@@ -55,6 +56,7 @@ interface ModelInfoViewProps {
   accessToken: string | null;
   userID: string | null;
   userRole: string | null;
+  isViewOnly?: boolean;
   onModelUpdate?: (updatedModel: any) => void;
   modelAccessGroups: string[] | null;
 }
@@ -119,6 +121,7 @@ export default function ModelInfoView({
   accessToken,
   userID,
   userRole,
+  isViewOnly = false,
   onModelUpdate,
   modelAccessGroups,
 }: ModelInfoViewProps) {
@@ -169,11 +172,13 @@ export default function ModelInfoView({
   // Keep modelData variable name for backwards compatibility
   const modelData = transformedModelData;
 
-  const canEditModel = canModifyModel({ userRole, userID }, teams ?? null, {
-    teamId: modelData?.model_info?.team_id,
-    isDbModel: modelData?.model_info?.db_model === true,
-  });
-  const isAdmin = userRole === "Admin";
+  const canEditModel =
+    !isViewOnly &&
+    canModifyModel({ userRole, userID }, teams ?? null, {
+      teamId: modelData?.model_info?.team_id,
+      isDbModel: modelData?.model_info?.db_model === true,
+    });
+  const isAdmin = userRole === "Admin" && !isViewOnly;
   // Editor-aware on purpose: an adaptive or quality router must not offer Edit Auto Router.
   const isAutoRouterModel = hasAutoRouterEditor(modelData?.litellm_params);
   // Broader than the editor check: adaptive and quality routers equally have no upstream
@@ -664,7 +669,7 @@ export default function ModelInfoView({
         </div>
       </div>
 
-      {isAdmin && typeof modelData.model_info.account_pool_environment_id === "string" && (
+      {canManageAccountPool(userRole, isViewOnly) && typeof modelData.model_info.account_pool_environment_id === "string" && (
         <ModelRuntimeConfiguration accountId={modelData.model_info.account_pool_environment_id} />
       )}
       <Tabs defaultValue="overview">

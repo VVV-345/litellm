@@ -272,6 +272,11 @@ class FullLogStore:
         )
 
     def append(self, record: FullLogRecord) -> None:
+        # 在获取 SQLite 排他写锁前完成摘要序列化与 gzip 压缩，避免长时间阻塞并发写入。
+        summary_json: Final = FullLogSummary.model_validate(
+            record.model_dump(exclude=frozenset(("request", "response")))
+        ).model_dump_json()
+        compressed_body: Final = gzip.compress(record.model_dump_json().encode(), compresslevel=5)
         with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             if (
@@ -290,8 +295,8 @@ class FullLogStore:
                     str(record.card_id),
                     record.session_id,
                     record.started_at.timestamp(),
-                    FullLogSummary.model_validate(record.model_dump()).model_dump_json(),
-                    gzip.compress(record.model_dump_json().encode(), compresslevel=5),
+                    summary_json,
+                    compressed_body,
                 ),
             )
 

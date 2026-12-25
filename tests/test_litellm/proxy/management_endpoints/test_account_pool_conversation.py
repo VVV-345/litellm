@@ -3069,3 +3069,79 @@ async def test_previous_response_missing_on_expired_origin_switches_immediately(
         assert str(first) in seen_excluded[0]
     finally:
         snapshots.replace(before)
+
+
+@pytest.mark.asyncio
+async def test_recover_recursive_call_preserves_target_payload_and_excluded_deployments(
+    pool, legacy_conversation_mode, monkeypatch
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    import httpx
+
+    from litellm.exceptions import BadRequestError, ServiceUnavailableError
+    from litellm.proxy.management_endpoints.account_pool_conversation import Conversation
+    from litellm.proxy.management_endpoints.account_pool_native_routing import RoutingSnapshot, snapshots
+
+    monkeypatch.setenv("ACCOUNT_POOL_DEGRADED_CONTINUATION", "0")
+    router, (first, second) = pool
+    seed = response(first, "Remembered A")
+    conv1 = await Conversation.start(router, {"model": "shared", "input": "Hello"})
+    assert conv1 is not None
+    await conv1.complete(seed, fallback_deployment_id=str(first))
+
+    before = snapshots.values
+    expired_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    snapshots.replace(
+        {
+            **before,
+            str(first): RoutingSnapshot(
+                fallback_enabled=True, quota_switch_project=True, subscription_active_until=expired_at
+            ),
+        }
+    )
+    try:
+        payload = {"model": "shared", "input": "Continue", "previous_response_id": seed.id}
+        conv2 = await Conversation.start(router, payload)
+        assert conv2 is not None
+        initial_err = BadRequestError(
+            message="previous_response_id not found",
+            model="shared",
+            llm_provider="openai",
+            response=httpx.Response(
+                400,
+                json={"error": {"code": "previous_response_not_found"}},
+                request=httpx.Request("POST", "http://local/v1/responses"),
+            ),
+        )
+        initial_err.failed_deployment_id = str(first)
+        retry_err = ServiceUnavailableError(
+            message="temporary error",
+            model="shared",
+            llm_provider="openai",
+            response=httpx.Response(503, request=httpx.Request("POST", "http://local/v1/responses")),
+        )
+        retry_err.failed_deployment_id = str(second)
+        seen: list[dict[str, object]] = []
+        recursive_payloads: list[dict[str, object]] = []
+        original_recover = conv2.recover
+
+        async def tracked_recover(r, current_payload, err, inv, **kwargs):
+            recursive_payloads.append(dict(current_payload))
+            return await original_recover(r, current_payload, err, inv, **kwargs)
+
+        async def invoke(value):
+            seen.append(dict(value))
+            raise retry_err
+
+        monkeypatch.setattr(conv2, "recover", tracked_recover)
+        with pytest.raises(ServiceUnavailableError):
+            await conv2.recover(router, payload, initial_err, invoke, fallback_remaining=2)
+        assert len(seen) == 1
+        assert "previous_response_id" not in seen[0]
+        assert str(first) in seen[0].get("_excluded_deployment_ids", ())
+        assert len(recursive_payloads) >= 2
+        assert "previous_response_id" not in recursive_payloads[1]
+        assert str(first) in recursive_payloads[1].get("_excluded_deployment_ids", ())
+    finally:
+        snapshots.replace(before)

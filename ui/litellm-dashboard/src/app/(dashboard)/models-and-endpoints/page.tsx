@@ -222,7 +222,7 @@ export default function ModelsAndEndpointsPage() {
         </div>
 
         <CostOptimizationFeedbackBanner />
-        {isAdmin && accountId && <DashboardSection title={t("ui.Advanced Settings")} collapsible>
+        {canViewEnabledPrices && accountId && <DashboardSection title={t("ui.Advanced Settings")} collapsible>
           <ModelRuntimeConfiguration accountId={accountId} />
         </DashboardSection>}
 
@@ -233,6 +233,7 @@ export default function ModelsAndEndpointsPage() {
             accessToken={accessToken}
             userID={userID}
             userRole={userRole}
+            isViewOnly={isViewOnly}
             onModelUpdate={invalidateModels}
             modelAccessGroups={availableModelAccessGroups}
           />

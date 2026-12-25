@@ -11,8 +11,8 @@ import { RuntimeConfigDialog } from "./RuntimeConfigDialog";
 import { RuntimePolicyDialog } from "./RuntimePolicyDialog";
 
 export default function ModelRuntimeConfiguration({ accountId }: { accountId: string }) {
-  const { accessToken, userRole } = useAuthorized();
-  const allowed = canManageAccountPool(userRole, false);
+  const { accessToken, userRole, isViewOnly } = useAuthorized();
+  const allowed = canManageAccountPool(userRole, isViewOnly);
   const accounts = useAccountPoolQuery(accessToken, allowed, false);
   const policies = useQuery({
     ...accountPoolPolicyOptions(accessToken),

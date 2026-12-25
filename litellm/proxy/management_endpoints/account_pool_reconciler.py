@@ -319,12 +319,24 @@ class LiteLLMDeploymentStore:
             if previous_glm or deployment.glm_chat_reasoning
             else MappingProxyType({})
         )
-        inherited_params: Final = {
-            **{key: value for key, value in preserved.litellm_params.items() if key not in heartbeat_keys},
-            **native_keepalive,
-        }
+        preserved_info: Final = preserved.model_info or MappingProxyType({})
+        previous_synced_raw: Final = preserved_info.get("account_pool_synced_routing")
+        stale_routing_keys: Final = (
+            frozenset(previous_synced_raw) - frozenset(deployment.routing_defaults)
+            if sync_routing and isinstance(previous_synced_raw, Mapping)
+            else frozenset()
+        )
+        inherited_params: Final = MappingProxyType(
+            {  # mutable-ok: immediately wrapped in MappingProxyType
+                **{
+                    key: value
+                    for key, value in preserved.litellm_params.items()
+                    if key not in heartbeat_keys and key not in stale_routing_keys
+                },
+                **native_keepalive,
+            }
+        )
         routing_override: Final = deployment.routing_defaults if sync_routing else MappingProxyType({})
-        preserved_info: Final = preserved.model_info or {}
         synced_routing_info: Final = (
             {"account_pool_synced_routing": deployment.routing_defaults}
             if sync_routing
@@ -424,10 +436,16 @@ async def reconcile(client: ManagerGatewayClient, store: DeploymentStore) -> boo
     current: Final = await store.list_managed()
     desired_by_id: Final = {deployment.id: deployment for deployment in desired}
     current_by_id: Final = {deployment.id: deployment for deployment in current}
+    upsert_semaphore: Final = asyncio.Semaphore(8)
+
+    async def _bounded_upsert(deployment: ManagedDeployment) -> bool:
+        async with upsert_semaphore:
+            return await store.upsert(deployment)
+
     upserted: Final = tuple(
         await asyncio.gather(
             *(
-                store.upsert(deployment)
+                _bounded_upsert(deployment)
                 for deployment_id, deployment in desired_by_id.items()
                 if not _matches(current_by_id.get(deployment_id), deployment)
             )

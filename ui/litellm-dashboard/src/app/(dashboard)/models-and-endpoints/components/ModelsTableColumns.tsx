@@ -283,6 +283,7 @@ function AccessGroupsCell({ accessGroups }: { accessGroups: string[] | null }) {
 interface ModelRowActionsProps {
   model: ModelData;
   userRole: string;
+  isViewOnly?: boolean;
   userID: string;
   isPausing: boolean;
   onDeleteClick?: (modelId: string) => void;
@@ -292,6 +293,7 @@ interface ModelRowActionsProps {
 function ModelRowActions({
   model,
   userRole,
+  isViewOnly = false,
   userID,
   isPausing,
   onDeleteClick,
@@ -300,8 +302,8 @@ function ModelRowActions({
   const { t } = useTranslation();
   const modelId = model.model_info?.id;
   const isConfigModel = !model.model_info?.db_model;
-  const isAdmin = userRole === "Admin";
-  const canEditModel = isAdmin || model.model_info?.created_by === userID;
+  const isAdmin = userRole === "Admin" && !isViewOnly;
+  const canEditModel = !isViewOnly && (isAdmin || model.model_info?.created_by === userID);
   const isBlocked = model.model_info?.blocked === true;
   const isPauseToggleable = !isConfigModel && isAdmin && Boolean(onTogglePauseClick);
 
@@ -379,6 +381,7 @@ function ModelRowActions({
 
 export interface ModelsTableColumnDeps {
   userRole: string;
+  isViewOnly?: boolean;
   userID: string;
   onModelIdClick: (modelId: string) => void;
   onTeamIdClick: (teamId: string) => void;
@@ -390,6 +393,7 @@ export interface ModelsTableColumnDeps {
 
 export const getModelsTableColumns = ({
   userRole,
+  isViewOnly = false,
   userID,
   onModelIdClick,
   onTeamIdClick,
@@ -520,6 +524,7 @@ export const getModelsTableColumns = ({
       <ModelRowActions
         model={row.original}
         userRole={userRole}
+        isViewOnly={isViewOnly}
         userID={userID}
         isPausing={pausingModelId === row.original.model_info?.id}
         onDeleteClick={onDeleteClick}

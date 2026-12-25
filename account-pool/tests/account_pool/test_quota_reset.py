@@ -31,6 +31,11 @@ class Store:
         existing = self.claims.setdefault(key, operation.request_id)
         return existing == operation.request_id
 
+    async def release_credit(self, operation):
+        key = (operation.before.provider_scope, operation.credit_id)
+        if self.claims.get(key) == operation.request_id:
+            self.claims.pop(key, None)
+
     async def save_verification(self, environment_id, verification):
         self.verifications[environment_id] = verification
 
@@ -75,12 +80,14 @@ class Upstream:
             )
         )
         self.calls = []
+        self.observe_calls = 0
         self.reply = ResetReply(code="reset", windows_reset=1)
         self.timeout = False
         self.verification = ResetVerification(passed=True, restored=True, reason="restored")
         self.probes = []
 
     async def observe(self, record):
+        self.observe_calls += 1
         return self.observation
 
     async def consume(self, record, operation):
@@ -402,8 +409,11 @@ async def test_resolve_uncertain_closes_operation_and_blocks_mismatched_binding(
     upstream.timeout = True
     await service.consume(record.id, fresh.request_id)
     service.environments.record = record.model_copy(update={"credential_fingerprints": ("changed",)})
-    with pytest.raises(ValueError, match="凭据"):
-        await service.resolve_uncertain(record.id, fresh.request_id, "no_credit")
+    observe_before = upstream.observe_calls
+    resolved = await service.resolve_uncertain(record.id, fresh.request_id, "no_credit")
+    assert resolved.status == "no_credit"
+    assert resolved.after == fresh.after
+    assert upstream.observe_calls == observe_before
 
 
 @pytest.mark.asyncio
@@ -439,3 +449,27 @@ async def test_recover_due_and_verify_ignore_exhausted_code_review_window() -> N
     )
     assert await service.recover_due(record.id) is True
     assert service.environments.record.automatic_cooldown is False
+
+
+@pytest.mark.asyncio
+async def test_prepared_op_superseded_after_credential_rotation_and_nothing_to_reset_releases_claim() -> None:
+    service, record, store, upstream = setup_service()
+    upstream.observation = upstream.observation.model_copy(
+        update={"provider_scope": "scope-a", "credit_id": "credit-1"}
+    )
+    stale = await service.prepare(record.id, None)
+    rotated = record.model_copy(update={"credential_fingerprints": ("rotated-fp",)})
+    service.environments.record = rotated
+    replacement = await service.prepare(record.id, None)
+    assert replacement.request_id != stale.request_id
+    assert replacement.credential_fingerprints == ("rotated-fp",)
+
+    upstream.reply = ResetReply(code="nothing_to_reset", windows_reset=0)
+    consumed = await service.consume(record.id, replacement.request_id)
+    assert consumed.status == "nothing_to_reset"
+    assert ("scope-a", "credit-1") not in store.claims
+
+    retried = await service.prepare(record.id, replacement.request_id)
+    upstream.reply = ResetReply(code="reset", windows_reset=1)
+    finished = await service.consume(record.id, retried.request_id)
+    assert finished.status == "reset"

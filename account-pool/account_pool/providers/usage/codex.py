@@ -118,6 +118,13 @@ class _CodexSubscriptionPayload(BaseModel):
         validation_alias=AliasChoices("status", "subscription_status", "subscriptionStatus"),
     )
 
+    @field_validator("active_start", "starts_at", "active_until", "expires_at")
+    @classmethod
+    def _ensure_utc(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
 
 @dataclass(frozen=True, slots=True)
 class CodexAccountInfo:
@@ -347,10 +354,26 @@ def _subscription_status(
     active_until: datetime | None,
     observed_at: datetime,
 ) -> str | None:
+    aware_observed: Final = (
+        observed_at.replace(tzinfo=timezone.utc)
+        if observed_at.tzinfo is None
+        else observed_at.astimezone(timezone.utc)
+    )
     if active_until is not None:
-        return "active" if active_until > observed_at else "expired"
-    if active_start is not None and active_start <= observed_at:
-        return "active"
+        aware_until: Final = (
+            active_until.replace(tzinfo=timezone.utc)
+            if active_until.tzinfo is None
+            else active_until.astimezone(timezone.utc)
+        )
+        return "active" if aware_until > aware_observed else "expired"
+    if active_start is not None:
+        aware_start: Final = (
+            active_start.replace(tzinfo=timezone.utc)
+            if active_start.tzinfo is None
+            else active_start.astimezone(timezone.utc)
+        )
+        if aware_start <= aware_observed:
+            return "active"
     return None
 
 

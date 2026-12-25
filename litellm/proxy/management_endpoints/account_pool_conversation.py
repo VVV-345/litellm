@@ -1060,7 +1060,7 @@ class Conversation:
                     raise
                 return await self.recover(
                     router,
-                    payload,
+                    payload if reraise_missing else target_payload,
                     next_error,
                     invoke,
                     remaining=budget,

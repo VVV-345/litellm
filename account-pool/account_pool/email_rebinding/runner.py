@@ -474,7 +474,10 @@ class EmailBindingRunner:
             if row is None:
                 return Failure(FailureCode.NOT_FOUND, "换绑任务不存在")
             if action == "abort":
-                await self._cleanup(row)
+                if not await self._cleanup(row):
+                    return Failure(FailureCode.CONFLICT, "旧浏览器仍在清理，暂未终止")
+                if row.item.stage == "reauthorizing" and row.item.oauth_job_id is not None:
+                    await self.oauth.action(row.item.oauth_job_id, "cancel")
                 return await self.service.abort(job_id)
             if action == "cancel":
                 if not row.item.irreversible_started and await self._cleanup(row):
@@ -483,6 +486,8 @@ class EmailBindingRunner:
                     )
                     return await self.service.cancel(cleared.item.id)
                 return await self.service.cancel(job_id)
+            if action in {"retry", "reconcile"} and row.item.stage in {"completed", "cancelled"}:
+                return Failure(FailureCode.CONFLICT, "已结束的换绑任务不能再次重试或核实")
             if action == "retry" and row.item.email_changed:
                 if row.item.oauth_job_id:
                     result: Final = await self.oauth.action(row.item.oauth_job_id, "retry")
@@ -514,11 +519,16 @@ class EmailBindingRunner:
                 )
                 return Success(outcome_2.item)
             if action == "retry" and not row.item.irreversible_started:
+                if row.item.stage == "awaiting_confirmation":
+                    return Failure(FailureCode.CONFLICT, "请先确认换绑后再启动")
                 if not await self._cleanup(row):
                     return Failure(FailureCode.CONFLICT, "旧浏览器仍在清理")
                 outcome_3: Final = await self.service.save(
                     row.model_copy(
-                        update={"item": row.item.model_copy(update={"stage": "draining", "browser_session_id": None})}
+                        update={
+                            "worker_ciphertext": None,
+                            "item": row.item.model_copy(update={"stage": "draining", "browser_session_id": None}),
+                        }
                     )
                 )
                 return Success(outcome_3.item)
