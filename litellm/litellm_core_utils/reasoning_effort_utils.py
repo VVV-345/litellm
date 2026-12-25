@@ -13,12 +13,23 @@ OpenAIStyleReasoningEffort = Literal["minimal", "low", "medium", "high"]
 
 _OPENAI_REASONING_MODELS: Final = frozenset((
     "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review",
 ))
 
 
 def is_openai_reasoning_model(model: str) -> bool:
     return model.removeprefix("openai/").removeprefix("responses/") in _OPENAI_REASONING_MODELS
+
+
+class _ReasoningPersistent(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    deadline: Literal["24h"]
+
+
+class _ReasoningExperimental(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    persistent: _ReasoningPersistent | None = None
 
 
 class _Reasoning(BaseModel):
@@ -28,6 +39,7 @@ class _Reasoning(BaseModel):
     generate_summary: Literal["auto", "concise", "detailed"] | None = None
     mode: Literal["standard", "pro"] | None = None
     context: Literal["auto", "current_turn", "all_turns"] | None = None
+    experimental: _ReasoningExperimental | None = None
 
 
 class _Thinking(BaseModel):
@@ -41,7 +53,7 @@ class _Thinking(BaseModel):
 def normalize_openai_reasoning(
     model: str, *, effort: object = None, thinking: object = None, reasoning: object = None,
     output_effort: object = None,
-) -> dict[str, str | None]:
+) -> dict[str, object]:
     from litellm.exceptions import BadRequestError
 
     try:
@@ -73,9 +85,19 @@ def normalize_openai_reasoning(
         bare_model: Final = model.removeprefix("openai/").removeprefix("responses/")
         if bare_model != "codex-auto-review" and (
             selected_effort == "minimal"
-            or selected_effort == "none" and bare_model in ("gpt-6-astra", "gpt-6.1-sol")
+            or selected_effort == "none" and bare_model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.3-astra")
         ):
             raise ValueError(f"Unsupported reasoning effort for {bare_model}: {selected_effort}")
+        alias_persistent: Final = alias.experimental.persistent if alias.experimental is not None else None
+        native_persistent: Final = native.experimental.persistent if native.experimental is not None else None
+        if alias_persistent is not None and native_persistent is not None and alias_persistent != native_persistent:
+            raise ValueError("Conflicting reasoning persistent settings")
+        persistent: Final = native_persistent or alias_persistent
+        if persistent is not None:
+            if bare_model != "gpt-6.3-astra":
+                raise ValueError(f"Unsupported persistent reasoning mode for {bare_model}")
+            if selected_effort is not None or hint is not None:
+                raise ValueError("Persistent reasoning mode cannot be combined with effort or thinking")
         if (alias.mode is not None and native.mode is not None and alias.mode != native.mode
             or alias.context is not None and native.context is not None and alias.context != native.context):
             raise ValueError("Conflicting reasoning mode or context")
@@ -88,6 +110,10 @@ def normalize_openai_reasoning(
         omitted: Final = hint is not None and hint.display == "omitted"
         if omitted and summaries:
             raise ValueError("Thinking display omits an explicitly requested summary")
+        persistent_payload: Final = (
+            {"experimental": {"persistent": {"deadline": persistent.deadline}}}  # mutable-ok: JSON request payload
+            if persistent is not None else {}
+        )
         return {
             **{key: value for key, value in (
                 ("effort", selected_effort),
@@ -98,6 +124,7 @@ def normalize_openai_reasoning(
                 ("generate_summary", native.generate_summary or alias.generate_summary),
             ) if value is not None},
             **({"summary": None} if omitted else {}),
+            **persistent_payload,
         }
     except ValueError as error:
         raise BadRequestError(

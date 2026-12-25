@@ -1161,7 +1161,7 @@ def responses(
                 and reasoning is None and not isinstance(raw_effort, dict)):
                 local_vars["reasoning_effort"] = normalized_effort
             elif normalized_reasoning:
-                reasoning = cast(Reasoning, normalized_reasoning)  # cast-ok: validated; SDK lacks max/mode/context
+                reasoning = cast(Reasoning, normalized_reasoning)  # cast-ok: validated; SDK lacks max/mode/context/experimental
             local_vars["reasoning"] = reasoning
         if reasoning is None and "reasoning_effort" in local_vars:
             _mapped = LiteLLMResponsesTransformationHandler()._map_reasoning_effort(local_vars.pop("reasoning_effort"))

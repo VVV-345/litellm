@@ -3992,7 +3992,7 @@ def pre_process_non_default_params(
         )
         if reasoning.keys() - {"effort"}:
             raise litellm.BadRequestError(
-                message="Use the Responses API for reasoning summaries, mode or context",
+                message="Use the Responses API for reasoning summaries, mode, context or experimental options",
                 model=model,
                 llm_provider="openai",
             )

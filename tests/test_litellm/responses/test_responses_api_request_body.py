@@ -18,6 +18,7 @@ from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
 @pytest.mark.parametrize("model", [
     "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review",
 ])
 @pytest.mark.asyncio
@@ -77,6 +78,7 @@ async def test_reasoning_family_responses_reasoning_reaches_wire(model, params, 
 
 @pytest.mark.parametrize("model", [
     "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review",
 ])
 @pytest.mark.asyncio
@@ -104,6 +106,7 @@ async def test_reasoning_family_responses_conflicts_do_not_reach_upstream(model,
 
 @pytest.mark.parametrize("model", [
     "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review",
 ])
 @pytest.mark.asyncio
@@ -898,7 +901,10 @@ async def test_a_native_responses_provider_places_every_point_itself():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-5.6-luna"])
+@pytest.mark.parametrize("model", [
+    "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-5.6-luna",
+])
 @pytest.mark.parametrize("entry", ["responses", "messages"])
 async def test_reasoning_family_native_fields_survive_both_entries(model, entry):
     captured = []
@@ -932,6 +938,14 @@ async def test_reasoning_family_native_fields_survive_both_entries(model, entry)
 @pytest.mark.parametrize("model,params", [
     ("gpt-6-astra", {"reasoning": {"effort": "none"}}),
     ("gpt-6.1-sol", {"thinking": {"type": "disabled"}}),
+    ("gpt-6.2-astra", {"reasoning": {"effort": "none"}}),
+    ("gpt-6.3-astra", {"reasoning": {"effort": "none"}}),
+    ("gpt-6.3-astra", {"thinking": {"type": "disabled"}}),
+    ("gpt-6.2-astra", {"reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}}),
+    ("gpt-6.3-astra", {"reasoning": {"effort": "high", "experimental": {"persistent": {"deadline": "24h"}}}}),
+    ("gpt-6.3-astra", {"thinking": {"type": "enabled", "budget_tokens": 32768},
+                       "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}}),
+    ("gpt-6.3-astra", {"reasoning": {"experimental": {"persistent": {"deadline": "12h"}}}}),
     ("gpt-6-luna", {"reasoning_effort": "ultra"}),
     ("gpt-6-luna", {"reasoning_effort": "minimal"}),
     ("gpt-5.6-luna", {"reasoning_effort": "high", "thinking": {"type": "disabled"}}),
@@ -972,3 +986,45 @@ async def test_reasoning_family_messages_output_config_conflicts_with_native_rea
                 api_key="test", api_base="https://fixture.invalid/v1", client=client,
                 reasoning={"effort": "high"}, output_config={"effort": "max"},
             )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["responses", "messages"])
+async def test_gpt63_astra_persistent_mode_and_clock_tool_survive_wire(entry):
+    captured = []
+    requested_reasoning = {"experimental": {"persistent": {"deadline": "24h"}}}
+    clock_tools = [{"type": "clock"}]
+
+    def upstream(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            **_minimal_responses_api_payload("resp_persistent", "gpt-6.3-astra"),
+            "reasoning": requested_reasoning,
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http_client:
+        client = AsyncHTTPHandler()
+        await client.client.aclose()
+        client.client = http_client
+        kwargs = dict(
+            model="openai/gpt-6.3-astra",
+            reasoning=requested_reasoning,
+            client=client,
+            api_key="test",
+            api_base="https://fixture.invalid/v1",
+        )
+        if entry == "responses":
+            await litellm.aresponses(input="hello", tools=clock_tools, **kwargs)
+        else:
+            await litellm.anthropic.messages.acreate(
+                messages=[{"role": "user", "content": "hello"}],
+                max_tokens=128,
+                **kwargs,
+            )
+
+    assert len(captured) == 1
+    assert captured[0]["reasoning"] == requested_reasoning
+    if entry == "responses":
+        assert captured[0]["tools"] == clock_tools
+    assert "thinking" not in captured[0]
+    assert "reasoning_effort" not in captured[0]

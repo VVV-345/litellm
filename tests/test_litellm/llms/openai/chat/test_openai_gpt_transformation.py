@@ -73,8 +73,30 @@ def test_gpt6_chat_summary_is_not_silently_discarded():
                             reasoning_effort={"effort": "high", "summary": "detailed"})
 
 
+@pytest.mark.parametrize("model", ["gpt-6.2-astra", "gpt-6.3-astra"])
+def test_gpt62_and_63_astra_reject_none_effort_on_chat(model):
+    from litellm.utils import get_optional_params
+
+    with pytest.raises(litellm.BadRequestError, match="Invalid or conflicting") as failure:
+        get_optional_params(model=model, custom_llm_provider="openai", reasoning_effort="none")
+    assert failure.value.status_code == 400
+
+
+def test_gpt63_astra_rejects_persistent_mode_on_chat():
+    from litellm.utils import get_optional_params
+
+    with pytest.raises(litellm.BadRequestError, match="Responses") as failure:
+        get_optional_params(
+            model="gpt-6.3-astra",
+            custom_llm_provider="openai",
+            reasoning_effort={"experimental": {"persistent": {"deadline": "24h"}}},
+        )
+    assert failure.value.status_code == 400
+
+
 @pytest.mark.parametrize("model", [
     "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review",
 ])
 @pytest.mark.asyncio

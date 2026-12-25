@@ -49,6 +49,7 @@ def test_gpt6_astra_messages_rejects_conflicting_thinking():
 
 @pytest.mark.parametrize("model", [
     "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review",
 ])
 @pytest.mark.asyncio
@@ -62,6 +63,7 @@ async def test_reasoning_family_messages_wire_preserves_thinking_intent(
     import json
 
     import httpx
+
     import litellm
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
