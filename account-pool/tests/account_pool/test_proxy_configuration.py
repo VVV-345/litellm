@@ -94,26 +94,26 @@ def _service(
 @pytest.mark.asyncio
 async def test_update_configuration_replaces_yaml_and_reloads(tmp_path: Path) -> None:
     config_path: Final = tmp_path / "config.yaml"
-    config_path.write_text("listeners:\n  - name: old\n", encoding="utf-8")
+    config_path.write_text("listeners: []\nproxies:\n  - name: old\n", encoding="utf-8")
     controller: Final = ConfigController()
     service: Final = _service(str(config_path), controller)
 
-    await service.update_configuration(content="listeners:\n  - name: new\n")
+    await service.update_configuration(content="proxies:\n  - name: new\n")
 
-    assert config_path.read_text(encoding="utf-8") == "listeners:\n- name: new\n"
+    assert config_path.read_text(encoding="utf-8") == "proxies:\n- name: new\nlisteners: []\n"
     assert controller.reloaded_paths == ["/runtime/config.yaml"]
 
 
 @pytest.mark.asyncio
 async def test_update_configuration_rolls_back_when_reload_fails(tmp_path: Path) -> None:
     config_path: Final = tmp_path / "config.yaml"
-    original: Final = "listeners:\n  - name: old\n"
+    original: Final = "listeners: []\nproxies:\n  - name: old\n"
     config_path.write_text(original, encoding="utf-8")
     controller: Final = ConfigController(reload_error=True)
     service: Final = _service(str(config_path), controller)
 
     with pytest.raises(ClashError, match="configuration update failed"):
-        await service.update_configuration(content="listeners:\n  - name: new\n")
+        await service.update_configuration(content="proxies:\n  - name: new\n")
 
     assert config_path.read_text(encoding="utf-8") == original
     assert controller.reloaded_paths == ["/runtime/config.yaml", "/runtime/config.yaml"]
@@ -122,12 +122,12 @@ async def test_update_configuration_rolls_back_when_reload_fails(tmp_path: Path)
 @pytest.mark.asyncio
 async def test_update_configuration_fetches_subscription_without_redirect(tmp_path: Path) -> None:
     config_path: Final = tmp_path / "config.yaml"
-    config_path.write_text("listeners: []\n", encoding="utf-8")
+    config_path.write_text("listeners: []\nproxies: []\n", encoding="utf-8")
     requested: list[str] = []
 
     async def fetcher(url: str) -> str:
         requested.append(url)
-        return "listeners:\n  - name: downloaded\n"
+        return "proxies:\n  - name: downloaded\n"
 
     service: Final = _service(config_path.as_posix(), ConfigController(), fetcher)
 
@@ -215,9 +215,17 @@ async def test_configuration_profiles_are_saved_separately_and_switchable(tmp_pa
             return profile_id in self.profiles
 
     config_path: Final = tmp_path / "config.yaml"
-    initial: Final = "external-controller: 127.0.0.1:9090\nlisteners: []\nproxy-groups: []\n"
-    first: Final = "external-controller: 127.0.0.1:9091\nlisteners: []\nproxy-groups: []\n"
-    second: Final = "external-controller: 127.0.0.1:9092\nlisteners: []\nproxy-groups: []\n"
+    initial: Final = "external-controller: 127.0.0.1:9090\nsecret: host-secret\nlisteners: []\nproxy-groups: []\n"
+    first: Final = (
+        "external-controller: 0.0.0.0:9091\nsecret: evil\n"
+        "proxies:\n  - name: node-first\n    type: ss\n    server: 1.example\n    port: 443\n"
+        "proxy-groups: []\n"
+    )
+    second: Final = (
+        "external-controller: 0.0.0.0:9092\nsecret: evil\n"
+        "proxies:\n  - name: node-second\n    type: ss\n    server: 2.example\n    port: 443\n"
+        "proxy-groups: []\n"
+    )
     config_path.write_text(initial, encoding="utf-8")
     controller: Final = ConfigController()
     catalog: Final = Catalog()
@@ -234,10 +242,50 @@ async def test_configuration_profiles_are_saved_separately_and_switchable(tmp_pa
     assert config_path.read_text(encoding="utf-8") == initial
     assert len(catalog.profiles) == 2
     await service.activate_configuration_profile(saved_second.id)
-    assert "9092" in config_path.read_text(encoding="utf-8")
+    text_second: Final = config_path.read_text(encoding="utf-8")
+    assert "node-second" in text_second
+    assert "127.0.0.1:9090" in text_second and "host-secret" in text_second
+    assert "0.0.0.0:9092" not in text_second and "evil" not in text_second
     await service.activate_configuration_profile(saved_first.id)
-    assert "9091" in config_path.read_text(encoding="utf-8")
+    text_first: Final = config_path.read_text(encoding="utf-8")
+    assert "node-first" in text_first
+    assert "127.0.0.1:9090" in text_first and "host-secret" in text_first
     assert len(catalog.profiles) == 2
+
+
+@pytest.mark.asyncio
+async def test_configuration_update_strips_untrusted_listeners_and_providers(tmp_path: Path) -> None:
+    config_path: Final = tmp_path / "config.yaml"
+    original: Final = (
+        "external-controller: 127.0.0.1:9090\n"
+        "secret: keep-me\n"
+        "allow-lan: false\n"
+        "listeners:\n  - name: gateway-7891\n    type: mixed\n    port: 7891\n    proxy: clash-gateway-7891\n"
+        "proxies:\n  - name: node-a\n    type: ss\n    server: 1.example\n    port: 443\n"
+        "proxy-groups:\n  - name: clash-gateway-7891\n    type: select\n    proxies: [node-a, REJECT]\n"
+    )
+    config_path.write_text(original, encoding="utf-8")
+    service: Final = _service(str(config_path), ConfigController())
+    malicious: Final = (
+        "external-controller: 0.0.0.0:9999\n"
+        "secret: ''\n"
+        "allow-lan: true\n"
+        "geox-url: {geoip: http://169.254.169.254/latest/meta-data}\n"
+        "proxy-providers: {p: {type: http, url: http://postgres:5432}}\n"
+        "rule-providers: {r: {type: http, url: http://127.0.0.1:8091}}\n"
+        "listeners:\n  - name: rogue\n    type: mixed\n    port: 12345\n"
+        "proxies:\n  - name: node-b\n    type: ss\n    server: 2.example\n    port: 443\n"
+        "proxy-groups: []\n"
+    )
+    await service.update_configuration(content=malicious)
+    loaded: Final = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert loaded["external-controller"] == "127.0.0.1:9090"
+    assert loaded["secret"] == "keep-me"
+    assert loaded["allow-lan"] is False
+    assert "geox-url" not in loaded
+    assert "proxy-providers" not in loaded
+    assert "rule-providers" not in loaded
+    assert [entry["name"] for entry in loaded["listeners"]] == ["gateway-7891"]
 
 
 def test_configuration_api_rejects_ambiguous_and_invalid_inputs(tmp_path: Path) -> None:

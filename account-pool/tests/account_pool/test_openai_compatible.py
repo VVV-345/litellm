@@ -1296,3 +1296,37 @@ async def test_https_pins_ip_only_on_direct_connection_and_keeps_hostname_for_pr
     assert proxied_url == "https://api.example.com/v1"
     assert proxied_host is None
     assert proxied_sni is None
+
+
+@pytest.mark.asyncio
+async def test_https_pinned_requests_close_connections_and_do_not_reuse_owned_client(monkeypatch) -> None:
+    created_clients: list[httpx.AsyncClient] = []
+    seen_headers: list[dict[str, str]] = []
+    real_async_client = httpx.AsyncClient
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(dict(request.headers))
+        return httpx.Response(200, json={"data": [{"id": "model-a"}]})
+
+    def tracked_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(transport_handler)
+        client = real_async_client(*args, **kwargs)
+        created_clients.append(client)
+        return client
+
+    monkeypatch.setattr(httpx, "AsyncClient", tracked_client)
+    secrets: Final = EnvironmentSecretDeriver("s" * 32)
+    channel: Final = OpenAICompatibleChannel(secrets=secrets, resolver=public_resolver)
+    try:
+        await channel.discover_models_from_source("https://alpha.example.com/v1", "k1", (), None)
+        await channel.discover_models_from_source("https://beta.example.com/v1", "k2", (), None)
+    finally:
+        await channel.close()
+
+    # 1 次初始化自有 client + 2 次独立短连 client，避免跨域名共享 IP 复用旧 SNI TLS 连接。
+    assert len(created_clients) == 3
+    assert created_clients[1] is not created_clients[0]
+    assert created_clients[2] is not created_clients[0]
+    assert created_clients[1] is not created_clients[2]
+    assert all(headers.get("connection") == "close" for headers in seen_headers)
+    assert [headers.get("host") for headers in seen_headers] == ["alpha.example.com", "beta.example.com"]

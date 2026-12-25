@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Final, Literal, TypeVar
 from urllib.parse import quote, urlencode
@@ -42,6 +43,13 @@ ManagementRequest = Callable[
 
 _GENERIC_POOL_ERROR: Final = "Account pool operation failed; refresh and retry"
 _DETAIL_LIMIT: Final = 400
+_PLUGIN_ID_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def validate_plugin_id(plugin_id: str) -> str:
+    if _PLUGIN_ID_RE.fullmatch(plugin_id) is None or ".." in plugin_id:
+        raise HTTPException(status_code=400, detail="Invalid plugin ID")
+    return quote(plugin_id, safe="._-")
 
 
 def _operator_detail(content: bytes) -> str:
@@ -143,21 +151,21 @@ def create_management_router(
 
     @router.post("/plugins/{plugin_id}/enable", response_model=AccountPoolPluginRecord)
     async def enable_plugin(plugin_id: str) -> AccountPoolPluginRecord:
-        encoded: Final = quote(plugin_id, safe=".-_")
+        encoded: Final = validate_plugin_id(plugin_id)
         return parse_response(
             await call("POST", f"/api/plugins/{encoded}/enable"), TypeAdapter(AccountPoolPluginRecord)
         )
 
     @router.post("/plugins/{plugin_id}/disable", response_model=AccountPoolPluginRecord)
     async def disable_plugin(plugin_id: str) -> AccountPoolPluginRecord:
-        encoded: Final = quote(plugin_id, safe=".-_")
+        encoded: Final = validate_plugin_id(plugin_id)
         return parse_response(
             await call("POST", f"/api/plugins/{encoded}/disable"), TypeAdapter(AccountPoolPluginRecord)
         )
 
     @router.delete("/plugins/{plugin_id}", status_code=204)
     async def uninstall_plugin(plugin_id: str) -> None:
-        encoded: Final = quote(plugin_id, safe=".-_")
+        encoded: Final = validate_plugin_id(plugin_id)
         await call("DELETE", f"/api/plugins/{encoded}")
 
     @router.get("/environments/{card_id}/policy")

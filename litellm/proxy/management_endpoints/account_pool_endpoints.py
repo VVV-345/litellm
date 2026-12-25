@@ -32,7 +32,10 @@ from litellm.proxy.common_utils.resource_ownership import is_proxy_admin
 from litellm.proxy.management_endpoints.account_pool_automation import create_automation_router
 from litellm.proxy.management_endpoints.account_pool_email_rebinding import create_rebinding_router
 from litellm.proxy.management_endpoints.account_pool_feedback import create_feedback_router
-from litellm.proxy.management_endpoints.account_pool_management import create_management_router
+from litellm.proxy.management_endpoints.account_pool_management import (
+    create_management_router,
+    validate_plugin_id,
+)
 from litellm.proxy.management_endpoints.account_pool_management_models import AccountPoolRoutingStatus
 from litellm.proxy.management_endpoints.account_pool_model_test import create_model_test_router
 from litellm.proxy.management_endpoints.account_pool_observability import AccountPoolDashboardStats, standard_dashboard
@@ -1647,7 +1650,7 @@ def create_account_pool_router(
         request: AccountPoolPluginInstallRequest,
         user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
     ) -> dict[str, object]:
-        safe_plugin_id: Final = quote(plugin_id, safe=".-_")
+        safe_plugin_id: Final = validate_plugin_id(plugin_id)
         return await _card_plugin_request(
             environment_id,
             "POST",
@@ -1663,7 +1666,7 @@ def create_account_pool_router(
         request: dict[str, object],
         user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
     ) -> dict[str, object]:
-        safe_plugin_id: Final = quote(plugin_id, safe=".-_")
+        safe_plugin_id: Final = validate_plugin_id(plugin_id)
         return await _card_plugin_request(
             environment_id, "PATCH", f"/{safe_plugin_id}/enabled", user_api_key_dict, request
         )
@@ -1674,7 +1677,7 @@ def create_account_pool_router(
         plugin_id: str,
         user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
     ) -> dict[str, object]:
-        safe_plugin_id: Final = quote(plugin_id, safe=".-_")
+        safe_plugin_id: Final = validate_plugin_id(plugin_id)
         return await _card_plugin_request(environment_id, "DELETE", f"/{safe_plugin_id}", user_api_key_dict)
 
     @router.get("/environments/{environment_id}/plugins/{plugin_id}/config", response_model=dict[str, object])
@@ -1683,7 +1686,7 @@ def create_account_pool_router(
         plugin_id: str,
         user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
     ) -> dict[str, object]:
-        safe_plugin_id: Final = quote(plugin_id, safe=".-_")
+        safe_plugin_id: Final = validate_plugin_id(plugin_id)
         return await _card_plugin_request(environment_id, "GET", f"/{safe_plugin_id}/config", user_api_key_dict)
 
     @router.put("/environments/{environment_id}/plugins/{plugin_id}/config", response_model=dict[str, object])
@@ -1693,7 +1696,7 @@ def create_account_pool_router(
         request: dict[str, object],
         user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
     ) -> dict[str, object]:
-        safe_plugin_id: Final = quote(plugin_id, safe=".-_")
+        safe_plugin_id: Final = validate_plugin_id(plugin_id)
         return await _card_plugin_request(
             environment_id, "PUT", f"/{safe_plugin_id}/config", user_api_key_dict, request
         )

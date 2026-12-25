@@ -5,12 +5,46 @@ from __future__ import annotations
 import csv
 import io
 from datetime import date, datetime
-from typing import Literal, cast
+from ipaddress import IPv6Address, ip_address
+from typing import Final, Literal, cast
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+
+_AZURE_WIRE_SERVER: Final = ip_address("168.63.129.16")
+
+
+def is_global_proxy_ip(value: str) -> bool:
+    try:
+        parsed: Final = ip_address(value)
+    except ValueError:
+        return False
+    effective: Final = parsed.ipv4_mapped if isinstance(parsed, IPv6Address) else None
+    checked: Final = effective or parsed
+    return checked.is_global and not checked.is_multicast and checked != _AZURE_WIRE_SERVER
+
+
+def validate_public_proxy_host(host: str) -> bool:
+    """校验 ISP 代理主机名非内网/回环/元数据地址；返回 True 表示已是合法公网 IP 字面量。"""
+    normalized: Final = host.strip().strip("[]").rstrip(".").lower()
+    if not normalized or any(ch.isspace() for ch in normalized):
+        raise ValueError("invalid proxy host")
+    try:
+        ip_address(normalized)
+    except ValueError:
+        if (
+            normalized == "localhost"
+            or "." not in normalized
+            or normalized.endswith((".localhost", ".local", ".internal"))
+        ):
+            raise ValueError("proxy host targets a blocked internal name") from None
+        return False
+    if not is_global_proxy_ip(normalized):
+        raise ValueError("proxy host targets a blocked address")
+    return True
+
 
 _ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("name", ("name", "label", "备注", "名称")),
@@ -48,6 +82,7 @@ class ISPProxyInput(BaseModel):
         normalized: str = value.strip()
         if not normalized or any(character.isspace() for character in normalized):
             raise ValueError("invalid host")
+        validate_public_proxy_host(normalized)
         return normalized
 
 

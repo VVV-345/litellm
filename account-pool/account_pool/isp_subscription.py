@@ -7,6 +7,8 @@ from typing import Final, cast
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
+from account_pool.proxy_catalog import validate_public_proxy_host
+
 _MAX_SUBSCRIPTION_BYTES: Final = 2 * 1024 * 1024
 _PROXY_TYPES: Final = frozenset(
     {
@@ -92,4 +94,5 @@ def _parse_node(value: object) -> MihomoISPNode:
         or not 1 <= port <= 65535
     ):
         raise ValueError("ISP subscription contains an invalid proxy node")
+    validate_public_proxy_host(server)
     return MihomoISPNode(name=name, proxy_type=proxy_type, config=config)

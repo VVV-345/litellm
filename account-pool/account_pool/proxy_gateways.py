@@ -32,6 +32,7 @@ from account_pool.proxy_catalog import (
     ISPProxyProfile,
     ISPSubscriptionNodeProfile,
     ProxyConfigurationProfileView,
+    validate_public_proxy_host,
 )
 from account_pool.proxy_catalog_repository import ProxyCatalogRepository
 
@@ -43,6 +44,25 @@ _NON_EGRESS_PROXY_TYPES: Final = frozenset(
     {"compatible", "direct", "fallback", "loadbalance", "pass", "reject", "relay", "selector", "urltest"}
 )
 _NON_EGRESS_PROXY_NAMES: Final = frozenset({"DIRECT", "REJECT"})
+_HOST_CONTROLLED_CONFIG_KEYS: Final = (
+    "external-controller",
+    "external-controller-tls",
+    "external-controller-unix",
+    "secret",
+    "bind-address",
+    "allow-lan",
+    "port",
+    "socks-port",
+    "mixed-port",
+    "redir-port",
+    "tproxy-port",
+    "external-ui",
+    "external-ui-url",
+    "external-ui-name",
+    "geox-url",
+    "proxy-providers",
+    "rule-providers",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,11 +332,23 @@ class ProxyGatewayService:
     async def fetch_isp_subscription(self, url: str) -> str:
         return await self._load_subscription(url)
 
+    @staticmethod
+    def _sanitize_host_config(config: dict[object, object], original_map: dict[object, object]) -> None:
+        # 锁定宿主机受控字段及远端 provider 拉取项，防止订阅 YAML 暴露控制器或触发 Mihomo SSRF。
+        for key in _HOST_CONTROLLED_CONFIG_KEYS:
+            if key in original_map:
+                config[key] = original_map[key]
+            else:
+                config.pop(key, None)
+
     async def _preserve_registered_gateways(self, config: dict[object, object], original: object) -> None:
+        original_map: Final = cast(dict[object, object], original) if isinstance(original, dict) else None
+        if original_map is not None:
+            self._sanitize_host_config(config, original_map)
         ports: Final = await self._registered_ports()
-        if not ports or not isinstance(original, dict):
+        if not ports or original_map is None:
+            config["listeners"] = original_map.get("listeners", []) if original_map is not None else []
             return
-        original_map: Final = cast(dict[object, object], original)
         listener_names: Final = frozenset(f"gateway-{port}" for port in ports)
         bindings: Final = () if self._catalog is None else await self._catalog.list_isp_bindings()
         bound_ports: Final = frozenset(port for port, _ in bindings)
@@ -395,7 +427,7 @@ class ProxyGatewayService:
             }
             for port in ports
         )
-        config["listeners"] = (*without_names(config.get("listeners"), listener_names), *preserved_listeners)
+        config["listeners"] = preserved_listeners
         config["proxy-groups"] = (
             *without_names(config.get("proxy-groups"), managed_group_names),
             *preserved_groups,
@@ -555,6 +587,7 @@ class ProxyGatewayService:
         profile: Final = await self._catalog.get_isp(profile_id)
         if profile is None or not self._isp_profile_active(profile, today):
             raise ClashError("ISP profile is unavailable or expired")
+        self._validate_isp_profile_host(profile)
         previous: Final = dict(await self._catalog.list_isp_bindings()).get(port)
         try:
             await self._catalog.bind_isp(port, profile_id)
@@ -641,7 +674,20 @@ class ProxyGatewayService:
         return f"account-pool-front-{port}"
 
     @staticmethod
-    def _isp_proxy_config(profile: ISPProxyCatalogProfile, node_name: str, front_name: str | None) -> dict[str, object]:
+    def _validate_isp_profile_host(profile: ISPProxyCatalogProfile) -> None:
+        raw_host: Final = profile.host if isinstance(profile, ISPProxyProfile) else profile.config.get("server")
+        if not isinstance(raw_host, str):
+            raise ClashError("ISP proxy host targets a blocked address")
+        try:
+            validate_public_proxy_host(raw_host)
+        except ValueError as error:
+            raise ClashError("ISP proxy host targets a blocked address") from error
+
+    @classmethod
+    def _isp_proxy_config(
+        cls, profile: ISPProxyCatalogProfile, node_name: str, front_name: str | None
+    ) -> dict[str, object]:
+        cls._validate_isp_profile_host(profile)
         front_config: Final = {"dialer-proxy": front_name} if front_name is not None else {}
         if isinstance(profile, ISPSubscriptionNodeProfile):
             return {**{key: value for key, value in profile.config.items() if key != "dialer-proxy"}, "name": node_name, **front_config}
@@ -779,14 +825,27 @@ class ProxyGatewayService:
             return None
 
     async def _set_gateway_node(self, port: int, node_name: str) -> None:
-        if node_name not in {node.name for node in await self.list_nodes()}:
+        available_nodes: Final = [node.name for node in await self.list_nodes()]
+        if node_name not in available_nodes:
             raise ClashError("proxy node is unavailable")
         config_path: Final = self._settings.clash_config_path
         original: Final = await asyncio.to_thread(Path(config_path).read_text, encoding="utf-8")
         config: Final = await asyncio.to_thread(yaml.safe_load, original)
         selector: Final = self._selector_name(port)
+        chain_prefix: Final = f"account-pool-isp-{port}-"
+        choices: Final = list(dict.fromkeys((*available_nodes, "REJECT")))
+        if isinstance(config.get("proxies"), list):
+            config["proxies"] = [
+                item
+                for item in config["proxies"]
+                if not (
+                    isinstance(item, dict)
+                    and isinstance(item.get("name"), str)
+                    and item["name"].startswith(chain_prefix)
+                )
+            ]
         config["proxy-groups"] = [
-            {"name": selector, "type": "select", "proxies": [node_name, "REJECT"]}
+            {"name": selector, "type": "select", "proxies": choices}
             if isinstance(group, dict) and group.get("name") == selector else group
             for group in config.get("proxy-groups", [])
         ]
@@ -1023,17 +1082,23 @@ class ProxyGatewayService:
             if not isinstance(template, dict) or not isinstance(group, dict):
                 raise ClashError("clash gateway template is missing")
             listeners.append({**template, "name": f"gateway-{port}", "port": port, "proxy": name})
-            choices: Final = group.get("proxies", [])
-            if not isinstance(choices, list) or any(not isinstance(choice, str) for choice in choices):
+            choices_raw: Final = group.get("proxies", [])
+            if not isinstance(choices_raw, list) or any(not isinstance(choice, str) for choice in choices_raw):
                 raise ClashError("clash gateway template has invalid choices")
-            groups.append({**group, "name": name, "proxies": list(dict.fromkeys((*choices, "REJECT")))})
+            available_nodes: Final = [node.name for node in await self.list_nodes()]
+            fallback_choices: Final = [
+                choice
+                for choice in choices_raw
+                if choice != "REJECT" and not choice.startswith("account-pool-isp-")
+            ]
+            node_choices: Final = available_nodes or fallback_choices
+            groups.append({**group, "name": name, "proxies": list(dict.fromkeys((*node_choices, "REJECT")))})
             if not any(
                 isinstance(item, dict) and cast(dict[object, object], item).get("name") == front_name
                 for item in groups
             ):
-                front_choices: Final = [node.name for node in await self.list_nodes()]
                 groups.append(
-                    {"name": front_name, "type": "select", "proxies": [*front_choices, "REJECT"]}
+                    {"name": front_name, "type": "select", "proxies": list(dict.fromkeys((*available_nodes, "REJECT")))}
                 )
         else:
             config["listeners"] = [item for item in listeners if not (isinstance(item, dict) and item.get("name") == f"gateway-{port}")]

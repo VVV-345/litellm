@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
+import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
@@ -119,3 +120,23 @@ def test_saved_policy_and_settings_changes_notify_router() -> None:
         assert on_change.await_count == 2
         assert client.post("/settings/rollback", json={"expected_version": 1, "target_version": 0}).status_code == 200
         assert on_change.await_count == 3
+
+
+@pytest.mark.parametrize("plugin_id", ["..", "%2e%2e", ".", "a..b", "../foo"])
+def test_management_plugin_routes_reject_path_traversal(plugin_id: str) -> None:
+    manager: Final = PolicyManager()
+    with TestClient(_app("admin", manager)) as client:
+        assert client.post(f"/account_pool/plugins/{plugin_id}/enable").status_code in (400, 404, 405, 422)
+        assert client.post(f"/account_pool/plugins/{plugin_id}/disable").status_code in (400, 404, 405, 422)
+        assert client.delete(f"/account_pool/plugins/{plugin_id}").status_code in (400, 404, 405, 422)
+    assert manager.calls == []
+
+
+def test_management_plugin_validation_rejects_dot_segments_directly() -> None:
+    from litellm.proxy.management_endpoints.account_pool_management import validate_plugin_id
+
+    for bad in ("..", ".", "a..b", "../foo", "foo/bar", ""):
+        with pytest.raises(HTTPException) as exc:
+            validate_plugin_id(bad)
+        assert exc.value.status_code == 400
+    assert validate_plugin_id("demo_plugin-1.0") == "demo_plugin-1.0"

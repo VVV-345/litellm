@@ -389,12 +389,18 @@ class OpenAICompatibleChannel:
                 destination, host_header, sni_hostname = await _pin_destination(
                     endpoint, self._resolver, pin_https=proxy is None
                 )
-                client: Final = self._client if proxy is None else await stack.enter_async_context(
-                    httpx.AsyncClient(proxy=proxy, timeout=10, trust_env=False, follow_redirects=False)
+                use_ephemeral: Final = proxy is not None or (sni_hostname is not None and self._owns_client)
+                client: Final = (
+                    await stack.enter_async_context(
+                        httpx.AsyncClient(proxy=proxy, timeout=10, trust_env=False, follow_redirects=False)
+                    )
+                    if use_ephemeral
+                    else self._client
                 )
                 key: Final = self._cipher.open(record.id, credential.api_key_ciphertext)
                 stable_identity: Final = await self._stable_client_identity(record)
                 # 额度请求只带同卡密钥，不复用可自定义的推理请求头，也不跟随重定向。
+                # HTTPS 直连固定 IP 时禁用连接复用，防止共享 IP 的不同域名复用旧 SNI TLS 连接。
                 async with client.stream(
                     "GET",
                     destination,
@@ -402,6 +408,7 @@ class OpenAICompatibleChannel:
                         **({"Host": host_header} if host_header is not None else {}),
                         "Authorization": f"Bearer {key}" if opencode else key,
                         **({"User-Agent": _GATEWAY_USER_AGENT} if stable_identity else {}),
+                        **({"Connection": "close"} if sni_hostname is not None else {}),
                     },
                     extensions={"sni_hostname": sni_hostname} if sni_hostname is not None else {},
                     follow_redirects=False,
@@ -603,10 +610,11 @@ class OpenAICompatibleChannel:
         bounded: bool = False,
         sni_hostname: str | None = None,
     ) -> _ModelCatalog | None:
+        use_ephemeral: Final = proxy_url is not None or (sni_hostname is not None and self._owns_client)
         client: Final = (
-            self._client
-            if proxy_url is None
-            else httpx.AsyncClient(proxy=proxy_url, timeout=20, trust_env=False, follow_redirects=False)
+            httpx.AsyncClient(proxy=proxy_url, timeout=20, trust_env=False, follow_redirects=False)
+            if use_ephemeral
+            else self._client
         )
         catalog: Final = destination.rstrip("/")
         try:
@@ -617,6 +625,7 @@ class OpenAICompatibleChannel:
                     **headers,
                     **({"Host": host_header} if host_header is not None else {}),
                     "Authorization": f"Bearer {api_key}",
+                    **({"Connection": "close"} if sni_hostname is not None else {}),
                 },
                 extensions={"sni_hostname": sni_hostname} if sni_hostname is not None else {},
                 follow_redirects=False,

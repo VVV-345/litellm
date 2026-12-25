@@ -499,3 +499,47 @@ def test_credential_import_rejects_invalid_embedded_proxy_url() -> None:
         normalize_auth_file(b'{"type":"codex","proxy_url":123}', "openai_codex")
     valid = b'{"type":"codex","proxy_url":"http://proxy.example:8080"}'
     assert normalize_auth_file(valid, "openai_codex") == valid
+
+
+@pytest.mark.asyncio
+async def test_isp_probe_pins_resolved_ip_for_plaintext_proxy_and_keeps_host_for_https() -> None:
+    from account_pool.isp_probe import ISPProbe
+
+    seen_proxies: list[str] = []
+
+    async def public_resolver(_host: str, _port: int) -> tuple[str, ...]:
+        return ("93.184.216.34",)
+
+    @asynccontextmanager
+    async def capture_factory(proxy: str):
+        seen_proxies.append(proxy)
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"ip": "93.184.216.34"}))
+        ) as client:
+            yield client
+
+    for proto in ("http", "socks5", "https"):
+        profile = ISPProxyProfile(id=uuid4(), name=proto, protocol=proto, host="proxy.example", port=8080)
+        result = await ISPProbe(client_factory=capture_factory, resolver=public_resolver).probe(profile)
+        assert result.status == "ok"
+
+    assert seen_proxies == [
+        "http://93.184.216.34:8080",
+        "socks5://93.184.216.34:8080",
+        "https://proxy.example:8080",
+    ]
+
+
+def test_isp_import_and_subscription_reject_private_hosts() -> None:
+    from pydantic import ValidationError
+
+    from account_pool.isp_subscription import parse_isp_subscription
+    from account_pool.proxy_catalog import ISPProxyInput
+
+    for bad_host in ("127.0.0.1", "169.254.169.254", "localhost", "postgres", "db.internal"):
+        with pytest.raises(ValidationError):
+            ISPProxyInput(name="bad", protocol="http", host=bad_host, port=8080)
+        with pytest.raises(ValueError, match="blocked"):
+            parse_isp_subscription(
+                f"proxies:\n  - name: bad\n    type: ss\n    server: {bad_host}\n    port: 443\n"
+            )

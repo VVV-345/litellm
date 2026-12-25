@@ -1373,3 +1373,95 @@ async def test_configuration_cancellation_waits_for_write_and_rollback(tmp_path:
     finally:
         proceed.set()
         await asyncio.gather(update, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_add_gateway_ignores_isp_bound_template_and_switch_cleans_isp_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    isp_id: Final = uuid4()
+    isp: Final = ISPProxyProfile(
+        id=isp_id, name="isp", protocol="http", host="isp.example", port=8080, username="u", password="secret-password"
+    )
+    isp_node: Final = ProxyGatewayService.isp_node_name(isp_id, 7891)
+    config_path: Final = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "listeners": [
+                    {"name": "gateway-7891", "type": "mixed", "port": 7891, "proxy": "clash-gateway-7891"}
+                ],
+                "proxies": [
+                    {
+                        "name": isp_node,
+                        "type": "http",
+                        "server": "isp.example",
+                        "port": 8080,
+                        "username": "u",
+                        "password": "secret-password",
+                    },
+                    {"name": "美国01", "type": "ss", "server": "us.example", "port": 443},
+                    {"name": "日本02", "type": "ss", "server": "jp.example", "port": 443},
+                ],
+                "proxy-groups": [
+                    {"name": "clash-gateway-7891", "type": "select", "proxies": [isp_node, "REJECT"]},
+                ],
+            },
+            allow_unicode=True,
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    catalog: Final = FakeCatalog(profiles=[isp], bindings={7891: isp_id})
+    controller: Final = FakeController(
+        nodes=(
+            ClashProxyNode("美国01", "Shadowsocks"),
+            ClashProxyNode("日本02", "Shadowsocks"),
+        ),
+        current={"clash-gateway-7891": isp_node},
+    )
+    service: Final = ProxyGatewayService(
+        _settings((7891,)).model_copy(update={"clash_config_path": str(config_path)}),
+        FakeProfiles(),  # pyright: ignore[reportArgumentType]
+        controller,
+        catalog=catalog,  # pyright: ignore[reportArgumentType]
+    )
+
+    registered: list[int] = [7891]
+
+    async def fake_registered_ports() -> tuple[int, ...]:
+        return tuple(registered)
+
+    async def fake_register(port: int) -> None:
+        registered.append(port)
+
+    monkeypatch.setattr(service, "_registered_ports", fake_registered_ports)
+    monkeypatch.setattr(service, "_register_port", fake_register)
+
+    added: Final = await service.add_gateway()
+    after_add: Final = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    new_group: Final = next(g for g in after_add["proxy-groups"] if g["name"] == added.profile_id)
+    assert isp_node not in new_group["proxies"]
+    assert new_group["proxies"] == ["美国01", "日本02", "REJECT"]
+
+    await service.switch_gateway(7891, "美国01")
+    after_switch: Final = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    switched_group: Final = next(g for g in after_switch["proxy-groups"] if g["name"] == "clash-gateway-7891")
+    assert switched_group["proxies"] == ["美国01", "日本02", "REJECT"]
+    assert "secret-password" not in config_path.read_text(encoding="utf-8")
+    assert all(p["name"] != isp_node for p in after_switch["proxies"])
+
+
+@pytest.mark.asyncio
+async def test_bind_isp_gateway_rejects_private_host(tmp_path: Path) -> None:
+    bad_isp: Final = ISPProxyProfile(id=uuid4(), name="local", protocol="http", host="127.0.0.1", port=8080)
+    catalog: Final = FakeCatalog(profiles=[bad_isp])
+    service: Final = ProxyGatewayService(
+        _settings((7891,)).model_copy(update={"clash_config_path": str(tmp_path / "config.yaml")}),
+        FakeProfiles(),  # pyright: ignore[reportArgumentType]
+        FakeController(),
+        catalog=catalog,  # pyright: ignore[reportArgumentType]
+    )
+    with pytest.raises(ClashError, match="blocked"):
+        await service.bind_isp_gateway(7891, bad_isp.id)
+    assert catalog.bindings == {}

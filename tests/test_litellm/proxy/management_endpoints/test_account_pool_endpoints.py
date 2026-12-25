@@ -1796,3 +1796,32 @@ def test_proxy_admin_can_read_and_refresh_reference_prices() -> None:
     with TestClient(_app(UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY), factory)) as viewer:
         denied = viewer.get("/account_pool/reference-prices")
         assert denied.status_code == 403
+
+
+@pytest.mark.parametrize("raw_plugin_id", ["%2e%2e", "a..b", ".hidden", "foo%2fbar"])
+def test_card_plugin_routes_reject_path_traversal(raw_plugin_id: str) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return httpx.Response(200, json={}, request=request)
+
+    def factory() -> AccountPoolManagerClient:
+        return AccountPoolManagerClient(
+            "http://manager.test",
+            _MANAGER_TOKEN,
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+
+    prefix: Final = f"/account_pool/environments/{_ENVIRONMENT_ID}/plugins/{raw_plugin_id}"
+    with TestClient(_app(UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN), factory)) as client:
+        for method, path, body in (
+            ("POST", f"{prefix}/install", {"version": "1.0.0"}),
+            ("PATCH", f"{prefix}/enabled", {"enabled": True}),
+            ("DELETE", prefix, None),
+            ("GET", f"{prefix}/config", None),
+            ("PUT", f"{prefix}/config", {}),
+        ):
+            response = client.request(method, path, json=body)
+            assert response.status_code in (400, 404, 422), (method, path, response.status_code)
+    assert calls == []
