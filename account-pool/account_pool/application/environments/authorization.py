@@ -614,10 +614,8 @@ class EnvironmentAuthorization:
                 "oauth_requested_model": None,
                 "oauth_previous_status": None,
                 "oauth_model_check_deferred": False,
-                "oauth_verification_pending": (
-                    record.supplier in (SupplierKind.OPENAI_CODEX, SupplierKind.GOOGLE_ANTIGRAVITY)
-                    and (recovery_content is not None or record.oauth_automation_operation is not None)
-                ),
+                "oauth_verification_pending": record.supplier is SupplierKind.OPENAI_CODEX
+                and (record.oauth_automation_operation is not None or recovery_content is not None),
                 "oauth_authorization_url": None,
                 "last_error": None,
                 "updated_at": utc_now(),

@@ -212,14 +212,12 @@ class EnvironmentProvisioning:
     async def prepare_oauth_draft(
         self, request: CreateEnvironmentRequest, environment_id: UUID,
     ) -> Result[EnvironmentRecord]:
-        if request.supplier not in (SupplierKind.OPENAI_CODEX, SupplierKind.GOOGLE_ANTIGRAVITY):
-            return Failure(FailureCode.INVALID, "仅支持 Codex 或 Antigravity 浏览器 OAuth")
         lock: Final = await self._lock_for(environment_id)
         async with lock, self._ownership.operation(environment_id):
             existing: Final = await self._repository.get(environment_id)
             if existing is not None:
                 if (
-                    existing.operation_id != request.operation_id or existing.supplier is not request.supplier
+                    existing.operation_id != request.operation_id or existing.supplier is not SupplierKind.OPENAI_CODEX
                     or existing.proxy_profile_id != request.proxy_profile_id
                     or not existing.enabled or existing.manual_cooldown or existing.configuration_pending
                     or existing.auth_file_name or existing.credential_fingerprints or existing.oauth_state

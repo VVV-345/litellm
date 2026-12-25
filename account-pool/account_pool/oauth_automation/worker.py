@@ -11,7 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 from account_pool.compose_runtime import ComposeRuntime
-from account_pool.domain import GatewayEnvironment, SupplierKind
+from account_pool.domain import GatewayEnvironment
 from account_pool.email_rebinding.models import RebindingWorkerView
 from account_pool.oauth_automation.models import BrowserOS, WorkerView
 from account_pool.oauth_browser import oauth_browser_control_host
@@ -161,12 +161,7 @@ class AutomationWorker:
             raise ValueError("oversized email worker response")
         return RebindingWorkerView.model_validate_json(response.content)
 
-    async def verify(
-        self,
-        endpoint: GatewayEnvironment,
-        model: str,
-        supplier: SupplierKind = SupplierKind.OPENAI_CODEX,
-    ) -> ModelAcceptance:
+    async def verify(self, endpoint: GatewayEnvironment, model: str) -> ModelAcceptance:
         if (
             not endpoint.routable
             or model not in endpoint.enabled_models
@@ -174,13 +169,6 @@ class AutomationWorker:
         ):
             return ModelAcceptance(chat=False, responses=False)
         chat, chat_detail = await self._infer(endpoint, model, "chat")
-        if supplier is SupplierKind.GOOGLE_ANTIGRAVITY:
-            return ModelAcceptance(
-                chat=chat,
-                responses=False,
-                temporary_failure=not chat and chat_detail in _TEMPORARY_RESULTS,
-                failure_detail=None if chat else f"Chat: {chat_detail}",
-            )
         responses, responses_detail = await self._infer(endpoint, model, "responses")
         return ModelAcceptance(
             chat=chat,

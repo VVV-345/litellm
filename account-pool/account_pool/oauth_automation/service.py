@@ -18,11 +18,9 @@ from account_pool.isp_probe import ProxyLocation, ProxyLocationProbe
 from account_pool.oauth_automation.login_scripts import LoginScriptStore
 from account_pool.oauth_automation.models import (
     ACTIVE,
-    AUTOMATION_SUPPLIERS,
     BROWSER_LOCALE_BY_COUNTRY,
     AutomationSettings,
     AutomationState,
-    AutomationSupplier,
     AutomationView,
     BrowserOS,
     JobInput,
@@ -79,32 +77,19 @@ async def image_check(worker: ProfileWorker) -> bool:
         return False
 
 
-def credential_email(text: str, supplier: SupplierKind | str = SupplierKind.OPENAI_CODEX) -> str | None:
+def credential_email(text: str) -> str | None:
     records: Final = tuple(line for line in text.splitlines() if "----" in line)
     if len(text.encode()) > 8192 or len(records) != 1:
         return None
     fields: Final = records[0].strip().split("----")
-    supplier_key: Final = supplier.value if isinstance(supplier, SupplierKind) else supplier
-    if supplier_key == SupplierKind.GOOGLE_ANTIGRAVITY.value:
-        if len(fields) not in (2, 3):
-            return None
-        email, password = fields[0], fields[1]
-        secret: str | None = fields[2] if len(fields) == 3 else None
-    else:
-        if len(fields) != 3:
-            return None
-        email, password, secret = fields
+    if len(fields) != 3:
+        return None
+    email, password, secret = fields
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or not password or len(password) > 4096:
         return None
-    if secret is not None and not re.fullmatch(r"[A-Z2-7]{16,128}=*", secret.upper()):
+    if not re.fullmatch(r"[A-Z2-7]{16,128}=*", secret.upper()):
         return None
     return email.casefold()
-
-
-def _invalid_credentials_message(supplier: SupplierKind) -> str:
-    if supplier is SupplierKind.GOOGLE_ANTIGRAVITY:
-        return "请选择一条 email----password 或 email----password----TOTPBase32 登录资料，不接收多账号混合记录"
-    return "请选择一条 email----password----TOTPBase32 登录资料，不接收多账号混合记录"
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,9 +103,8 @@ class AutomationRegistry:
     location_probe: LocationProbe = field(default_factory=ProxyLocationProbe)
     login_scripts: LoginScriptStore | None = None
 
-    def identity(self, email: str, supplier: SupplierKind | str = SupplierKind.OPENAI_CODEX) -> str:
-        scope: Final = supplier.value if isinstance(supplier, SupplierKind) else supplier
-        return oauth_account_digest(email, self.secrets, scope)
+    def identity(self, email: str) -> str:
+        return oauth_account_digest(email, self.secrets)
 
     async def view(self) -> AutomationView:
         state: Final = await self.repository.read()
@@ -247,50 +231,31 @@ class AutomationRegistry:
             return Success(updated.item)
 
     async def submit(self, request: JobInput) -> Result[JobView]:
+        email: Final = credential_email(request.credentials)
+        if email is None:
+            return Failure(
+                FailureCode.INVALID, "请选择一条 email----password----TOTPBase32 登录资料，不接收多账号混合记录"
+            )
+        identity: Final = self.identity(email)
         draft: Final = request.draft
         if draft is not None and request.environment_id != request.id:
             return Failure(FailureCode.INVALID, "新卡片和授权任务必须使用同一个操作标识")
-        if draft is not None:
-            draft_supplier: Final = SupplierKind(draft.supplier)
-            if credential_email(request.credentials, draft_supplier) is None:
-                return Failure(FailureCode.INVALID, _invalid_credentials_message(draft_supplier))
-        elif credential_email(request.credentials, SupplierKind.GOOGLE_ANTIGRAVITY) is None:
-            return Failure(FailureCode.INVALID, _invalid_credentials_message(SupplierKind.GOOGLE_ANTIGRAVITY))
         async with self.ownership.operation(request.environment_id):
             pre_matched: tuple[UUID, int, str, StoredProfile] | None = None
             for _ in range(3):
                 needs_match: tuple[StoredProfile, str] | None = None
                 async with self.repository.transaction() as tx:
                     state: Final = tx.snapshot
-                    record: Final = await self.environments.get(request.environment_id)
-                    if draft is not None:
-                        supplier: SupplierKind = SupplierKind(draft.supplier)
-                    else:
-                        if record is None or record.status is EnvironmentStatus.DELETING:
-                            return Failure(FailureCode.NOT_FOUND, "请选择已有的空白 Codex 或 Antigravity 卡片")
-                        if (
-                            record.supplier.value not in AUTOMATION_SUPPLIERS
-                            or record.authorization_flow is not AuthorizationFlow.BROWSER_OAUTH
-                        ):
-                            return Failure(FailureCode.INVALID, "仅支持 Codex 或 Antigravity 浏览器 OAuth")
-                        supplier = record.supplier
-                    email: Final = credential_email(request.credentials, supplier)
-                    if email is None:
-                        return Failure(FailureCode.INVALID, _invalid_credentials_message(supplier))
-                    identity: Final = self.identity(email, supplier)
-                    supplier_value: Final[AutomationSupplier] = (
-                        "google_antigravity" if supplier is SupplierKind.GOOGLE_ANTIGRAVITY else "openai_codex"
-                    )
                     existing: Final = next((job for job in state.jobs if job.item.id == request.id), None)
                     if existing is not None:
                         return (
                             Success(existing.item)
                             if existing.account_digest == identity and existing.item.environment_id == request.environment_id
-                            and existing.item.supplier == supplier_value
                             and existing.draft == draft
                             and (request.reuse_profile_id is None or existing.item.profile_id == request.reuse_profile_id)
                             else Failure(FailureCode.CONFLICT, "任务标识已被其他输入使用")
                         )
+                    record: Final = await self.environments.get(request.environment_id)
                     if draft is not None:
                         if record is not None:
                             return Failure(FailureCode.CONFLICT, "新卡片操作标识已占用")
@@ -298,7 +263,13 @@ class AutomationRegistry:
                             return Failure(FailureCode.INVALID, "所选出口代理不可用，未创建卡片")
                         proxy_id, config_version = draft.proxy_profile_id, 0
                     else:
-                        assert record is not None
+                        if record is None or record.status is EnvironmentStatus.DELETING:
+                            return Failure(FailureCode.NOT_FOUND, "请选择已有的空白 Codex 卡片")
+                        if (
+                            record.supplier is not SupplierKind.OPENAI_CODEX
+                            or record.authorization_flow is not AuthorizationFlow.BROWSER_OAUTH
+                        ):
+                            return Failure(FailureCode.INVALID, "仅支持 Codex 浏览器 OAuth")
                         if record.auth_file_name or record.credential_fingerprints or not record.enabled or record.manual_cooldown:
                             return Failure(FailureCode.CONFLICT, "卡片已有凭据、停用或处于手动冷却，不覆盖现有认证")
                         if (
@@ -357,7 +328,6 @@ class AutomationRegistry:
                             id=request.id,
                             environment_id=environment_id,
                             profile_id=profile.item.id,
-                            supplier=supplier_value,
                             proxy_profile_id=proxy_id,
                             configuration_version=config_version,
                             model=request.model,

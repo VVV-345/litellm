@@ -105,21 +105,3 @@ test("the current built-in login can be uploaded as one self-contained file", as
     await loaded.cleanup();
   }
 });
-
-test("loads built-in Antigravity login and classifies Google OAuth routes safely", async () => {
-  const builtin = await loadLoginScript(undefined, null, "google_antigravity");
-  assert.equal(builtin.digest, null);
-  assert.equal(typeof builtin.automateLogin, "function");
-  assert.equal(typeof builtin.verifyResumableAccount, "function");
-
-  const url = "https://accounts.google.com/v3/signin/challenge/dp?state=private-fixture";
-  const page = {
-    url: () => url,
-    mainFrame: () => 1,
-    on: (_, fn) => fn({ url: () => url, status: () => 200, request: () => ({ isNavigationRequest: () => true, frame: () => 1 }) }),
-    evaluate: async () => ({ inputs: 0, challenge: false, email: false }),
-  };
-  const observed = observeLoginPage(page, "en-US", "google_antigravity");
-  assert.deepEqual(observed.current(), { step: "login", reason: "browser_security_challenge", http_status: 200 });
-  assert.deepEqual(toPageDiagnostic(await observed.inspect()), { step: "login", reason: "browser_security_challenge", http_status: 200 });
-});

@@ -157,7 +157,6 @@ def render_oauth_browser_compose(
                        if automation and automation.login_script_package is not None else {}),
                     **({
                         "OAUTH_AUTOMATION": "true",
-                        "OAUTH_SUPPLIER": automation.supplier,
                         **({"OAUTH_BROWSER_PURPOSE": "email_rebind"} if automation.purpose == "email_rebind" else {}),
                         "OAUTH_AUTOMATION_TOKEN": automation.worker_token,
                         "OAUTH_FINGERPRINT_PROFILE": automation.fingerprint_json,

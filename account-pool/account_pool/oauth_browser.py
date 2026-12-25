@@ -98,7 +98,6 @@ class OAuthBrowserAutomation(BaseModel):
     human_timeout_seconds: int = Field(default=300, ge=30, le=300)
     login_script_package: str | None = Field(default=None, max_length=120_000, repr=False)
     purpose: Literal["oauth", "email_rebind"] = "oauth"
-    supplier: Literal["openai_codex", "google_antigravity"] = "openai_codex"
 
 
 class OAuthBrowserSessionRepository(Protocol):

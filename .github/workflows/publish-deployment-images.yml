@@ -240,7 +240,6 @@ jobs:
             account-pool/browser-worker/automation/core.test.mjs \
             account-pool/browser-worker/automation/control.test.mjs \
             account-pool/browser-worker/automation/login.test.mjs \
-            account-pool/browser-worker/automation/login_antigravity.test.mjs \
             account-pool/browser-worker/automation/login_script.test.mjs \
             account-pool/browser-worker/automation/rebinding.test.mjs
       - name: Install and verify quota settings UI

@@ -34,8 +34,6 @@ BROWSER_LOCALE_BY_COUNTRY: Final = MappingProxyType({
     "UA": "uk-UA",
 })
 BrowserOS = Literal["linux", "windows", "macos"]
-AutomationSupplier = Literal["openai_codex", "google_antigravity"]
-AUTOMATION_SUPPLIERS: Final = frozenset({"openai_codex", "google_antigravity"})
 Stage = Literal[
     "queued",
     "starting",
@@ -104,7 +102,6 @@ class AutomationDraft(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     name: str = Field(min_length=1, max_length=80, pattern=r".*\S.*")
     proxy_profile_id: str = Field(min_length=1, max_length=120)
-    supplier: AutomationSupplier = "openai_codex"
 
 
 class JobInput(BaseModel):
@@ -122,7 +119,6 @@ class JobView(BaseModel):
     id: UUID
     environment_id: UUID
     profile_id: UUID
-    supplier: AutomationSupplier = "openai_codex"
     stage: Stage = "queued"
     message: str = "等待开启自动化后串行执行"
     proxy_profile_id: str

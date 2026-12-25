@@ -16,7 +16,6 @@ from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.management_endpoints.account_pool_automation_models import (
     AutomationScreen,
-    AutomationSupplier,
     AutomationView,
     JobAction,
     JobInput,
@@ -37,7 +36,6 @@ T = TypeVar("T")
 _OPERATOR_ERRORS: Final = MappingProxyType({
     "凭据正在验收，无需重新登录；可取消任务或结束后仅重试验收": "verification_in_progress",
     "请选择一条 email----password----TOTPBase32 登录资料，不接收多账号混合记录": "invalid_credentials",
-    "请选择一条 email----password 或 email----password----TOTPBase32 登录资料，不接收多账号混合记录": "invalid_credentials",
     "浏览器镜像自检失败；检查镜像、显示服务和预装资源，不会启动账号登录": "image_check_failed",
     "请先配置按 digest 固定的服务端浏览器镜像": "image_not_configured",
     "新镜像必须先通过自检才能开启自动化": "image_not_checked",
@@ -88,9 +86,7 @@ _OPERATOR_ERRORS: Final = MappingProxyType({
     "任务标识已被其他输入使用": "operation_rejected",
     "新卡片操作标识已占用": "operation_rejected",
     "请选择已有的空白 Codex 卡片": "operation_rejected",
-    "请选择已有的空白 Codex 或 Antigravity 卡片": "operation_rejected",
     "仅支持 Codex 浏览器 OAuth": "operation_rejected",
-    "仅支持 Codex 或 Antigravity 浏览器 OAuth": "operation_rejected",
     "原指纹还有未停止或未清理的任务": "operation_rejected",
     "卡片状态不允许重新授权": "operation_rejected",
     "换绑任务归属不一致": "operation_rejected",
@@ -189,22 +185,15 @@ def create_automation_router(
     async def self_check() -> AutomationView:
         return await call("POST", "/self-check", TypeAdapter(AutomationView))
 
-    async def login_script(supplier: AutomationSupplier = "openai_codex") -> LoginScriptStatus:
-        path: Final = "/login-script" if supplier == "openai_codex" else f"/login-script?supplier={supplier}"
-        return await call("GET", path, TypeAdapter(LoginScriptStatus))
+    async def login_script() -> LoginScriptStatus:
+        return await call("GET", "/login-script", TypeAdapter(LoginScriptStatus))
 
     async def update_login_script(request: LoginScriptUpdate) -> LoginScriptStatus:
         package: Final = request.package
-        base_payload: Final = MappingProxyType({
+        body: Final = json.dumps({
             "publisher_key": request.publisher_key.get_secret_value(),
             "package": package.model_dump(mode="json") if package else None,
-        })
-        payload: Final = (
-            base_payload
-            if request.supplier == "openai_codex"
-            else MappingProxyType({**base_payload, "supplier": request.supplier})
-        )
-        body: Final = json.dumps(dict(payload)).encode()  # mutable-ok: json.dumps requires a plain dict
+        }).encode()
         return await call("PUT", "/login-script", TypeAdapter(LoginScriptStatus), body)
 
     async def settings(request: SettingsUpdate) -> AutomationView:

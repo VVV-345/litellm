@@ -40,19 +40,6 @@ test("untrusted authorization cannot receive credentials", () => {
   }
 });
 
-test("server-generated Antigravity authorization validates Google origin and oauth-callback", () => {
-  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  url.searchParams.set("state", "antigravity-state-0123456789");
-  url.searchParams.set("redirect_uri", "http://127.0.0.1:51121/oauth-callback");
-  const result = validateAuthorization(url.href, "google_antigravity");
-  assert.equal(result.callback.href, "http://127.0.0.1:51121/oauth-callback");
-  assert.equal(result.url.searchParams.get("state"), "antigravity-state-0123456789");
-
-  assert.throws(() => validateAuthorization(valid().href, "google_antigravity"), /url/);
-  assert.throws(() => validateAuthorization(url.href, "openai_codex"), /url/);
-  assert.throws(() => validateAuthorization(url.href, "unknown_supplier"), /url/);
-});
-
 test("slow authorization navigation waits only for commit so a challenge page cannot block startup", async () => {
   const events = [];
   let calls = 0;
