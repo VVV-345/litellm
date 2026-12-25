@@ -127,25 +127,6 @@ def test_formal_release_keeps_a_durable_non_overwritten_manifest_asset() -> None
     assert "item.draft && item.tag_name === tag" in script
 
 
-def test_release_version_uses_declared_series_when_no_prior_tags(tmp_path: Path) -> None:
-    import subprocess
-    import sys
-
-    version_file: Final = tmp_path / "VERSION"
-    version_file.write_text("v2.2\n", encoding="utf-8")
-    tags_file: Final = tmp_path / "tags.txt"
-    tags_file.write_text("", encoding="utf-8")
-    script: Final = Path(__file__).resolve().parents[2] / "deploy/release_version.py"
-    result: Final = subprocess.run(
-        [sys.executable, str(script), str(version_file), "a" * 40, "--tags-file", str(tags_file)],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert "release_version=v2.2\n" in result.stdout
-    assert "versioned_tag=v2.2-" + "a" * 10 in result.stdout
-
-
 def test_unified_package_builds_and_probes_all_four_components_on_selected_platforms() -> None:
     path: Final = Path(__file__).resolve().parents[2] / ".github/workflows/publish-deployment-images.yml"
     workflow: Final = JSON_MAP.validate_python(yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader))

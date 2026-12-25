@@ -5371,15 +5371,23 @@ async def test_configuration_keeps_access_only_probe_available_without_making_ca
 @pytest.mark.asyncio
 @pytest.mark.parametrize("base", ("https://open.bigmodel.cn/api/paas/v4", "https://api.z.ai/api/paas/v4"))
 async def test_glm_standard_create_reuses_encrypted_credentials_and_manual_models(tmp_path, base):
+    from urllib.parse import urlsplit
+
     from account_pool.channels.openai_compatible import OpenAICompatibleChannel
     from account_pool.domain import OpenAICompatibleCreateRequest
     from account_pool.secrets import StateCipher
+
+    parsed_base = urlsplit(base)
 
     async def resolver(host, port):
         return ("93.184.216.34",)
 
     def upstream(request):
-        assert str(request.url) == base + "/models"
+        assert request.url.scheme == parsed_base.scheme
+        assert request.url.host == "93.184.216.34"
+        assert request.url.path == parsed_base.path + "/models"
+        assert request.headers["host"] == parsed_base.netloc
+        assert request.extensions.get("sni_hostname") == parsed_base.hostname
         return httpx.Response(404, json={"error": "model discovery unavailable"})
 
     secrets = EnvironmentSecretDeriver("s" * 32)
