@@ -76,7 +76,7 @@ export function FeedbackDetailDialog({ accessToken, initialIssue, onClose }: {
       link.href = url;
       link.download = filename;
       link.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (failure) {
       setError(extractProxyErrorMessage(failure));
     }

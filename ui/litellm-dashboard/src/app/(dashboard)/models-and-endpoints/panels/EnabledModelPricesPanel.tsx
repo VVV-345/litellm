@@ -5,14 +5,21 @@ import { useTranslation } from "react-i18next";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAccountPoolQuery } from "@/features/account-pool/hooks/useAccountPoolQuery";
 import { useAccountPoolReferencePrices } from "@/features/account-pool/hooks/useAccountPoolReferencePrices";
+import { canManageAccountPool } from "@/features/account-pool/utils/AccountPoolPermissions";
 import useAuthorized from "../../hooks/useAuthorized";
 import { useModelCostMap } from "../../hooks/models/useModelCostMap";
 import { enabledModelPrices } from "../utils/enabledModelPrices";
 import { modelPriceCatalog } from "../utils/modelPriceCatalog";
 
 export default function EnabledModelPricesPanel() {
+  const { accessToken, userRole, isViewOnly } = useAuthorized();
+  const allowed = canManageAccountPool(userRole, Boolean(isViewOnly));
+  if (!allowed || !accessToken) return null;
+  return <EnabledModelPricesContent accessToken={accessToken} />;
+}
+
+function EnabledModelPricesContent({ accessToken }: { accessToken: string }) {
   const { t } = useTranslation();
-  const { accessToken } = useAuthorized();
   const cards = useAccountPoolQuery(accessToken, true, false);
   const { basellmRows } = useAccountPoolReferencePrices(accessToken, true);
   const priceMap = useModelCostMap();

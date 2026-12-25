@@ -159,7 +159,7 @@ export function BindingPanel({
                 anchor.href = url;
                 anchor.download = "mailbox-binding-status.csv";
                 anchor.click();
-                URL.revokeObjectURL(url);
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
               })
             }
           >

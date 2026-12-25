@@ -185,7 +185,7 @@ export function OperationLogsPanel({
       anchor.href = url;
       anchor.download = "operation-logs.ndjson";
       anchor.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
       toast.fromError(error);
     }

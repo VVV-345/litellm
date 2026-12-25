@@ -261,4 +261,19 @@ describe("ModelsAndEndpointsPage", () => {
       expect(queryByRole("tab", { name: /Auto-Routers/ })).not.toBeInTheDocument();
     });
   });
+
+  it("blocks EnabledModelPricesPanel requests and output for view-only admins", async () => {
+    const { default: EnabledModelPricesPanel } = await import("./panels/EnabledModelPricesPanel");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    mockUseAuthorized.mockReturnValue({ ...ADMIN, isViewOnly: true });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <EnabledModelPricesPanel />
+      </QueryClientProvider>,
+    );
+    expect(container).toBeEmptyDOMElement();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

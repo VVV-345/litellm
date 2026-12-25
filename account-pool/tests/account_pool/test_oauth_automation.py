@@ -788,6 +788,7 @@ async def test_runner_records_waiting_phase_once_without_raw_worker_text(memory_
 @pytest.mark.parametrize("verified_worker", [False, True])
 async def test_publish_login_folder_and_attest_before_sending_login(memory_execution, tmp_path, verified_worker):
     from base64 import b64encode
+
     from account_pool.oauth_automation.api import create_automation_router
     from account_pool.oauth_automation.login_scripts import LoginScriptStore
     from account_pool.oauth_automation.models import AutomationSettings
@@ -1085,8 +1086,6 @@ async def test_saved_login_can_be_reauthorized_without_resending_credentials(mem
     renewed = (await service.view()).jobs[-1]
     assert renewed.stage == "completed" and renewed.credentials_saved
     assert renewed.chat_verified and renewed.responses_verified
-    print("healthy=202 no_saved=202:null account_mismatch=409 cooldown=409 duplicate=same_job new_state=true")
-    print("saved_email_password_2fa_reused=true card_id_unchanged=true stage=completed chat=true responses=true")
 
 
 @pytest.mark.asyncio
@@ -1130,9 +1129,9 @@ async def test_history_deletion_does_not_forget_verified_login(memory_execution)
 @pytest.mark.parametrize("failure", ["inference-down", "inference-denied"])
 async def test_only_temporary_model_check_failure_is_advisory(memory_execution, failure, tmp_path):
     from account_pool.channels.cliproxyapi.channel import CLIProxyAPIChannel
-    from test_account_pool import _settings
     from account_pool.domain import OAuthCallback
     from account_pool.oauth_automation.models import AutomationSettings
+    from test_account_pool import _settings
 
     service, card, manager, runner, _, commands, *_ = memory_execution
     await service.self_check()
@@ -1585,6 +1584,7 @@ async def test_worker_terminal_status_preserves_cancel_and_expiry(memory_executi
 @pytest.mark.parametrize("result", ["complete", "truncated", "401", "timeout"])
 async def test_model_budget_retry_requires_explicit_truncation_and_complete_text(memory_execution, mode, result):
     import json
+
     from account_pool.domain import GatewayEnvironment
     _, card, _, runner, _, _, _, _, _ = memory_execution
     endpoint = GatewayEnvironment(id=card.id, routable=True, concurrency_limit=1,
@@ -1669,6 +1669,7 @@ async def test_manual_auth_replacement_recovers_pending_only_after_credential_va
 @pytest.mark.asyncio
 async def test_submit_matches_profile_outside_transaction_and_reports_readiness_error() -> None:
     from contextlib import asynccontextmanager
+
     from account_pool.oauth_automation.models import AutomationDraft, AutomationSettings, JobInput, ProfileInput
 
     card = _record(status=EnvironmentStatus.AWAITING_AUTHORIZATION, auth_file_name=None)
