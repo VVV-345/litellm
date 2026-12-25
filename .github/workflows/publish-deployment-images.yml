@@ -670,15 +670,23 @@ jobs:
               })).data;
             } catch (error) {
               if (error.status !== 404) throw error;
-              release = (await github.rest.repos.createRelease({
+              const drafts = (await github.rest.repos.listReleases({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                tag_name: tag,
-                target_commitish: revision,
-                name: tag,
-                draft: true,
-                body: 'Verified four-component release. See release-manifest.json for pinned image digests and provenance. No server deployment is performed',
+                per_page: 30,
               })).data;
+              release = drafts.find(item => item.draft && item.tag_name === tag);
+              if (!release) {
+                release = (await github.rest.repos.createRelease({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  tag_name: tag,
+                  target_commitish: revision,
+                  name: tag,
+                  draft: true,
+                  body: 'Verified four-component release. See release-manifest.json for pinned image digests and provenance. No server deployment is performed',
+                })).data;
+              }
             }
             if (release.name !== tag || release.tag_name !== tag) {
               throw new Error('Refusing to modify an unrelated GitHub release');

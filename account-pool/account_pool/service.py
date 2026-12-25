@@ -623,11 +623,13 @@ class EnvironmentService:
         return await self._proxy_gateways.add_gateway()
 
     async def remove_proxy_gateway(self, port: int) -> None:
-        records: Final = await self._repository.list()
-        referenced: Final = frozenset(
-            record.proxy_profile_id for record in records if record.proxy_profile_id is not None
-        )
-        await self._proxy_gateways.remove_gateway(port, referenced)
+        gateway_profile_id: Final = self._proxy_gateways.gateway_profile_id(port)
+        async with self._proxy_gateways.profile_operation(gateway_profile_id):
+            records: Final = await self._repository.list()
+            referenced: Final = frozenset(
+                record.proxy_profile_id for record in records if record.proxy_profile_id is not None
+            )
+            await self._proxy_gateways.remove_gateway(port, referenced)
 
     async def list_gateway_environments(self) -> tuple[GatewayEnvironment, ...]:
         records: Final = await self._repository.list()

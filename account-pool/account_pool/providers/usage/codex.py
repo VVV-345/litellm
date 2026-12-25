@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from math import ceil
+from math import ceil, isfinite
 from typing import Final
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
@@ -468,6 +468,23 @@ def _whole_number(value: JsonValue | None) -> int | None:
     return int(parsed) if parsed is not None and parsed.is_integer() else None
 
 
+def _codex_reset_at(
+    value: _CodexWindow,
+    observed_at: datetime,
+) -> datetime | None:
+    if value.reset_at is not None and isfinite(value.reset_at) and value.reset_at >= 0:
+        try:
+            return datetime.fromtimestamp(value.reset_at, tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return None
+    if value.reset_after_seconds is not None and isfinite(value.reset_after_seconds) and value.reset_after_seconds >= 0:
+        try:
+            return observed_at + timedelta(seconds=value.reset_after_seconds)
+        except OverflowError:
+            return None
+    return None
+
+
 def _codex_window(
     name: str,
     value: _CodexWindow,
@@ -475,15 +492,9 @@ def _codex_window(
     fallback_minutes: int,
 ) -> QuotaWindow | None:
     used_percent: Final = value.used_percent
-    if used_percent is None:
+    if used_percent is None or not isfinite(used_percent):
         return None
-    resets_at: Final = (
-        datetime.fromtimestamp(value.reset_at, tz=timezone.utc)
-        if value.reset_at is not None and value.reset_at >= 0
-        else observed_at + timedelta(seconds=value.reset_after_seconds)
-        if value.reset_after_seconds is not None and value.reset_after_seconds >= 0
-        else None
-    )
+    resets_at: Final = _codex_reset_at(value, observed_at)
     window_minutes: Final = (
         max(1, ceil(value.limit_window_seconds / 60))
         if value.limit_window_seconds is not None and value.limit_window_seconds > 0

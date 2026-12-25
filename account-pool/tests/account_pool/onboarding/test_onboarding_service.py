@@ -353,6 +353,7 @@ async def test_sub2api_multi_account_package_expands_and_enforces_batch_limit(tm
 @pytest.mark.parametrize("busy", [False, True])
 async def test_two_factor_pending_card_does_not_use_credentials_before_authorization_completes(tmp_path, monkeypatch, busy):
     import asyncio
+
     from account_pool.domain import ProxyMode
 
     service, repo, environments, _, cli, _ = setup_service(tmp_path)
@@ -1414,3 +1415,54 @@ async def test_onboarding_worker_lock_not_held_during_slow_submit_and_cancels_on
     final_item = (await service.list())[0]
     assert final_item.state == "disabled"
     assert automation.cancelled == [item.card_id]
+
+
+async def test_onboarding_run_once_releases_worker_lock_during_observe(tmp_path, monkeypatch) -> None:
+    _, _, environments, _, _, environment_service = setup_service(tmp_path)
+    lock_held = False
+    observed_while_unlocked: list[bool] = []
+
+    class TrackedOnboarding(MemoryOnboarding):
+        @asynccontextmanager
+        async def worker_lock(self):
+            nonlocal lock_held
+            if lock_held:
+                yield False
+                return
+            lock_held = True
+            try:
+                yield True
+            finally:
+                lock_held = False
+
+    tracked_tasks = TrackedOnboarding()
+    service = OnboardingService(
+        tracked_tasks,
+        environments,
+        environment_service,
+        EnvironmentSecretDeriver("s" * 32),
+    )
+    from account_pool.onboarding.models import OnboardingItem
+    from account_pool.onboarding.repository import StoredOnboarding
+
+    stale_at = utc_now() - timedelta(minutes=2)
+    stale = OnboardingItem(
+        id=uuid4(),
+        job_id=uuid4(),
+        card_id=uuid4(),
+        source="oauth",
+        supplier="openai_codex",
+        label="fixture@example.com",
+        state="awaiting_authorization",
+        message="waiting",
+        created_at=stale_at,
+        updated_at=stale_at,
+    )
+    await tracked_tasks.insert(StoredOnboarding(item=stale, ciphertext="", fingerprints=()))
+
+    async def fake_observe(_row):
+        observed_while_unlocked.append(not lock_held)
+
+    monkeypatch.setattr(service, "_observe", fake_observe)
+    await service.run_once()
+    assert observed_while_unlocked == [True]

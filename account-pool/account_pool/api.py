@@ -6,9 +6,11 @@ import asyncio
 import hmac
 import html
 import json
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import date, datetime
 from typing import Annotated, Final, Literal, TypeVar
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
@@ -713,10 +715,13 @@ def create_router(
     @router.get("/api/environments/{environment_id}/auth-file/download", dependencies=[Depends(require_manager)])
     async def download_auth_file(environment_id: UUID) -> StreamingResponse:
         content, content_type, filename = _unwrap(await service.download_auth_file(environment_id))
+        safe_filename: Final = re.sub(r'[\x00-\x1f\x7f"\\/;]+', "_", filename).strip() or "auth.json"
+        ascii_fallback: Final = safe_filename.encode("ascii", errors="ignore").decode("ascii").strip() or "auth.json"
+        disposition: Final = f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(safe_filename, safe='')}"
         return StreamingResponse(
             iter((content,)),
             media_type=content_type,
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers={"Content-Disposition": disposition},
         )
 
     @router.delete("/api/environments/{environment_id}/auth-file", dependencies=[Depends(require_manager)])

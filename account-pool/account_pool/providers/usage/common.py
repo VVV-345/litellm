@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+from math import isfinite
 from typing import Final, TypeVar
 
 from pydantic import BaseModel, ConfigDict, JsonValue, RootModel, ValidationError
@@ -62,7 +63,7 @@ def _number(value: JsonValue | _MoneyValue | None) -> float | None:
         parsed: Final = float(raw)
     except (TypeError, ValueError):
         return None
-    return parsed if parsed >= 0 else None
+    return parsed if isfinite(parsed) and parsed >= 0 else None
 
 
 def _text(value: JsonValue | None) -> str | None:
@@ -76,6 +77,8 @@ def _datetime_value(value: JsonValue | None) -> datetime | None:
     if value is None or isinstance(value, (bool, list, dict)):
         return None
     if isinstance(value, (int, float)):
+        if not isfinite(value):
+            return None
         seconds: Final = value / 1000 if value > 10_000_000_000 else value
         try:
             return datetime.fromtimestamp(seconds, tz=timezone.utc)
@@ -92,6 +95,8 @@ def _datetime_value(value: JsonValue | None) -> datetime | None:
         except ValueError:
             return None
         return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+    if not isfinite(numeric):
+        return None
     numeric_seconds: Final = numeric / 1000 if numeric > 10_000_000_000 else numeric
     try:
         return datetime.fromtimestamp(numeric_seconds, tz=timezone.utc)

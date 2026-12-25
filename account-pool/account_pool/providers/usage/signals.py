@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 from typing import Final
 
 from account_pool.domain import QuotaSnapshot, QuotaWindow
@@ -63,6 +64,8 @@ def _provider_window(
     try:
         raw_used: Final = float(signals[usage_key])
     except (KeyError, ValueError):
+        return None
+    if not isfinite(raw_used):
         return None
     used: Final = raw_used * 100 if usage_key.endswith("utilization") and raw_used <= 1 else raw_used
     if used < 0 or used > 100:
@@ -131,7 +134,7 @@ def _provider_reset_at(stem: str, signals: Mapping[str, str], observed_at: datet
         return None
     try:
         return datetime.fromtimestamp(int(raw), tz=timezone.utc)
-    except (ValueError, OSError):
+    except (ValueError, OSError, OverflowError):
         if observed_at is None:
             return None
         try:
@@ -155,7 +158,7 @@ def _quota_window(
         minutes: Final = int(minutes_raw)
     except ValueError:
         return None
-    if used < 0 or used > 100 or minutes <= 0:
+    if not isfinite(used) or used < 0 or used > 100 or minutes <= 0:
         return None
     resets_at: Final = _reset_at(namespace, signals, observed_at)
     name: Final = namespace.removeprefix("x-codex-").replace("-", " ").title()
@@ -173,7 +176,7 @@ def _reset_at(namespace: str, signals: Mapping[str, str], observed_at: datetime 
     if reset_epoch is not None:
         try:
             return datetime.fromtimestamp(int(reset_epoch), tz=timezone.utc)
-        except (ValueError, OSError):
+        except (ValueError, OSError, OverflowError):
             return None
     reset_after: Final = signals.get(f"{namespace}-reset-after-seconds")
     if reset_after is None or observed_at is None:

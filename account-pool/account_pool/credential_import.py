@@ -82,7 +82,7 @@ def _looks_like_sub2api(value: dict[str, JsonValue]) -> bool:
     return "credentials" in value or "platform" in value
 
 
-def normalize_auth_file(content: bytes, supplier: str) -> bytes:
+def normalize_auth_file(content: bytes, supplier: str, *, override_proxy: bool = False) -> bytes:
     try:
         value: Final = _JSON.validate_json(content)
     except ValueError:
@@ -91,14 +91,18 @@ def normalize_auth_file(content: bytes, supplier: str) -> bytes:
         accounts: Final = value["accounts"]
         if not isinstance(accounts, list) or len(accounts) != 1:
             raise CredentialConflict("单张卡片只能导入一个账号，多账号文件请使用批量上号")
-        return normalize_auth_file(json.dumps(accounts[0]).encode(), supplier)
+        return normalize_auth_file(json.dumps(accounts[0]).encode(), supplier, override_proxy=override_proxy)
     if isinstance(value, list):
         if len(value) != 1:
             raise CredentialConflict("单张卡片只能导入一个账号，多账号文件请使用批量上号")
-        return normalize_auth_file(json.dumps(value[0]).encode(), supplier)
+        return normalize_auth_file(json.dumps(value[0]).encode(), supplier, override_proxy=override_proxy)
     if not isinstance(value, dict):
         raise CredentialConflict("认证文件必须是 JSON 对象")
     if not _looks_like_sub2api(value):
+        if override_proxy:
+            if "proxy_url" in value:
+                return json.dumps({key: item for key, item in value.items() if key != "proxy_url"}).encode()
+            return content
         _validate_embedded_proxy_url(value)
         return content
     if supplier != "openai_codex" or value.get("platform") != "openai" or value.get("type") != "oauth":
@@ -135,9 +139,14 @@ def normalize_auth_file(content: bytes, supplier: str) -> bytes:
         },
         "account_id": credentials.get("chatgpt_account_id") or credentials.get("account_id"),
         "last_refresh": metadata.get("last_refresh"),
-        **{key: value[key] for key in ("priority", "prefix", "proxy_url", "disabled") if key in value},
+        **{
+            key: value[key]
+            for key in (("priority", "prefix", "disabled") if override_proxy else ("priority", "prefix", "proxy_url", "disabled"))
+            if key in value
+        },
     }
-    _validate_embedded_proxy_url(fields)
+    if not override_proxy:
+        _validate_embedded_proxy_url(fields)
     expires: Final = credentials.get("expires_at") or _access_expiration(credentials.get("access_token"))
     try:
         expiration: Final = (
@@ -153,7 +162,11 @@ def normalize_auth_file(content: bytes, supplier: str) -> bytes:
 
 
 def expand_import_file(
-    entry: OnboardingEntry, supplier: str, file_format: Literal["cpa", "sub2api"] | None = None,
+    entry: OnboardingEntry,
+    supplier: str,
+    file_format: Literal["cpa", "sub2api"] | None = None,
+    *,
+    override_proxy: bool = False,
 ) -> tuple[OnboardingEntry, ...]:
     if any(character in entry.label for character in ("/", "\\", "\x00")):
         raise CredentialConflict("请选择不含路径的文件名")
@@ -179,7 +192,7 @@ def expand_import_file(
             label=entry.label
             if len(items) == 1 and entry.label.lower().endswith(".json")
             else f"import-{index + 1}.json",
-            content=normalize_auth_file(json.dumps(item).encode(), supplier).decode(),
+            content=normalize_auth_file(json.dumps(item).encode(), supplier, override_proxy=override_proxy).decode(),
         )
         for index, item in enumerate(items)
     )

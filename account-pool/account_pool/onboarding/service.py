@@ -78,13 +78,19 @@ class OnboardingPayload(BaseModel):
     manual_oauth_only: bool = False
 
 
-def file_identity(entry: OnboardingEntry, supplier: str, secrets: EnvironmentSecretDeriver) -> tuple[str, ...]:
+def file_identity(
+    entry: OnboardingEntry,
+    supplier: str,
+    secrets: EnvironmentSecretDeriver,
+    *,
+    override_proxy: bool = False,
+) -> tuple[str, ...]:
     if not entry.label.lower().endswith(".json") or any(char in entry.label for char in ("/", "\\", "\x00")):
         raise CredentialConflict("请选择文件名不含路径的 JSON 认证文件")
     if len(entry.content.encode()) > 1024 * 1024:
         raise CredentialConflict("单个文件不得超过 1 MiB")
     try:
-        content: Final = normalize_auth_file(entry.content.encode(), supplier)
+        content: Final = normalize_auth_file(entry.content.encode(), supplier, override_proxy=override_proxy)
         values: Final = TypeAdapter(dict[str, JsonValue]).validate_json(content)
     except ValueError:
         raise CredentialConflict("认证文件必须是 JSON 对象") from None
@@ -102,7 +108,12 @@ def import_entries(request: OnboardingImport) -> tuple[tuple[OnboardingEntry, ..
         try:
             return tuple(
                 (item.model_copy(update={"proxy_profile_id": entry.proxy_profile_id}), None)
-                for item in expand_import_file(entry, request.supplier, request.auth_file_format)
+                for item in expand_import_file(
+                    entry,
+                    request.supplier,
+                    request.auth_file_format,
+                    override_proxy=bool(entry.proxy_profile_id or request.proxy_profile_id),
+                )
             )
         except CredentialConflict as error:
             return ((entry, str(error)),)
@@ -175,7 +186,12 @@ class OnboardingService:
             if not (entry.proxy_profile_id or request.proxy_profile_id) or entry.content:
                 raise CredentialConflict("2FA 登录资料必须选择 OAuth 出站代理，且不能混入认证 Token")
         elif request.source == "auth_file":
-            return file_identity(entry, request.supplier, self._secrets)
+            return file_identity(
+                entry,
+                request.supplier,
+                self._secrets,
+                override_proxy=bool(entry.proxy_profile_id or request.proxy_profile_id),
+            )
         elif entry.content or not entry.mailbox_password:
             raise CredentialConflict("OAuth 账号需要邮箱密码，不接受认证 JSON 内容")
         if entry.label.count("@") != 1 or any(char.isspace() for char in entry.label):
@@ -978,19 +994,27 @@ class OnboardingService:
 
     async def run_once(self) -> None:
         selected: StoredOnboarding | None = None
+        due_refresh: tuple[StoredOnboarding, ...] = ()
         async with self.repository.worker_lock() as acquired:
             if not acquired:
                 return
             rows: Final = await self.repository.list()
-            for row in rows:
-                if row.item.source == "auth_file" and row.item.state == "ready":
-                    continue
-                if row.item.state in ("awaiting_authorization", "ready", "cooling_down"):
-                    if row.item.updated_at < utc_now() - timedelta(seconds=30):
-                        try:
-                            await self._observe(row)
-                        except Exception:
-                            _LOGGER.warning("Onboarding card refresh failed: %s", row.item.card_id)
+            cutoff: Final = utc_now() - timedelta(seconds=30)
+            due_refresh = tuple(  # rebind-ok: snapshot rows before releasing worker lock for network fanout
+                row
+                for row in rows
+                if not (row.item.source == "auth_file" and row.item.state == "ready")
+                and row.item.state in ("awaiting_authorization", "ready", "cooling_down")
+                and row.item.updated_at < cutoff
+            )
+        for row in due_refresh:
+            try:
+                await self._observe(row)
+            except Exception:
+                _LOGGER.warning("Onboarding card refresh failed: %s", row.item.card_id)
+        async with self.repository.worker_lock() as acquired:
+            if not acquired:
+                return
             current: Final = await self.repository.list()
             for target in await self.repository.targets():
                 view: Final = target_view(target, tuple(row.item for row in current))

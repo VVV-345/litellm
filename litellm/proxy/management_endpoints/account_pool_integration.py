@@ -502,26 +502,33 @@ async def register_card_key(key: str, request: Request | None = None, status: Ca
         raise HTTPException(503, "Virtual key registration unavailable")
     from litellm.proxy.management_endpoints.account_pool_gateway import http_client
 
-    async with http_client() as client:
-        card_response: Final = await client.get(
-            os.getenv("ACCOUNT_POOL_MANAGER_URL", "http://account-pool:8091").rstrip("/")
-            + f"/api/environments/{scope.card_id}",
-            headers=MappingProxyType({"Authorization": "Bearer " + signing_key().decode()}),
-        )
-        card_response.raise_for_status()
-        card_name: Final = CardName.model_validate_json(card_response.content).name
+    try:
+        async with http_client() as client:
+            card_response: Final = await client.get(
+                os.getenv("ACCOUNT_POOL_MANAGER_URL", "http://account-pool:8091").rstrip("/")
+                + f"/api/environments/{scope.card_id}",
+                headers=MappingProxyType({"Authorization": "Bearer " + signing_key().decode()}),
+            )
+            card_response.raise_for_status()
+            card_name: Final = CardName.model_validate_json(card_response.content).name
+    except httpx.HTTPError as error:
+        raise HTTPException(502, "Account pool manager unavailable") from error
     scope_metadata: Final[ScopeMetadata] = {
         "account_pool_card_id": str(scope.card_id),
         "account_pool_binding_id": str(scope.binding_id),
     }
-    await create_key(
-        request_type="key",
-        table_name="key",
-        token=key,
-        key_alias=f"号池 {card_name}",
-        metadata=scope_metadata,
-        allowed_routes=CARD_ROUTES,
-    )
+    try:
+        await create_key(
+            request_type="key",
+            table_name="key",
+            token=key,
+            key_alias=f"号池 {card_name}",
+            metadata=scope_metadata,
+            allowed_routes=CARD_ROUTES,
+        )
+    except Exception:
+        if await repository.find_by_id(hashed) is None:
+            raise
     if await deleted_table.find_first(where=key_filter) is not None:
         blocked: Final[BlockedKey] = {"blocked": True}
         await repository.update(hashed, blocked, id_field="token")

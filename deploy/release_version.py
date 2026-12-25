@@ -45,7 +45,7 @@ def main() -> int:
     )
     major, minor, patch = max((version_parts(version), *(version_parts(value) for value, _ in successful)))
     # 显式提升 VERSION 系列时先发布该版本；成功后才从标签递增补丁号。
-    requested_series: Final = bool(successful) and version_parts(version) > max(
+    requested_series: Final = not successful or version_parts(version) > max(
         version_parts(value) for value, _ in successful
     )
     next_version: Final = existing or (

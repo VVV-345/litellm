@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from math import ceil
+from math import ceil, isfinite
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -258,7 +258,7 @@ def _nonnegative_float(value: float | str | None) -> float | None:
         parsed: Final = float(value)
     except (TypeError, ValueError):
         return None
-    return parsed if parsed >= 0 else None
+    return parsed if isfinite(parsed) and parsed >= 0 else None
 
 
 def _antigravity_summary_quotas(body: str | None, observed_at: datetime) -> tuple[ModelQuotaSnapshot, ...]:

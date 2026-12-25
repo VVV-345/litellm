@@ -507,6 +507,71 @@ async def test_legacy_key_registration_preserves_plaintext_but_stores_named_card
 
 
 @pytest.mark.asyncio
+async def test_register_card_key_maps_manager_error_to_502_and_handles_concurrent_duplicate(signing_secret):
+    from fastapi import HTTPException
+
+    scope = CardScope(account_pool_card_id=uuid4(), account_pool_binding_id=uuid4())
+    tombstones = SimpleNamespace(table=SimpleNamespace(find_first=AsyncMock(return_value=None)))
+    offline_repository = SimpleNamespace(find_by_id=AsyncMock(return_value=None))
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", object()),
+        patch(
+            "litellm.proxy.management_endpoints.account_pool_integration.resolve_card_key",
+            AsyncMock(return_value=scope),
+        ),
+        patch(
+            "litellm.proxy.management_endpoints.account_pool_integration.VerificationTokenRepository",
+            return_value=offline_repository,
+        ),
+        patch(
+            "litellm.proxy.management_endpoints.account_pool_integration.DeletedVerificationTokenRepository",
+            return_value=tombstones,
+        ),
+        patch(
+            "litellm.proxy.management_endpoints.account_pool_gateway.http_client",
+            lambda: httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda request: (_ for _ in ()).throw(httpx.ConnectError("down", request=request)))
+            ),
+        ),
+        patch(
+            "litellm.proxy.management_endpoints.key_management_endpoints.generate_key_helper_fn", new_callable=AsyncMock
+        ),
+    ):
+        with pytest.raises(HTTPException) as failure:
+            await register_card_key("sk-cpk_offline")
+    assert failure.value.status_code == 502
+
+    dup_repository = SimpleNamespace(find_by_id=AsyncMock(side_effect=[None, SimpleNamespace(token="existing")]))
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", object()),
+        patch(
+            "litellm.proxy.management_endpoints.account_pool_integration.resolve_card_key",
+            AsyncMock(return_value=scope),
+        ),
+        patch(
+            "litellm.proxy.management_endpoints.account_pool_integration.VerificationTokenRepository",
+            return_value=dup_repository,
+        ),
+        patch(
+            "litellm.proxy.management_endpoints.account_pool_integration.DeletedVerificationTokenRepository",
+            return_value=tombstones,
+        ),
+        patch(
+            "litellm.proxy.management_endpoints.account_pool_gateway.http_client",
+            lambda: httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"name": "并发卡片"}))
+            ),
+        ),
+        patch(
+            "litellm.proxy.management_endpoints.key_management_endpoints.generate_key_helper_fn",
+            AsyncMock(side_effect=RuntimeError("unique constraint")),
+        ),
+    ):
+        await register_card_key("sk-cpk_race")
+    assert dup_repository.find_by_id.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_revocation_blocks_matching_virtual_key_and_invalidates_auth_cache():
     from litellm.proxy.management_endpoints.account_pool_integration import block_card_keys
 

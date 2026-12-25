@@ -629,3 +629,50 @@ def test_unsafe_current_recovery_manager_blocks_deployment_before_any_mutation(s
     assert runtime.running == CURRENT
     assert runtime.events == ()
     assert database.events == []
+
+
+def test_docker_database_restore_terminates_all_target_db_sessions_before_pg_restore(tmp_path: Path) -> None:
+    from account_pool.release_database import DatabaseTarget, DockerReleaseDatabase
+    from account_pool.release_models import DatabaseDump, DatabaseSnapshot
+    from account_pool.release_store import file_hash
+
+    calls: list[tuple[str, ...]] = []
+    transferred: list[tuple[str, ...]] = []
+
+    class FakeRuntime:
+        def run(self, *args: str) -> bytes:
+            calls.append(args)
+            return b""
+
+    files = []
+    for service, db_name in (("db", "litellm"), ("account-pool-db", "account_pool")):
+        name = f"database-{'a' * 32}-{service}.dump"
+        path = tmp_path / name
+        path.write_bytes(b"dump")
+        files.append(
+            DatabaseDump(
+                service=service,
+                database=db_name,
+                major=16,
+                filename=name,
+                sha256=file_hash(path),
+                size=path.stat().st_size,
+            )
+        )
+    snapshot = DatabaseSnapshot(id="a" * 32, version_id="b" * 24, created_at=1000, files=tuple(files))
+
+    def transfer(args: tuple[str, ...], _path: Path, *, exporting: bool) -> None:
+        assert not exporting
+        transferred.append(args)
+
+    db = DockerReleaseDatabase(FakeRuntime(), transfer=transfer)
+    db.targets = lambda: (
+        DatabaseTarget(service="db", container="c1" * 6, database="litellm", major=16),
+        DatabaseTarget(service="account-pool-db", container="c2" * 6, database="account_pool", major=16),
+    )
+    db.restore(tmp_path, snapshot)
+    terminate_calls = [call for call in calls if "pg_terminate_backend" in " ".join(call)]
+    assert len(terminate_calls) == 2
+    assert all("application_name = 'litellm-release-worker'" not in " ".join(call) for call in terminate_calls)
+    assert all("datname = :'target_db'" in " ".join(call) for call in terminate_calls)
+    assert len(transferred) == 4

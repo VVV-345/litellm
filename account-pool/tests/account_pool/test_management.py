@@ -361,6 +361,26 @@ def test_manager_auth_and_single_disclosure(management) -> None:
     assert client.post(f"/api/cards/{uuid4()}/key").status_code == 404
 
 
+def test_download_auth_file_sanitizes_content_disposition_and_adds_rfc5987(management, monkeypatch) -> None:
+    from account_pool.shared.result import Success
+
+    client, record, _keys, _logs, service = management
+
+    async def fake_download(_environment_id):
+        return Success((b"{}", "application/json", 'bad";name\\测试\r\n.json'))
+
+    monkeypatch.setattr(service, "download_auth_file", fake_download)
+    response: Final = client.get(
+        f"/api/environments/{record.id}/auth-file/download",
+        headers={"Authorization": "Bearer " + "m" * 32},
+    )
+    assert response.status_code == 200
+    header: Final = response.headers["content-disposition"]
+    assert "\r" not in header and "\n" not in header
+    assert 'filename="bad_name__.json"' in header
+    assert "filename*=UTF-8''bad_name_%E6%B5%8B%E8%AF%95_.json" in header
+
+
 @pytest.mark.asyncio
 async def test_manager_log_cleanup_respects_age_boundary_and_excludes_model_events() -> None:
     from account_pool.management_repository import PostgresErrorLogRepository, initialize_management_schema

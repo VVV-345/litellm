@@ -923,6 +923,33 @@ def test_routing_quota_filters_feature_only_windows() -> None:
     assert "Extra usage" in tuple(w.name for w in routing_quota(claude_extra_enabled).windows)
 
 
+def test_usage_parsers_reject_non_finite_values_and_overflow_timestamps() -> None:
+    from account_pool.providers.usage.antigravity import _nonnegative_float
+    from account_pool.providers.usage.codex import _codex_window, _CodexWindow
+    from account_pool.providers.usage.common import _datetime_value, _number
+    from account_pool.providers.usage.signals import _provider_window, _quota_window
+
+    now: Final = utc_now()
+    assert _number("nan") is None
+    assert _number("inf") is None
+    assert _nonnegative_float(float("nan")) is None
+    assert _nonnegative_float(float("inf")) is None
+    assert _datetime_value(1e30) is None
+    assert _datetime_value(float("inf")) is None
+    assert _codex_window("5h", _CodexWindow(used_percent=float("nan")), now, 300) is None
+    overflow_window: Final = _codex_window("5h", _CodexWindow(used_percent=10, reset_at=10**20), now, 300)
+    assert overflow_window is not None and overflow_window.resets_at is None
+    assert _provider_window("x-codex-primary-used-percent", {"x-codex-primary-used-percent": "nan"}, now) is None
+    assert (
+        _quota_window(
+            "x-codex-primary",
+            {"x-codex-primary-used-percent": "inf", "x-codex-primary-window-minutes": "300"},
+            now,
+        )
+        is None
+    )
+
+
 def test_partial_refresh_retains_unexpired_exhausted_windows_and_preserves_provider_timestamp() -> None:
     from account_pool.channels.cliproxyapi.quota_state import _merge_quota_snapshots
     from account_pool.domain import QuotaWindow

@@ -262,11 +262,22 @@ class DockerReleaseDatabase:
         for item in snapshot.files:
             self._validate_restore(targets[item.service], directory / item.filename)
         for item in snapshot.files:
+            target: Final = targets[item.service]
+            self.runtime.run(
+                "exec",
+                target.container,
+                "sh",
+                "-ec",
+                'printf "%s\\n" "$2" | psql -X -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -v target_db="$1"',
+                "sh",
+                target.database,
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'target_db' AND pid <> pg_backend_pid()",
+            )
             self.transfer(
                 (
                     "exec",
                     "-i",
-                    targets[item.service].container,
+                    target.container,
                     "sh",
                     "-ec",
                     'export PGAPPNAME=litellm-release-worker; exec pg_restore -U "$POSTGRES_USER" -d postgres --clean --if-exists --create --exit-on-error',

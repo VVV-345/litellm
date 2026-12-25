@@ -9,12 +9,12 @@ def safe_error(error: Exception) -> str:
     message: Final = str(error).strip() or error.__class__.__name__
     without_urls: Final = redact_urls(message)
     without_credentials: Final = re.sub(
-        r"(?i)(bearer\s+|basic\s+|(?:access|refresh|id)?[_-]?token\s*[:=]\s*|(?:api[_-]?key|secret(?:[-_]?key)?|client[_-]?secret|password|code|state|proxy[_-]?url)\s*[:=]\s*)[^\s,;]+",
+        r"(?i)(bearer\s+|basic\s+|(?:access|refresh|id)?[_-]?token\s*[:=]\s*|(?:x-(?:goog-)?api-key|api[_-]?key|secret(?:[-_]?key)?|client[_-]?secret|password|code|state|proxy[_-]?url)\s*[:=]\s*)[^\s,;]+",
         r"\1[redacted]",
         without_urls,
     )
     without_quoted: Final = re.sub(
-        r"(?i)([\"'](?:access_token|refresh_token|id_token|api_key|authorization|cookie|password|secret|code|state)[\"']\s*:\s*)([\"']).*?\2",
+        r"(?i)([\"'](?:access_token|refresh_token|id_token|api_key|x-api-key|x-goog-api-key|client_secret|proxy_url|authorization|cookie|password|secret|code|state)[\"']\s*:\s*)([\"']).*?\2",
         r'\1"[redacted]"',
         without_credentials,
     )
@@ -41,4 +41,4 @@ def redact_urls(message: str) -> str:
         except ValueError:
             return "[redacted-url]"
 
-    return re.sub(r"https?://[^\s\]\[)>,;]+", replace, message)
+    return re.sub(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'\]\[)>,;]+", replace, message)
