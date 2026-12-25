@@ -4,10 +4,15 @@ import {
   currentConversationInput,
   conversationInput,
   conversationOutput,
+  filterCleanBlocks,
+  formatCleanSessionMarkdown,
   requestInstructions,
   requestMessages,
   responseText,
+  summarizeHiddenTools,
+  userPromptSignature,
 } from "./logConversation";
+import type { FullLogRecord } from "./fullLogsApi";
 
 describe("account pool conversations", () => {
   it("keeps every WebSocket response without duplicate terminal frames and reads developer prompts", () => {
@@ -204,4 +209,134 @@ it("keeps the user question and tool call in the current turn after native tool 
   });
   expect(currentConversationInput(input)).toHaveLength(3);
   expect(currentConversationInput(input)[0].blocks[0].text).toBe("question");
+});
+
+describe("logConversation clean helpers", () => {
+  const makeRecord = (id: string, startedAt: string, request: unknown, response: unknown): FullLogRecord =>
+    ({
+      event_id: id,
+      request_id: id,
+      card_id: "card-1",
+      account_id: "acc-1",
+      key_id: "key-1",
+      session_id: "sess-1",
+      started_at: startedAt,
+      finished_at: startedAt,
+      model: "gpt-6.3-astra",
+      requested_model: "gpt-6.3-astra",
+      attempt: 1,
+      transport: "sse",
+      incomplete: false,
+      truncated: false,
+      skip_failed: false,
+      result: {
+        lease_id: id,
+        http_status: 200,
+        response_completed: true,
+        model_cooldown_seconds: 0,
+        retry_after_seconds: 0,
+        cost_source: "unknown",
+        full_log_state: "stored",
+        method: "POST",
+        retryable: false,
+        switched_account: false,
+        stage: "response",
+        spend_sync_state: "synced",
+        endpoint: "/v1/chat/completions",
+        message: "ok",
+        input_tokens: 10,
+        output_tokens: 5,
+        cost_usd: 0.001,
+      },
+      request,
+      response,
+    }) as FullLogRecord;
+
+  const turn1 = makeRecord(
+    "r1",
+    "2026-12-25T10:00:00Z",
+    { messages: [{ role: "user", content: "修复登录问题" }] },
+    {
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: "",
+            tool_calls: [{ id: "c1", function: { name: "read_file", arguments: '{"path":"a.ts"}' } }],
+          },
+        },
+      ],
+    },
+  );
+  const turn2 = makeRecord(
+    "r2",
+    "2026-12-25T10:00:05Z",
+    {
+      messages: [
+        { role: "system", content: "You are a helper" },
+        { role: "user", content: "修复登录问题" },
+        { role: "tool", tool_call_id: "c1", content: "file content" },
+      ],
+    },
+    {
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: "",
+            tool_calls: [{ id: "c2", function: { name: "edit_file", arguments: '{"path":"a.ts"}' } }],
+          },
+        },
+      ],
+    },
+  );
+  const turn3 = makeRecord(
+    "r3",
+    "2026-12-25T10:00:10Z",
+    {
+      messages: [
+        { role: "user", content: "  修复登录问题  " },
+        { role: "tool", tool_call_id: "c2", content: "ok" },
+      ],
+    },
+    {
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            reasoning_content: "internal reasoning",
+            content: "已修复登录问题。",
+          },
+        },
+      ],
+    },
+  );
+
+  it("matches repeated user prompt signatures across tool-loop requests", () => {
+    const sig1 = userPromptSignature(conversationInput(turn1.request));
+    const sig2 = userPromptSignature(conversationInput(turn2.request));
+    const sig3 = userPromptSignature(conversationInput(turn3.request));
+    expect(sig1).toBe("修复登录问题");
+    expect(sig2).toBe(sig1);
+    expect(sig3).toBe(sig1);
+  });
+
+  it("counts hidden tool calls and filters out tool/thinking blocks in clean mode", () => {
+    expect(summarizeHiddenTools(conversationOutput(turn1.response))).toEqual({ count: 1, names: ["read_file"] });
+    expect(summarizeHiddenTools(conversationOutput(turn2.response))).toEqual({ count: 1, names: ["edit_file"] });
+    const turn3Out = conversationOutput(turn3.response);
+    expect(filterCleanBlocks(turn3Out[0].blocks, false).map((b) => b.kind)).toEqual(["text"]);
+    expect(filterCleanBlocks(turn3Out[0].blocks, true).map((b) => b.kind)).toEqual(["text", "thinking"]);
+  });
+
+  it("exports clean session markdown without repeated prompts, system instructions, or tool payloads", () => {
+    const md = formatCleanSessionMarkdown([turn3, turn1, turn2], false);
+    expect(md.match(/### 用户/g)).toHaveLength(1);
+    expect(md).toContain("修复登录问题");
+    expect(md).toContain("已修复登录问题。");
+    expect(md).not.toContain("You are a helper");
+    expect(md).not.toContain("read_file");
+    expect(md).not.toContain("edit_file");
+    expect(md).not.toContain("internal reasoning");
+  });
 });

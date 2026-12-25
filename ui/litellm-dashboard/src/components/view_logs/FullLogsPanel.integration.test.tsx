@@ -405,4 +405,75 @@ describe("FullLogsPanel", () => {
     expect(screen.getByText("partial answer")).toBeInTheDocument();
     expect(screen.queryByText(/蒸馏|JSONL/)).not.toBeInTheDocument();
   });
+
+  it("deduplicates repeated user prompts and hides tool-loop noise in clean mode until switched to full trace", async () => {
+    const user = userEvent.setup();
+    const baseTurn = {
+      ...log,
+      incomplete: false,
+      result: { ...log.result, http_status: 200, cost_usd: 0.002 },
+    };
+    const r1 = {
+      ...baseTurn,
+      event_id: "t1",
+      request_id: "t1",
+      started_at: "2026-09-16T12:00:00Z",
+      request: { messages: [{ role: "user", content: "修复鉴权问题" }] },
+      response: {
+        choices: [
+          {
+            message: {
+              role: "assistant",
+              content: "",
+              tool_calls: [{ id: "c1", function: { name: "read_file", arguments: '{"path":"auth.ts"}' } }],
+            },
+          },
+        ],
+      },
+    };
+    const r2 = {
+      ...baseTurn,
+      event_id: "t2",
+      request_id: "t2",
+      started_at: "2026-09-16T12:00:05Z",
+      request: {
+        messages: [
+          { role: "user", content: "修复鉴权问题" },
+          { role: "tool", tool_call_id: "c1", content: "secret file content" },
+        ],
+      },
+      response: {
+        choices: [{ message: { role: "assistant", content: "已修复鉴权漏洞。" } }],
+      },
+    };
+    vi.mocked(listFullLogs).mockResolvedValue({
+      items: [r1, r2],
+      has_more: false,
+      totals: {
+        requests: 2,
+        attempts: 2,
+        input_tokens: 120,
+        output_tokens: 45,
+        cache_read_input_tokens: 30,
+        cache_creation_input_tokens: 10,
+        cost_usd: 0.004,
+        unknown_cost_attempts: 0,
+      },
+    });
+    vi.mocked(getFullLog).mockImplementation(async (_, id) => (id === "t1" ? r1 : r2));
+
+    mount();
+    await user.click(await screen.findByRole("button", { name: "测试会话" }));
+    expect(await screen.findByText("修复鉴权问题")).toBeInTheDocument();
+    expect(await screen.findByText("已修复鉴权漏洞。")).toBeInTheDocument();
+    expect(screen.getAllByText("修复鉴权问题")).toHaveLength(1);
+    expect(screen.getByText(/已省略 1 次工具调用（read_file）/)).toBeInTheDocument();
+    expect(screen.queryByText(/auth\.ts/)).not.toBeInTheDocument();
+    expect(screen.getByText("总输入 120")).toBeInTheDocument();
+    expect(screen.getByText("总费用 $0.004000")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "完整过程" }));
+    expect(await screen.findAllByText("修复鉴权问题")).toHaveLength(2);
+    expect(screen.getByText(/调用工具 · read_file/)).toBeInTheDocument();
+  });
 });

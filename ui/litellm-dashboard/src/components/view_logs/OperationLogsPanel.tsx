@@ -3,13 +3,13 @@
 import { FullLogDialog } from "./FullLogsPanel";
 import { DataTablePagination } from "@/components/shared/DataTable/DataTablePagination";
 import { ChevronDown, Database, Download, ListFilter, Trash2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { OperationLogDetailSheet } from "./OperationLogDetailSheet";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -82,10 +82,14 @@ export function OperationLogsPanel({
   accessToken,
   environments,
   initialCardId,
+  onOpenFullSession,
+  onOpenRequestLog,
 }: {
   accessToken: string;
   environments: AccountPoolEnvironment[];
   initialCardId?: string;
+  onOpenFullSession?: (sessionId: string) => void;
+  onOpenRequestLog?: (requestId: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -142,6 +146,29 @@ export function OperationLogsPanel({
     retry: false,
   };
   const detail = useQuery(detailQuery);
+  const pageItems = query.data?.items ?? [];
+  const currentIndex = eventId ? pageItems.findIndex((item) => item.event_id === eventId) : -1;
+  const selectAdjacentEvent = (delta: -1 | 1) => {
+    if (currentIndex < 0) return;
+    const nextItem = pageItems[currentIndex + delta];
+    if (nextItem?.event_id) setEventId(nextItem.event_id);
+  };
+  useEffect(() => {
+    if (eventId === null) return;
+    const handleKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (event.key === "j" || event.key === "J") {
+        const nextItem = pageItems[currentIndex + 1];
+        if (nextItem?.event_id) setEventId(nextItem.event_id);
+      } else if (event.key === "k" || event.key === "K") {
+        const prevItem = pageItems[currentIndex - 1];
+        if (prevItem?.event_id) setEventId(prevItem.event_id);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [eventId, currentIndex, pageItems]);
   const stats = useQuery({
     queryKey: ["logs", "stats", accessToken, filters],
     queryFn: () => getOperationStats(accessToken, filters),
@@ -646,143 +673,30 @@ export function OperationLogsPanel({
           </div>
         </details>
       )}
-      <Dialog
+      <OperationLogDetailSheet
         open={eventId !== null}
-        onOpenChange={(open) => {
-          if (!open) setEventId(null);
-        }}
-      >
-        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>{t("accountPool.logs.detail")}</DialogTitle>
-            <DialogDescription>{t("accountPool.logs.chain")}</DialogDescription>
-          </DialogHeader>
-          {detail.isPending && <p>{t("accountPool.management.loading")}</p>}
-          {detail.isError && (
-            <div role="alert">
-              <p>{t("accountPool.logs.loadFailed")}</p>
-              <Button onClick={() => void detail.refetch()}>{t("accountPool.retry")}</Button>
-            </div>
-          )}
-          {detail.data && (
-            <>
-              <div className="flex flex-wrap items-center gap-3">
-                <p className="text-xs text-muted-foreground">
-                  会话：{detail.data.event.session_id ?? "未关联"} · 代理：{detail.data.event.proxy_endpoint ?? "未知"}{" "}
-                  · Usage：
-                  {
-                    (
-                      {
-                        synced: "已同步",
-                        standard: "由 LiteLLM 统一记账",
-                        failed: "同步失败",
-                        pending: "等待同步",
-                        unavailable: "数据库不可用",
-                      } as Record<string, string>
-                    )[detail.data.event.spend_sync_state ?? "pending"]
-                  }
-                </p>
-                {["stored", "truncated"].includes(detail.data.event.full_log_state ?? "disabled") && (
-                  <Button variant="outline" onClick={() => setFullEventId(detail.data.event.event_id ?? null)}>
-                    查看完整日志
-                  </Button>
-                )}
-                {detail.data.event.full_log_state === "failed" && <p role="alert">完整日志保存失败，日常日志已保留</p>}
-              </div>
-              <div className="rounded-xl border bg-muted/20 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="break-words font-mono text-sm font-medium">
-                    {detail.data.event.model ?? t("accountPool.dashboard.unknown")}
-                  </p>
-                  <Badge variant={detail.data.event.final_status === "failed" ? "destructive" : "secondary"}>
-                    {t(`accountPool.logs.results.${detail.data.event.final_status}`)}
-                  </Badge>
-                </div>
-                <p className="mt-2 whitespace-pre-wrap break-words text-sm">{eventMessage(detail.data.event)}</p>
-                <p className="mt-2 text-xs text-muted-foreground">
-                  {formatDateTime(detail.data.event.occurred_at, i18n.language)} · {detail.data.event.method}{" "}
-                  {detail.data.event.endpoint}
-                </p>
-              </div>
-              <OperationLogCost event={detail.data.event} pricing={pricing} />
-              <details className="rounded-xl border">
-                <summary className="cursor-pointer px-4 py-3 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
-                  请求与关联信息
-                </summary>
-                <dl className="grid gap-3 border-t p-4 text-sm sm:grid-cols-2">
-                  {(
-                    [
-                      "card_id",
-                      "environment_id",
-                      "account_id",
-                      "card_key_id",
-                      "request_id",
-                      "upstream_request_id",
-                      "trace_id",
-                      "model",
-                      "reasoning_effort",
-                      "endpoint",
-                      "method",
-                      "http_status",
-                      "upstream_code",
-                      "duration_ms",
-                      "input_tokens",
-                      "output_tokens",
-                      "cache_read_input_tokens",
-                      "cache_creation_input_tokens",
-                      "routing_reason",
-                    ] as const
-                  ).map((field) => (
-                    <div className="min-w-0 space-y-1 rounded-lg border bg-muted/10 p-3" key={field}>
-                      <dt className="text-xs text-muted-foreground">{t(`accountPool.logs.${field}`)}</dt>
-                      <dd className="break-all font-mono text-xs">
-                        {detailFieldValue(detail.data.event, field, {
-                          unavailable: t("accountPool.management.unavailable"),
-                          routeReason: (reason) => t(`accountPool.logs.routingReasons.${reason}`),
-                          reasoning: reasoningLabel,
-                        })}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </details>
-              <h3 className="text-sm font-semibold">{t("accountPool.logs.chain")}</h3>
-              {detail.data.attempts.map((event) => (
-                <article
-                  key={event.event_id}
-                  className={`rounded-xl border border-l-4 p-4 text-sm ${event.final_status === "failed" ? "border-l-destructive bg-destructive/5" : "border-l-blue-500 bg-muted/10"}`}
-                >
-                  <p className="text-xs font-medium text-muted-foreground">
-                    {t("accountPool.logs.attempt", { count: event.attempt })} ·{" "}
-                    {formatDateTime(event.occurred_at, i18n.language)} · {t(`accountPool.logs.stages.${event.stage}`)} ·{" "}
-                    {t(`accountPool.logs.results.${event.final_status}`)}
-                  </p>
-                  <p className="mt-2 whitespace-pre-wrap break-words">{eventMessage(event)}</p>
-                  {event.detail && (
-                    <details className="mt-3 rounded-lg border bg-background">
-                      <summary className="cursor-pointer px-3 py-2 text-xs font-medium">详细记录</summary>
-                      <p className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words border-t p-3 font-mono text-xs leading-5">
-                        {event.detail}
-                      </p>
-                    </details>
-                  )}
-                  <p className="mt-2 text-muted-foreground">
-                    {t("accountPool.logs.retryCount", { count: event.retry_count })} ·{" "}
-                    {t("accountPool.logs.switched_account")}: {t(`accountPool.management.${event.switched_account}`)}
-                  </p>
-                  {event.routing_reason && (
-                    <p className="mt-1 text-muted-foreground">
-                      {t("accountPool.logs.routing_reason")}:{" "}
-                      {t(`accountPool.logs.routingReasons.${event.routing_reason}`)}
-                    </p>
-                  )}
-                </article>
-              ))}
-              {detail.data.has_more && <p>{t("accountPool.logs.moreAttempts")}</p>}
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+        isPending={detail.isPending}
+        isError={detail.isError}
+        data={detail.data}
+        pricing={pricing}
+        canPrev={currentIndex > 0}
+        canNext={currentIndex >= 0 && currentIndex < pageItems.length - 1}
+        eventMessage={eventMessage}
+        detailFieldValue={(event, field) =>
+          detailFieldValue(event, field, {
+            unavailable: t("accountPool.management.unavailable"),
+            routeReason: (reason) => t(`accountPool.logs.routingReasons.${reason}`),
+            reasoning: reasoningLabel,
+          })
+        }
+        onPrev={() => selectAdjacentEvent(-1)}
+        onNext={() => selectAdjacentEvent(1)}
+        onClose={() => setEventId(null)}
+        onRetry={() => void detail.refetch()}
+        onOpenFullLog={(id) => setFullEventId(id)}
+        onOpenFullSession={onOpenFullSession}
+        onOpenRequestLog={onOpenRequestLog}
+      />
       <FullLogDialog accessToken={accessToken} eventId={fullEventId} onClose={() => setFullEventId(null)} />
       <ConfirmActionDialog
         open={clearConfirmOpen}

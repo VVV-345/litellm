@@ -7,6 +7,8 @@ import {
   conversationInput,
   conversationOutput,
   currentConversationInput,
+  filterCleanBlocks,
+  summarizeHiddenTools,
   type ConversationBlock,
   type ConversationMessage,
 } from "./logConversation";
@@ -66,8 +68,16 @@ function BlockItem({ block }: { block: ConversationBlock }) {
   );
 }
 
-function UserBubble({ message }: { message: ConversationMessage }) {
-  const visibleBlocks = message.blocks.filter((block) => !isUnavailableReasoning(block));
+function UserBubble({
+  message,
+  cleanMode = false,
+}: {
+  message: ConversationMessage;
+  cleanMode?: boolean;
+}) {
+  const visibleBlocks = cleanMode
+    ? filterCleanBlocks(message.blocks, false)
+    : message.blocks.filter((block) => !isUnavailableReasoning(block));
   if (visibleBlocks.length === 0) return null;
   return (
     <div className="flex flex-col items-end">
@@ -88,11 +98,25 @@ function UserBubble({ message }: { message: ConversationMessage }) {
   );
 }
 
-function AssistantAnswer({ message, model }: { message: ConversationMessage; model: string }) {
-  const hasReadableContent = message.blocks.some((block) => !isUnavailableReasoning(block));
-  const visibleBlocks = hasReadableContent
-    ? message.blocks.filter((block) => !isUnavailableReasoning(block))
-    : message.blocks;
+function AssistantAnswer({
+  message,
+  model,
+  cleanMode = false,
+  showThinking = false,
+}: {
+  message: ConversationMessage;
+  model: string;
+  cleanMode?: boolean;
+  showThinking?: boolean;
+}) {
+  const visibleBlocks = (() => {
+    if (cleanMode) return filterCleanBlocks(message.blocks, showThinking);
+    const hasReadableContent = message.blocks.some((block) => !isUnavailableReasoning(block));
+    return hasReadableContent
+      ? message.blocks.filter((block) => !isUnavailableReasoning(block))
+      : message.blocks;
+  })();
+  if (visibleBlocks.length === 0) return null;
   return (
     <article className="min-w-0">
       <div className="mb-2 flex items-center gap-2">
@@ -129,25 +153,90 @@ function SecondaryMessage({ message }: { message: ConversationMessage }) {
   );
 }
 
-function MessageTurn({ message, model }: { message: ConversationMessage; model: string }) {
+function MessageTurn({
+  message,
+  model,
+  cleanMode = false,
+  showThinking = false,
+}: {
+  message: ConversationMessage;
+  model: string;
+  cleanMode?: boolean;
+  showThinking?: boolean;
+}) {
   const isToolOnly = message.blocks.length > 0 && message.blocks.every((block) => block.kind === "tool_result");
-  if (message.role === "user" && !isToolOnly) return <UserBubble message={message} />;
-  if (message.role === "assistant") return <AssistantAnswer message={message} model={model} />;
+  if (message.role === "user" && !isToolOnly) return <UserBubble message={message} cleanMode={cleanMode} />;
+  if (message.role === "assistant") {
+    return <AssistantAnswer message={message} model={model} cleanMode={cleanMode} showThinking={showThinking} />;
+  }
+  if (cleanMode) return null;
   return <SecondaryMessage message={message} />;
 }
 
-export function ConversationRecordView({ log }: { log: FullLogRecord }) {
+function downloadTextMarkdown(content: string) {
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `conversation-${new Date().toISOString().replace(/[:.]/g, "-")}.md`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function ConversationRecordView({
+  log,
+  mode = "clean",
+  showThinking = false,
+  deduplicateUserPrompt = false,
+  onOpenRequestLog,
+}: {
+  log: FullLogRecord;
+  mode?: "clean" | "detailed";
+  showThinking?: boolean;
+  deduplicateUserPrompt?: boolean;
+  onOpenRequestLog?: (requestId: string) => void;
+}) {
   const [fullContext, setFullContext] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
+  const [expandedTurn, setExpandedTurn] = useState(false);
+  const effectiveClean = mode === "clean" && !expandedTurn;
   const inputs = useMemo(() => conversationInput(log.request), [log.request]);
   const currentInputs = currentConversationInput(inputs);
   const outputs = useMemo(() => conversationOutput(log.response), [log.response]);
   const isIncomplete = log.incomplete || log.result.http_status >= 400;
+  const hiddenTools = useMemo(() => summarizeHiddenTools(outputs), [outputs]);
+
+  const visibleInputs = useMemo(() => {
+    if (!effectiveClean) return currentInputs;
+    return currentInputs.filter((message) => {
+      if (message.role !== "user") return false;
+      if (deduplicateUserPrompt) return false;
+      return filterCleanBlocks(message.blocks, false).length > 0;
+    });
+  }, [currentInputs, deduplicateUserPrompt, effectiveClean]);
+
+  const visibleOutputs = useMemo(() => {
+    if (!effectiveClean) return outputs;
+    return outputs.filter(
+      (message) => message.role === "assistant" && filterCleanBlocks(message.blocks, showThinking).length > 0,
+    );
+  }, [outputs, effectiveClean, showThinking]);
+
+  const isToolOnlyCollapsedTurn =
+    effectiveClean && !isIncomplete && visibleInputs.length === 0 && visibleOutputs.length === 0 && hiddenTools.count > 0;
 
   const copyDialogue = async () => {
+    const text = effectiveClean
+      ? formatPlainConversation(
+          visibleInputs.map((message) => ({ ...message, blocks: filterCleanBlocks(message.blocks, false) })),
+          visibleOutputs.map((message) => ({ ...message, blocks: filterCleanBlocks(message.blocks, showThinking) })),
+        )
+      : formatPlainConversation(currentInputs, outputs);
     try {
-      await navigator.clipboard.writeText(formatPlainConversation(currentInputs, outputs));
+      await navigator.clipboard.writeText(text);
       setCopied(true);
       toast.success("已复制问答内容");
       setTimeout(() => setCopied(false), 1800);
@@ -156,15 +245,75 @@ export function ConversationRecordView({ log }: { log: FullLogRecord }) {
     }
   };
 
+  const handleSaveMarkdown = () => {
+    if (!effectiveClean) {
+      downloadConversation([log], "markdown");
+      return;
+    }
+    const cleanText = formatPlainConversation(
+      visibleInputs.map((message) => ({ ...message, blocks: filterCleanBlocks(message.blocks, false) })),
+      visibleOutputs.map((message) => ({ ...message, blocks: filterCleanBlocks(message.blocks, showThinking) })),
+    );
+    downloadTextMarkdown(cleanText || "");
+  };
+
+  if (isToolOnlyCollapsedTurn) {
+    const toolSummary = hiddenTools.names.length > 0 ? `（${hiddenTools.names.join("、")}）` : "";
+    return (
+      <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border/70 bg-muted/20 px-3.5 py-2 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <Wrench className="size-3.5 shrink-0" />
+          <span>已省略 {hiddenTools.count} 次工具调用{toolSummary}</span>
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-6 px-2 text-xs"
+          onClick={() => setExpandedTurn(true)}
+        >
+          展开此轮详情
+        </Button>
+      </div>
+    );
+  }
+
+  const showNoAnswerNotice =
+    visibleOutputs.length === 0 && (!effectiveClean || isIncomplete || hiddenTools.count === 0);
+
   return (
-    <div className="mx-auto max-w-3xl min-w-0 space-y-6">
+    <div className="mx-auto max-w-3xl min-w-0 space-y-5">
       <div className="space-y-5">
-        {currentInputs.map((message, index) => (
-          <MessageTurn key={`in-${index}`} message={message} model={log.model} />
+        {visibleInputs.map((message, index) => (
+          <MessageTurn key={`in-${index}`} message={message} model={log.model} cleanMode={effectiveClean} />
         ))}
-        {outputs.length > 0 ? (
-          outputs.map((message, index) => <MessageTurn key={`out-${index}`} message={message} model={log.model} />)
-        ) : (
+        {visibleOutputs.map((message, index) => (
+          <MessageTurn
+            key={`out-${index}`}
+            message={message}
+            model={log.model}
+            cleanMode={effectiveClean}
+            showThinking={showThinking}
+          />
+        ))}
+        {effectiveClean && hiddenTools.count > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pl-9 text-xs text-muted-foreground">
+            <span>
+              已省略 {hiddenTools.count} 次工具调用
+              {hiddenTools.names.length > 0 ? `（${hiddenTools.names.join("、")}）` : ""}
+            </span>
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="h-auto p-0 text-xs"
+              onClick={() => setExpandedTurn(true)}
+            >
+              展开此轮详情
+            </Button>
+          </div>
+        )}
+        {showNoAnswerNotice && (
           <div className="rounded-2xl border border-dashed border-border/80 bg-muted/20 px-5 py-4 text-sm text-muted-foreground">
             未收到可读模型回答，可在下方技术详情中查看原始返回或错误信息
           </div>
@@ -188,6 +337,28 @@ export function ConversationRecordView({ log }: { log: FullLogRecord }) {
           <span>{log.result.cost_usd == null ? "计价未知" : `$${log.result.cost_usd.toFixed(6)}`}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1">
+          {expandedTurn && mode === "clean" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 rounded-full px-2.5 text-xs"
+              onClick={() => setExpandedTurn(false)}
+            >
+              恢复纯净视图
+            </Button>
+          )}
+          {onOpenRequestLog && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 rounded-full px-2.5 text-xs"
+              onClick={() => onOpenRequestLog(log.request_id)}
+            >
+              查看请求日志
+            </Button>
+          )}
           {inputs.length > 0 && (
             <Button
               type="button"
@@ -234,7 +405,7 @@ export function ConversationRecordView({ log }: { log: FullLogRecord }) {
               variant="ghost"
               size="sm"
               className="h-7 rounded-full px-2.5 text-xs"
-              onClick={() => downloadConversation([log], "markdown")}
+              onClick={handleSaveMarkdown}
             >
               <Download className="size-3.5" />
               保存 Markdown

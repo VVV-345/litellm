@@ -9504,7 +9504,22 @@
     "confirmTitle": "清理完整日志",
     "confirmAll": "清理全部完整日志？日常日志不受影响。",
     "confirmDays": "清理 {{days}} 天以前的完整日志？日常日志不受影响。",
-    "confirmRun": "确认清理"
+    "confirmRun": "确认清理",
+    "truncatedBadge": "已截断",
+    "viewMode": "对话视图模式",
+    "cleanMode": "纯净对话",
+    "detailedMode": "完整过程",
+    "showThinking": "显示思考",
+    "orderOldest": "时间正序",
+    "orderNewest": "时间倒序",
+    "exportSession": "导出当前会话",
+    "totalInputTokens": "总输入 {{count}}",
+    "totalOutputTokens": "总输出 {{count}}",
+    "totalCacheRead": "缓存读取 {{count}}",
+    "totalCacheWrite": "缓存写入 {{count}}",
+    "totalCost": "总费用 {{cost}}",
+    "costUnknown": "计价未知",
+    "turnJumpLabel": "轮次导航"
   },
   "trackedProjects": {
     "title": "版本与追踪",

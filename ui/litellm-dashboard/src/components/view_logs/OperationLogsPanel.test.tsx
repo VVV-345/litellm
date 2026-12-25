@@ -377,4 +377,42 @@ describe("OperationLogsPanel", () => {
       expect(listLogs).toHaveBeenLastCalledWith("token", expect.objectContaining({ offset: 0, limit: 100 })),
     );
   });
+
+  it("navigates adjacent events in the drawer, copies JSON, and jumps to the full-log session", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const onOpenFullSession = vi.fn();
+    const first = { ...log, event_id: "evt-1", message: "First event", session_id: "sess-jump" };
+    const second = { ...log, event_id: "evt-2", message: "Second event", session_id: "sess-jump" };
+    listLogs.mockResolvedValue({ items: [first, second], has_more: false, total: 2 });
+    getLog.mockImplementation(async (_, id: string) => {
+      const target = id === "evt-2" ? second : first;
+      return { event: target, attempts: [target], has_more: false };
+    });
+
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <OperationLogsPanel
+          accessToken="token"
+          environments={[]}
+          onOpenFullSession={onOpenFullSession}
+        />
+      </QueryClientProvider>,
+    );
+    await user.click(await screen.findByRole("button", { name: "First event" }));
+    const dialog = screen.getByRole("dialog");
+    expect((await within(dialog).findAllByText("First event")).length).toBeGreaterThanOrEqual(1);
+
+    await user.click(within(dialog).getByRole("button", { name: "复制 JSON" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(writeText.mock.calls[0][0]).event.event_id).toBe("evt-1");
+
+    await user.click(within(dialog).getByRole("button", { name: i18n.t("ui.Next") }));
+    expect((await within(dialog).findAllByText("Second event")).length).toBeGreaterThanOrEqual(1);
+
+    await user.click(within(dialog).getByRole("button", { name: "在完整日志中打开会话" }));
+    expect(onOpenFullSession).toHaveBeenCalledWith("sess-jump");
+  });
 });

@@ -1,5 +1,5 @@
-/** 本文件展示按会话 ID 索引的完整对话记录，进入会话后按页读取正文。 */
-import { useState, type FormEvent } from "react";
+/** 本文件展示按会话 ID 索引的完整对话记录，提供分栏工作台与纯净问答去重视图。 */
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -13,20 +13,24 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmActionDialog } from "@/components/shared/ConfirmActionDialog";
-import CopyButton from "@/components/shared/CopyButton";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/lib/toast";
 import { DataTablePagination } from "@/components/shared/DataTable/DataTablePagination";
 import { ConversationRecordView } from "./ConversationRecordView";
+import { FullLogSessionHeader } from "./FullLogSessionHeader";
+import { downloadConversation } from "./conversationExport";
+import { conversationInput, formatCleanSessionMarkdown, userPromptSignature } from "./logConversation";
 import {
   clearFullLogs,
   fullLogStorage,
   fullLogsQueryOptions,
   fullLogSessionsQueryOptions,
+  type FullLogRecord,
   type FullLogSession,
   getFullLog,
   type FullLogFilters,
@@ -37,6 +41,30 @@ import { getLiveTailRefetchInterval } from "./log_filter_logic";
 import { LogAutoRefresh } from "./LogAutoRefresh";
 
 const formatCount = (value: number | null | undefined) => (value == null ? "0" : value.toLocaleString());
+
+function turnDurationLabel(startedAt: string, finishedAt: string): string {
+  const start = Date.parse(startedAt);
+  const end = Date.parse(finishedAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "-";
+  return `${((end - start) / 1000).toFixed(2)}s`;
+}
+
+function sessionDotClass(item: Pick<FullLogSummary, "incomplete" | "result">): string {
+  if (item.incomplete || item.result.http_status >= 400) return "bg-amber-500";
+  return "bg-emerald-500";
+}
+
+function downloadCleanMarkdownFile(content: string) {
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `session-${new Date().toISOString().replace(/[:.]/g, "-")}.md`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 function groupAttempts(items: FullLogSummary[]) {
   const groups = new Map<string, FullLogSummary[]>();
@@ -49,22 +77,46 @@ function groupAttempts(items: FullLogSummary[]) {
 }
 
 function ConversationTurn({
+  id,
+  turnNumber,
   attempts,
   accessToken,
   cardName,
+  mode,
+  showThinking,
+  deduplicateUserPrompt,
+  onLoaded,
+  onOpenRequestLog,
 }: {
+  id: string;
+  turnNumber: number;
   attempts: FullLogSummary[];
   accessToken: string;
   cardName: (id: string) => string;
+  mode: "clean" | "detailed";
+  showThinking: boolean;
+  deduplicateUserPrompt: boolean;
+  onLoaded: (record: FullLogRecord) => void;
+  onOpenRequestLog?: (requestId: string) => void;
 }) {
   const { t } = useTranslation(undefined, { keyPrefix: "fullLogs" });
   const [showAttempts, setShowAttempts] = useState(false);
   const latest = attempts[attempts.length - 1];
+  const isError = latest.incomplete || latest.result.http_status >= 400;
   return (
-    <section className="min-w-0 space-y-4 py-6 [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+    <section id={id} className="min-w-0 space-y-3 py-5 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5 font-mono font-medium text-foreground">
+          <span aria-hidden="true" className={`size-1.5 rounded-full ${sessionDotClass(latest)}`} />
+          #{turnNumber}
+        </span>
+        <span className={isError ? "font-mono text-amber-700 dark:text-amber-400" : "font-mono"}>
+          HTTP {latest.result.http_status}
+        </span>
+        <span className="font-mono">{turnDurationLabel(latest.started_at, latest.finished_at)}</span>
         <time dateTime={latest.started_at}>{new Date(latest.started_at).toLocaleString()}</time>
         <span>{cardName(latest.card_id)}</span>
+        <span className="truncate font-mono">{latest.model}</span>
         {latest.attempt > 1 && <span>{t("attempt", { attempt: latest.attempt })}</span>}
         {attempts.length > 1 && (
           <Button
@@ -84,15 +136,45 @@ function ConversationTurn({
           <p className="text-xs text-muted-foreground">
             {t("attemptMeta", { attempt: log.attempt, card: cardName(log.card_id), status: log.result.http_status })}
           </p>
-          <FullLogContent accessToken={accessToken} eventId={log.event_id} />
+          <FullLogContent
+            accessToken={accessToken}
+            eventId={log.event_id}
+            mode="detailed"
+            showThinking={showThinking}
+            onOpenRequestLog={onOpenRequestLog}
+          />
         </div>
       ))}
-      <FullLogContent accessToken={accessToken} eventId={latest.event_id} />
+      <FullLogContent
+        accessToken={accessToken}
+        eventId={latest.event_id}
+        mode={mode}
+        showThinking={showThinking}
+        deduplicateUserPrompt={deduplicateUserPrompt}
+        onLoaded={onLoaded}
+        onOpenRequestLog={onOpenRequestLog}
+      />
     </section>
   );
 }
 
-export function FullLogContent({ accessToken, eventId }: { accessToken: string; eventId: string }) {
+export function FullLogContent({
+  accessToken,
+  eventId,
+  mode = "clean",
+  showThinking = false,
+  deduplicateUserPrompt = false,
+  onLoaded,
+  onOpenRequestLog,
+}: {
+  accessToken: string;
+  eventId: string;
+  mode?: "clean" | "detailed";
+  showThinking?: boolean;
+  deduplicateUserPrompt?: boolean;
+  onLoaded?: (record: FullLogRecord) => void;
+  onOpenRequestLog?: (requestId: string) => void;
+}) {
   const { t } = useTranslation(undefined, { keyPrefix: "fullLogs" });
   const query = useQuery({
     queryKey: ["logs", "full-body", accessToken, eventId],
@@ -102,6 +184,9 @@ export function FullLogContent({ accessToken, eventId }: { accessToken: string; 
     structuralSharing: false,
     retry: false,
   });
+  useEffect(() => {
+    if (query.data && onLoaded) onLoaded(query.data);
+  }, [query.data, onLoaded]);
   if (query.isPending) return <p role="status" className="py-4 text-sm text-muted-foreground">{t("loadingBody")}</p>;
   if (query.isError) {
     return (
@@ -111,7 +196,15 @@ export function FullLogContent({ accessToken, eventId }: { accessToken: string; 
       </p>
     );
   }
-  return <ConversationRecordView log={query.data} />;
+  return (
+    <ConversationRecordView
+      log={query.data}
+      mode={mode}
+      showThinking={showThinking}
+      deduplicateUserPrompt={deduplicateUserPrompt}
+      onOpenRequestLog={onOpenRequestLog}
+    />
+  );
 }
 
 export function FullLogDialog({
@@ -146,14 +239,23 @@ export function FullLogsPanel({
   accessToken,
   environments,
   initialCardId,
+  initialSessionId,
+  onSessionChange,
+  onOpenRequestLog,
 }: {
   accessToken: string;
   environments: AccountPoolEnvironment[];
   initialCardId?: string;
+  initialSessionId?: string;
+  onSessionChange?: (sessionId: string | null) => void;
+  onOpenRequestLog?: (requestId: string) => void;
 }) {
   const { t } = useTranslation(undefined, { keyPrefix: "fullLogs" });
-  const [filters, setFilters] = useState<FullLogFilters>({ card_id: initialCardId });
-  const [session, setSession] = useState("");
+  const [filters, setFilters] = useState<FullLogFilters>({
+    card_id: initialCardId,
+    ...(initialSessionId ? { session_id: initialSessionId } : {}),
+  });
+  const [session, setSession] = useState(initialSessionId ?? "");
   const [model, setModel] = useState("");
   const [requestId, setRequestId] = useState("");
   const [resultFilter, setResultFilter] = useState("all");
@@ -163,12 +265,26 @@ export function FullLogsPanel({
   const [days, setDays] = useState("30");
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [selected, setSelected] = useState<FullLogSession | null>(null);
+  const [selectedState, setSelectedState] = useState<FullLogSession | null>(null);
+  const [dismissedInitialSession, setDismissedInitialSession] = useState<string | null>(null);
   const [detailOffset, setDetailOffset] = useState(0);
   const [detailSize, setDetailSize] = useState(5);
+  const [viewMode, setViewMode] = useState<"clean" | "detailed">("clean");
+  const [showThinking, setShowThinking] = useState(false);
+  const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
+  const [loadedRecords, setLoadedRecords] = useState<Record<string, FullLogRecord>>({});
+  const [autoRefresh, setAutoRefresh] = useState(true);
+
+  const sessionsQuery = useQuery({
+    ...fullLogSessionsQueryOptions(accessToken, filters, getLiveTailRefetchInterval(autoRefresh && !selectedState && !filters.occurred_to && (filters.offset ?? 0) === 0, 0)),
+  });
+  const selected =
+    selectedState ??
+    (initialSessionId && dismissedInitialSession !== initialSessionId
+      ? sessionsQuery.data?.items.find((item) => item.session_id === initialSessionId) ?? null
+      : null);
   const pageSize = selected ? detailSize : filters.limit ?? 50;
   const offset = selected ? detailOffset : filters.offset ?? 0;
-  const [autoRefresh, setAutoRefresh] = useState(true);
   const refreshPaused = offset > 0 || selected !== null || Boolean(filters.occurred_to);
   const refreshInterval = getLiveTailRefetchInterval(autoRefresh && !refreshPaused, 0);
 
@@ -187,7 +303,10 @@ export function FullLogsPanel({
   );
 
   const resetFilters = () => {
-    setSelected(null);
+    setSelectedState(null);
+    setDismissedInitialSession(initialSessionId ?? null);
+    setLoadedRecords({});
+    onSessionChange?.(null);
     setFilters({ card_id: initialCardId });
     setSession("");
     setModel("");
@@ -207,10 +326,6 @@ export function FullLogsPanel({
     limit: detailSize,
   };
 
-  const sessionsQuery = useQuery({
-    ...fullLogSessionsQueryOptions(accessToken, filters, refreshInterval),
-    enabled: selected === null,
-  });
   const recordsQuery = useQuery({
     ...fullLogsQueryOptions(accessToken, detailFilters),
     enabled: selected !== null,
@@ -225,6 +340,10 @@ export function FullLogsPanel({
     refetchIntervalInBackground: false,
   });
 
+  const handleRecordLoaded = useCallback((record: FullLogRecord) => {
+    setLoadedRecords((current) => (current[record.event_id] === record ? current : { ...current, [record.event_id]: record }));
+  }, []);
+
   const searchSession = (event: FormEvent) => {
     event.preventDefault();
     if (
@@ -235,7 +354,10 @@ export function FullLogsPanel({
       toast.error("请检查开始和结束时间");
       return;
     }
-    setSelected(null);
+    setSelectedState(null);
+    setDismissedInitialSession(initialSessionId ?? null);
+    setLoadedRecords({});
+    onSessionChange?.(null);
     setFilters({
       ...filters,
       key_id: session.trim() === filters.session_id ? filters.key_id : undefined,
@@ -250,8 +372,129 @@ export function FullLogsPanel({
   };
 
   const openSession = (log: FullLogSession) => {
-    setSelected(log);
+    setSelectedState(log);
     setDetailOffset(0);
+    setLoadedRecords({});
+    onSessionChange?.(log.session_id ?? null);
+  };
+
+  const closeSession = () => {
+    setSelectedState(null);
+    setDismissedInitialSession(initialSessionId ?? null);
+    setLoadedRecords({});
+    onSessionChange?.(null);
+  };
+
+  const groupedTurns = useMemo(() => {
+    const groups = groupAttempts(recordsQuery.data?.items ?? []);
+    const ordered = [...groups].sort(
+      (left, right) =>
+        Date.parse(left[left.length - 1].started_at) - Date.parse(right[right.length - 1].started_at),
+    );
+    const dedupMap = new Map<string, boolean>();
+    let previousSignature: string | null = null;
+    for (const attempts of ordered) {
+      const latest = attempts[attempts.length - 1];
+      const loaded = loadedRecords[latest.event_id];
+      if (!loaded) {
+        dedupMap.set(latest.event_id, false);
+        continue;
+      }
+      const signature = userPromptSignature(conversationInput(loaded.request));
+      if (signature !== null && signature === previousSignature) {
+        dedupMap.set(latest.event_id, true);
+      } else {
+        dedupMap.set(latest.event_id, false);
+        if (signature !== null) previousSignature = signature;
+      }
+    }
+    const items = ordered.map((attempts, index) => ({
+      attempts,
+      latest: attempts[attempts.length - 1],
+      turnNumber: detailOffset + index + 1,
+      deduplicateUserPrompt: dedupMap.get(attempts[attempts.length - 1].event_id) ?? false,
+    }));
+    return sortOrder === "desc" ? [...items].reverse() : items;
+  }, [recordsQuery.data?.items, loadedRecords, detailOffset, sortOrder]);
+
+  const exportLoadedSession = () => {
+    const loadedList = groupedTurns
+      .map((item) => loadedRecords[item.latest.event_id])
+      .filter((record): record is FullLogRecord => Boolean(record));
+    if (loadedList.length === 0) {
+      toast.error(t("loadingBody"));
+      return;
+    }
+    if (viewMode === "clean") {
+      downloadCleanMarkdownFile(formatCleanSessionMarkdown(loadedList, showThinking));
+      return;
+    }
+    downloadConversation(loadedList, "markdown");
+  };
+
+  const jumpToTurn = (turnId: string) => {
+    const element = document.getElementById(turnId);
+    if (element && typeof element.scrollIntoView === "function") {
+      element.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const renderSessionCard = (log: FullLogSession, compact: boolean) => {
+    const title = log.session_title || t("untitled", { time: new Date(log.started_at).toLocaleString() });
+    const isActive = selected?.event_id === log.event_id;
+    const isError = log.incomplete || log.result.http_status >= 400;
+    const cardClass = isActive
+      ? "group relative flex items-center justify-between gap-3 bg-accent/60 px-3.5 py-2.5 transition-colors"
+      : "group relative flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/35";
+    return (
+      <article key={log.event_id} className={cardClass}>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex items-center gap-2">
+            <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${sessionDotClass(log)}`} />
+            <button
+              type="button"
+              className="block w-full truncate text-left text-sm font-medium text-foreground after:absolute after:inset-0 group-hover:text-blue-600 dark:group-hover:text-blue-400"
+              onClick={() => openSession(log)}
+            >
+              {title}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-xs text-muted-foreground">
+            {!compact && (
+              <span
+                className="inline-flex min-w-0 items-center gap-1 font-mono text-[11px] [overflow-wrap:anywhere]"
+                title={log.session_id ?? log.request_id}
+              >
+                <Hash className="size-3 shrink-0 opacity-70" />
+                {log.session_id ? log.session_id : t("singleRequest", { id: log.request_id })}
+              </span>
+            )}
+            <span className="truncate text-foreground/80">{cardName(log.card_id)}</span>
+            <span className="truncate">{log.model}</span>
+            <span>
+              {t("turnsShort", { count: log.requests })}
+              {log.attempts > log.requests ? t("attemptsShort", { count: log.attempts }) : ""}
+            </span>
+            {isError && (
+              <Badge variant="outline" className="h-4 border-amber-500/40 px-1.5 text-[10px] text-amber-700 dark:text-amber-400">
+                HTTP {log.result.http_status}
+              </Badge>
+            )}
+            {log.truncated && (
+              <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+                {t("truncatedBadge")}
+              </Badge>
+            )}
+          </div>
+        </div>
+        {!compact && (
+          <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+            <span className="hidden sm:inline">{new Date(log.last_activity).toLocaleString()}</span>
+            <ChevronRight className="size-4 opacity-40 transition-transform group-hover:translate-x-0.5 group-hover:opacity-80" />
+          </div>
+        )}
+      </article>
+    );
   };
 
   const changePageSize = (limit: number) => {
@@ -268,7 +511,8 @@ export function FullLogsPanel({
     try {
       const result = await clearFullLogs(accessToken, days === "all" ? null : Number(days));
       toast.success(t("clearSuccess", { count: result.deleted }));
-      setSelected(null);
+      setSelectedState(null);
+      setDismissedInitialSession(initialSessionId ?? null);
       setFilters({ ...filters, offset: 0 });
       await Promise.all([sessionsQuery.refetch(), storage.refetch()]);
     } catch {
@@ -279,7 +523,7 @@ export function FullLogsPanel({
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5 pt-2">
+    <div className="mx-auto max-w-7xl space-y-5 pt-2">
       {/* 顶部范围与状态栏 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -289,7 +533,7 @@ export function FullLogsPanel({
               variant="ghost"
               size="sm"
               className="h-8 rounded-md px-3 text-sm"
-              onClick={() => setSelected(null)}
+              onClick={closeSession}
             >
               <ArrowLeft className="size-4" />
               {t("backToList")}
@@ -396,33 +640,12 @@ export function FullLogsPanel({
         </form>
       )}
 
-      {/* 会话阅读页头 */}
-      {selected && (
-        <header className="mx-auto max-w-3xl space-y-2 [overflow-wrap:anywhere]">
-          <h3 className="text-lg font-medium text-foreground">
-            {selected.session_title || t("untitled", { time: new Date(selected.started_at).toLocaleString() })}
-          </h3>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span className="inline-flex min-w-0 items-center gap-1 font-mono">
-              <Hash className="size-3" />
-              {selected.session_id ?? selected.request_id}
-              <CopyButton value={selected.session_id ?? selected.request_id} label={t("copySessionId")} />
-            </span>
-            <span className="rounded-full bg-muted/70 px-2.5 py-0.5">{scopeLabel}</span>
-            <span>{t("turns", { count: counts?.requests })}</span>
-            {counts && counts.attempts > counts.requests && (
-              <span>{t("attemptsPaged", { count: counts.attempts })}</span>
-            )}
-          </div>
-        </header>
-      )}
-
-      {query.isPending && (
+      {!selected && query.isPending && (
         <p role="status" className="py-8 text-center text-sm text-muted-foreground">
           {t("loadingList")}
         </p>
       )}
-      {query.isError && (
+      {!selected && query.isError && (
         <p role="alert" className="py-6 text-center text-sm text-destructive">
           {t("loadError")}
           <Button variant="link" onClick={() => void query.refetch()}>
@@ -430,7 +653,7 @@ export function FullLogsPanel({
           </Button>
         </p>
       )}
-      {query.data?.items.length === 0 && (
+      {!selected && query.data?.items.length === 0 && (
         <div className="rounded-lg border border-dashed p-12 text-center text-sm text-muted-foreground">
           <MessagesSquare className="mx-auto mb-3 size-8 opacity-60" />
           <p>{t("emptyTitle")}</p>
@@ -438,62 +661,86 @@ export function FullLogsPanel({
         </div>
       )}
 
-      {/* 会话索引列表（按会话 ID 清晰区分） */}
+      {/* 未选中会话：全宽会话索引列表 */}
       {!selected && !!sessionsQuery.data?.items.length && (
-        <div className="overflow-hidden rounded-lg border bg-card divide-y divide-border/60">
-          {sessionsQuery.data.items.map((log) => {
-            const title = log.session_title || t("untitled", { time: new Date(log.started_at).toLocaleString() });
-            return (
-              <article
-                key={log.event_id}
-                className="group relative flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/35"
-              >
-                <div className="min-w-0 flex-1 space-y-2">
-                  <button
-                    type="button"
-                    className="block w-full truncate text-left text-[15px] font-medium text-foreground after:absolute after:inset-0 group-hover:text-blue-600 dark:group-hover:text-blue-400"
-                    onClick={() => openSession(log)}
-                  >
-                    {title}
-                  </button>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span
-                      className="inline-flex min-w-0 items-center gap-1 font-mono text-[11px] [overflow-wrap:anywhere]"
-                      title={log.session_id ?? log.request_id}
-                    >
-                      <Hash className="size-3 shrink-0 opacity-70" />
-                      {log.session_id ? log.session_id : t("singleRequest", { id: log.request_id })}
-                    </span>
-                    <span className="truncate text-foreground/80">
-                      {cardName(log.card_id)}
-                    </span>
-                    <span className="truncate">{log.model}</span>
-                    <span>
-                      {t("turnsShort", { count: log.requests })}
-                      {log.attempts > log.requests ? t("attemptsShort", { count: log.attempts }) : ""}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                  <span className="hidden sm:inline">{new Date(log.last_activity).toLocaleString()}</span>
-                  <ChevronRight className="size-4 opacity-40 transition-transform group-hover:translate-x-0.5 group-hover:opacity-80" />
-                </div>
-              </article>
-            );
-          })}
+        <div className="divide-y divide-border/60 overflow-hidden rounded-lg border bg-card">
+          {sessionsQuery.data.items.map((log) => renderSessionCard(log, false))}
         </div>
       )}
 
-      {selected && !!recordsQuery.data?.items.length && (
-        <div className="mx-auto max-w-3xl divide-y divide-border/60 border-t border-border/60">
-          {groupAttempts(recordsQuery.data.items).map((attempts) => (
-            <ConversationTurn
-              key={attempts[attempts.length - 1].event_id}
-              attempts={attempts}
-              accessToken={accessToken}
-              cardName={cardName}
+      {/* 已选中会话：左会话栏 + 右会话工作台 */}
+      {selected && (
+        <div className="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
+          <aside className="hidden lg:block">
+            <div className="sticky top-4 overflow-hidden rounded-lg border bg-card">
+              <div className="border-b px-3 py-2 text-xs font-medium text-muted-foreground">
+                {scopeLabel}
+              </div>
+              <div className="max-h-[70vh] divide-y divide-border/60 overflow-y-auto">
+                {sessionsQuery.data?.items.map((item) => renderSessionCard(item, true))}
+              </div>
+            </div>
+          </aside>
+
+          <div className="min-w-0 space-y-4">
+            <FullLogSessionHeader
+              selected={selected}
+              scopeLabel={scopeLabel}
+              counts={counts}
+              viewMode={viewMode}
+              showThinking={showThinking}
+              sortOrder={sortOrder}
+              turnJumps={groupedTurns.map((item) => ({
+                eventId: item.latest.event_id,
+                turnNumber: item.turnNumber,
+                latest: item.latest,
+              }))}
+              onViewModeChange={setViewMode}
+              onShowThinkingChange={setShowThinking}
+              onToggleSortOrder={() => setSortOrder((order) => (order === "asc" ? "desc" : "asc"))}
+              onExport={exportLoadedSession}
+              onJumpToTurn={jumpToTurn}
             />
-          ))}
+
+            {recordsQuery.isPending && (
+              <p role="status" className="py-8 text-center text-sm text-muted-foreground">
+                {t("loadingList")}
+              </p>
+            )}
+            {recordsQuery.isError && (
+              <p role="alert" className="py-6 text-center text-sm text-destructive">
+                {t("loadError")}
+                <Button variant="link" onClick={() => void recordsQuery.refetch()}>
+                  {t("retry")}
+                </Button>
+              </p>
+            )}
+            {recordsQuery.data?.items.length === 0 && (
+              <div className="rounded-lg border border-dashed p-12 text-center text-sm text-muted-foreground">
+                <MessagesSquare className="mx-auto mb-3 size-8 opacity-60" />
+                <p>{t("emptyTitle")}</p>
+              </div>
+            )}
+            {!!groupedTurns.length && (
+              <div className="divide-y divide-border/60 rounded-lg border bg-card px-5">
+                {groupedTurns.map((item) => (
+                  <ConversationTurn
+                    key={item.latest.event_id}
+                    id={`full-turn-${item.latest.event_id}`}
+                    turnNumber={item.turnNumber}
+                    attempts={item.attempts}
+                    accessToken={accessToken}
+                    cardName={cardName}
+                    mode={viewMode}
+                    showThinking={showThinking}
+                    deduplicateUserPrompt={item.deduplicateUserPrompt}
+                    onLoaded={handleRecordLoaded}
+                    onOpenRequestLog={onOpenRequestLog}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

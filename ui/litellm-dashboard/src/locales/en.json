@@ -9504,7 +9504,22 @@
     "confirmTitle": "Clean up full logs",
     "confirmAll": "Remove all full logs? Daily logs are not affected.",
     "confirmDays": "Remove full logs older than {{days}} days? Daily logs are not affected.",
-    "confirmRun": "Confirm Delete"
+    "confirmRun": "Confirm Delete",
+    "truncatedBadge": "Truncated",
+    "viewMode": "Conversation view mode",
+    "cleanMode": "Clean chat",
+    "detailedMode": "Full trace",
+    "showThinking": "Show thinking",
+    "orderOldest": "Oldest first",
+    "orderNewest": "Newest first",
+    "exportSession": "Export session",
+    "totalInputTokens": "Input {{count}}",
+    "totalOutputTokens": "Output {{count}}",
+    "totalCacheRead": "Cache read {{count}}",
+    "totalCacheWrite": "Cache write {{count}}",
+    "totalCost": "Cost {{cost}}",
+    "costUnknown": "Cost unknown",
+    "turnJumpLabel": "Turn navigation"
   },
   "trackedProjects": {
     "title": "Tracked Projects",

@@ -67,9 +67,11 @@ const DELETED_TEAMS_TAB: LogsTab = { id: "deleted teams", label: "Deleted Teams"
 export default function SpendLogsTable({ accessToken, token, userRole, userID, premiumUser }: SpendLogsTableProps) {
   const { t } = useTranslation();
   const { isViewOnly } = useAuthorized();
-  const [{ log_view, account_id }, setLogParams] = useQueryStates({
+  const [{ log_view, account_id, full_session }, setLogParams] = useQueryStates({
     log_view: parseAsString.withDefault("request logs"),
     account_id: parseAsString,
+    full_session: parseAsString,
+    log_id: parseAsString,
   });
   const canManageLogs = canManageAccountPool(userRole, Boolean(isViewOnly));
   useEffect(() => {
@@ -134,6 +136,14 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
             accessToken={accessToken}
             environments={accounts.data ?? []}
             initialCardId={account_id ?? undefined}
+            onOpenFullSession={(sessionId) => {
+              setVisitedTabs((visited) => Array.from(new Set([...visited, activeTab, "full"])));
+              void setLogParams({ log_view: "full", full_session: sessionId, log_id: null });
+            }}
+            onOpenRequestLog={(requestId) => {
+              setVisitedTabs((visited) => Array.from(new Set([...visited, activeTab, "request logs"])));
+              void setLogParams({ log_view: "request logs", log_id: requestId });
+            }}
           />
         );
       case "full":
@@ -143,6 +153,12 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
             accessToken={accessToken}
             environments={accounts.data ?? []}
             initialCardId={account_id ?? undefined}
+            initialSessionId={full_session ?? undefined}
+            onSessionChange={(sessionId) => void setLogParams({ full_session: sessionId })}
+            onOpenRequestLog={(requestId) => {
+              setVisitedTabs((visited) => Array.from(new Set([...visited, activeTab, "request logs"])));
+              void setLogParams({ log_view: "request logs", log_id: requestId });
+            }}
           />
         );
       case "settings":

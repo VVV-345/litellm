@@ -1,4 +1,5 @@
-/** 本文件从三种上游响应结构提取本轮可读消息，原始请求仍由完整日志保存。 */
+/** 本文件从三种上游响应结构提取本轮可读消息，并提供纯净对话去重与导出工具。 */
+import type { FullLogRecord } from "./fullLogsApi";
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): ObjectValue =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as ObjectValue) : {};
@@ -347,4 +348,95 @@ export function responseText(value: unknown): string {
     })
     .join("");
   return chunks || readableContent(object(value).content) || "本次无文本回复；可在原始记录中查看工具调用或错误";
+}
+
+function normalizePromptText(value: string): string {
+  return value.trim().replace(/\s+/g, " ");
+}
+
+/** 提取本轮最后一条非工具结果用户消息的归一化指纹，用于跨请求去重。 */
+export function userPromptSignature(messages: readonly ConversationMessage[]): string | null {
+  const current = currentConversationInput([...messages]);
+  const userMessage = current.find(
+    (message) => message.role === "user" && message.blocks.some((block) => block.kind !== "tool_result"),
+  );
+  if (!userMessage) return null;
+  const text = userMessage.blocks
+    .filter((block) => block.kind === "text" || block.kind === "attachment")
+    .map((block) => block.text)
+    .filter(Boolean)
+    .join(" ");
+  const normalized = normalizePromptText(text);
+  return normalized || null;
+}
+
+/** 过滤工具调用、工具返回及不可读推理块，仅保留面向阅读的文本/附件（及可选思考）。 */
+export function filterCleanBlocks(
+  blocks: readonly ConversationBlock[],
+  showThinking: boolean,
+): ConversationBlock[] {
+  return blocks.filter((block) => {
+    if (block.kind === "text") return Boolean(block.text);
+    if (block.kind === "attachment") return true;
+    if (block.kind === "thinking") return showThinking && Boolean(block.text);
+    return false;
+  });
+}
+
+/** 统计被隐藏的工具调用次数与去重工具名称。 */
+export function summarizeHiddenTools(messages: readonly ConversationMessage[]): {
+  count: number;
+  names: string[];
+} {
+  let count = 0;
+  const seenNames = new Set<string>();
+  for (const message of messages) {
+    for (const block of message.blocks) {
+      if (block.kind === "tool_call") {
+        count += 1;
+        if (block.name) seenNames.add(block.name);
+      }
+    }
+  }
+  return { count, names: [...seenNames] };
+}
+
+/** 按时间顺序归并已加载记录，生成去除重复用户提问与工具调用的纯净 Markdown。 */
+export function formatCleanSessionMarkdown(
+  records: readonly FullLogRecord[],
+  showThinking: boolean,
+): string {
+  const ordered = [...records].sort(
+    (left, right) => Date.parse(left.started_at) - Date.parse(right.started_at),
+  );
+  const sections: string[] = [];
+  let lastUserSignature: string | null = null;
+  for (const record of ordered) {
+    const inputs = conversationInput(record.request);
+    const currentInputs = currentConversationInput(inputs);
+    const outputs = conversationOutput(record.response);
+    const signature = userPromptSignature(inputs);
+    const shouldEmitUser = signature !== null && signature !== lastUserSignature;
+    if (signature !== null) lastUserSignature = signature;
+
+    if (shouldEmitUser) {
+      const userBody = currentInputs
+        .filter((message) => message.role === "user")
+        .flatMap((message) => filterCleanBlocks(message.blocks, false))
+        .map((block) => block.text)
+        .filter(Boolean)
+        .join("\n\n");
+      if (userBody) sections.push(`### 用户\n\n${userBody}`);
+    }
+
+    const assistantParts = outputs
+      .filter((message) => message.role === "assistant")
+      .flatMap((message) => filterCleanBlocks(message.blocks, showThinking))
+      .map((block) => (block.kind === "thinking" ? `> **思考**\n>\n> ${block.text.replace(/\n/g, "\n> ")}` : block.text))
+      .filter(Boolean);
+    if (assistantParts.length > 0) {
+      sections.push(`### 模型（${record.model}）\n\n${assistantParts.join("\n\n")}`);
+    }
+  }
+  return sections.join("\n\n---\n\n");
 }
