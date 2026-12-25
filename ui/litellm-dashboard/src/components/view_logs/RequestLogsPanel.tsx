@@ -316,6 +316,7 @@ export default function RequestLogsPanel({
       <DashboardSection title={t("nativeWorkspace.requestRecords")} summary={t("nativeWorkspace.pageSummary", { total: filteredLogs.total, count: rows.length })}>
       <RequestLogsTable
         data={rows}
+        selectedLogId={urlLogId}
         rowCount={filteredLogs.total}
         isLoading={logsQuery.isLoading}
         isRefreshing={logsQuery.isFetching}

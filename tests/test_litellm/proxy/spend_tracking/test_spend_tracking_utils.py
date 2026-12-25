@@ -88,6 +88,90 @@ def test_get_logging_payload_preserves_anthropic_cache_read_input_tokens():
     assert additional_usage_values["cache_read_input_tokens"] == 456
 
 
+def test_get_logging_payload_populates_request_telemetry_and_reasoning_tokens():
+    class DummyStatusError(Exception):
+        status_code = 429
+
+    success_payload = get_logging_payload(
+        kwargs={
+            "model": "kimi-k3.2-flash",
+            "call_type": "acompletion",
+            "stream": True,
+            "litellm_params": {
+                "metadata": {
+                    "user_api_key": "test-key",
+                    "original_model_group": "kimi-k3.2-flash",
+                    "request_telemetry": {
+                        "path": "/v1/chat/completions",
+                        "method": "POST",
+                        "stream": True,
+                        "user_agent": "deepseek-harness/0.2.2",
+                        "request_headers": {
+                            "accept": "application/json",
+                            "content-type": "application/json",
+                            "authorization": "Bearer secret-should-not-log",
+                            "x-api-key": "sk-should-not-log",
+                            "cookie": "session=should-not-log",
+                            "x-opencode-session": "ses_123",
+                        },
+                    },
+                }
+            },
+        },
+        response_obj=litellm.ModelResponse(
+            id="chatcmpl-telemetry",
+            choices=[{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+            usage=litellm.Usage(
+                prompt_tokens=53,
+                completion_tokens=100,
+                total_tokens=153,
+                completion_tokens_details={"reasoning_tokens": 64},
+            ),
+        ),
+        start_time=datetime.datetime.now(timezone.utc),
+        end_time=datetime.datetime.now(timezone.utc),
+    )
+    success_metadata = json.loads(success_payload["metadata"])
+    assert success_metadata["additional_usage_values"]["reasoning_tokens"] == 64
+    telemetry = success_metadata["request_telemetry"]
+    assert telemetry["http_status_code"] == 200
+    assert telemetry["finish_reason"] == "stop"
+    assert telemetry["path"] == "/v1/chat/completions"
+    assert telemetry["method"] == "POST"
+    assert telemetry["stream"] is True
+    assert telemetry["protocol"] == "openai-chat"
+    assert telemetry["requested_model"] == "kimi-k3.2-flash"
+    assert telemetry["reasoning_tokens"] == 64
+    assert telemetry["user_agent"] == "deepseek-harness/0.2.2"
+    assert telemetry["request_headers"] == {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "x-opencode-session": "ses_123",
+    }
+
+    failure_payload = get_logging_payload(
+        kwargs={
+            "model": "kimi-k3.2-flash",
+            "call_type": "acompletion",
+            "exception": DummyStatusError("rate limit"),
+            "litellm_params": {
+                "metadata": {
+                    "user_api_key": "test-key",
+                    "status": "failure",
+                    "endpoint": "https://proxy.example/v1/chat/completions?foo=bar",
+                }
+            },
+        },
+        response_obj=None,
+        start_time=datetime.datetime.now(timezone.utc),
+        end_time=datetime.datetime.now(timezone.utc),
+    )
+    failure_metadata = json.loads(failure_payload["metadata"])
+    assert failure_metadata["request_telemetry"]["http_status_code"] == 429
+    assert failure_metadata["request_telemetry"]["path"] == "/v1/chat/completions"
+    assert failure_metadata["request_telemetry"]["protocol"] == "openai-chat"
+
+
 @pytest.mark.parametrize(
     "prompt_tokens_details",
     [None, {"cached_tokens": 0}],

@@ -1,24 +1,17 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronDown, ChevronUp, Copy, X } from "lucide-react";
-import moment from "@/lib/datetime";
+import { Braces, Check, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { toast } from "@/lib/toast";
 import { LogEntry } from "../columns";
+import { buildOpenCodeEventJson, extractRequestTelemetry, formatDetailTimestamp, formatDurationCompact } from "../requestTelemetry";
 import { AutoRouterTag } from "@/components/shared/table_cells";
 import { ClassifyTag } from "./ClassifyTag";
 import { SidebarToggle } from "./SidebarToggle";
 import { getProviderLogoAndName } from "../../provider_info_helpers";
-import {
-  DRAWER_HEADER_PADDING,
-  COLOR_BORDER,
-  COLOR_BACKGROUND,
-  SPACING_MEDIUM,
-  FONT_SIZE_HEADER,
-  FONT_SIZE_MEDIUM,
-  FONT_FAMILY_MONO,
-} from "./constants";
+import { COLOR_BACKGROUND, COLOR_BORDER } from "./constants";
 
 interface DrawerHeaderProps {
   log: LogEntry;
@@ -32,244 +25,133 @@ interface DrawerHeaderProps {
   onToggleSidebar: () => void;
 }
 
-/**
- * Header component for the log details drawer.
- * Displays model/provider, request ID, navigation controls, status, environment, and timestamp.
- */
+function headerStatusDot(outcome: "succeeded" | "failed", httpStatus: number | null): string {
+  if (outcome === "succeeded") return "bg-emerald-500";
+  if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) return "bg-amber-500";
+  return "bg-rose-500";
+}
+
+function headerStatusText(outcome: "succeeded" | "failed", httpStatus: number | null): string {
+  if (outcome === "succeeded") return "text-emerald-600 dark:text-emerald-400";
+  if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) return "text-amber-600 dark:text-amber-400";
+  return "text-rose-600 dark:text-rose-400";
+}
+
 export function DrawerHeader({
   log,
   onClose,
   onPrevious,
   onNext,
   statusLabel,
-  statusColor,
   environment,
   isSidebarCollapsed,
   onToggleSidebar,
 }: DrawerHeaderProps) {
+  const { t, i18n } = useTranslation();
+  const [copiedJson, setCopiedJson] = useState(false);
+  const telemetry = extractRequestTelemetry(log);
   const provider = log.custom_llm_provider || "";
   const providerInfo = provider ? getProviderLogoAndName(provider) : null;
-  const showToggleWithProvider = isSidebarCollapsed && Boolean(providerInfo || log.model);
-  const showToggleWithRequestId = isSidebarCollapsed && !showToggleWithProvider;
+  const hasModelTitle = Boolean(providerInfo || log.model);
+  const showToggleWithModel = isSidebarCollapsed && hasModelTitle;
+  const showToggleWithRequestId = isSidebarCollapsed && !showToggleWithModel;
 
-  return (
-    <div
-      className="z-chrome"
-      style={{
-        padding: DRAWER_HEADER_PADDING,
-        borderBottom: `1px solid ${COLOR_BORDER}`,
-        backgroundColor: COLOR_BACKGROUND,
-        position: "sticky",
-        top: 0,
-      }}
-    >
-      {/* Row 0: Model + Provider with Logo */}
-      <div className="flex items-center gap-2" style={{ marginBottom: SPACING_MEDIUM }}>
-        {showToggleWithProvider && <SidebarToggle isCollapsed onToggle={onToggleSidebar} />}
-        <ModelProviderSection
-          model={log.model}
-          modelGroup={log.model_group}
-          internalCallOrigin={log.metadata?.internal_call_origin}
-          providerLogo={providerInfo?.logo}
-          providerName={providerInfo?.displayName}
-        />
-      </div>
-
-      {/* Row 1: Request ID + Actions */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 4,
-          marginBottom: SPACING_MEDIUM,
-        }}
-      >
-        {showToggleWithRequestId && <SidebarToggle isCollapsed onToggle={onToggleSidebar} />}
-        <RequestIdSection requestId={log.request_id} />
-        <NavigationSection onPrevious={onPrevious} onNext={onNext} onClose={onClose} />
-      </div>
-
-      {/* Row 2: Status + Env + Timestamp */}
-      <StatusBar log={log} statusLabel={statusLabel} statusColor={statusColor} environment={environment} />
-    </div>
-  );
-}
-
-/**
- * Model and Provider display with logo
- */
-function ModelProviderSection({
-  model,
-  modelGroup,
-  internalCallOrigin,
-  providerLogo,
-  providerName,
-}: {
-  model: string;
-  modelGroup?: string;
-  internalCallOrigin?: string | null;
-  providerLogo?: string;
-  providerName?: string;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      {providerLogo && (
-        <img
-          src={providerLogo}
-          alt={providerName || t("ui.Provider")}
-          style={{ width: 24, height: 24 }}
-          onError={(e) => {
-            const target = e.target as HTMLImageElement;
-            target.style.display = "none";
-          }}
-        />
-      )}
-      <div className="flex items-center gap-2">
-        <span className="font-semibold" style={{ fontSize: 14 }}>
-          {model}
-        </span>
-        {providerName && (
-          <span className="text-muted-foreground" style={{ fontSize: 12 }}>
-            {providerName}
-          </span>
-        )}
-        <AutoRouterTag modelGroup={modelGroup} />
-        <ClassifyTag origin={internalCallOrigin} />
-      </div>
-    </div>
-  );
-}
-
-/**
- * Request ID display with copy functionality
- */
-function RequestIdSection({ requestId }: { requestId: string }) {
-  const { t } = useTranslation();
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
+  const handleCopyJson = async () => {
     try {
-      await navigator.clipboard.writeText(requestId);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1200);
+      await navigator.clipboard.writeText(JSON.stringify(buildOpenCodeEventJson(log), null, 2));
+      setCopiedJson(true);
+      toast.success(t("requestLogs.copiedJson"));
+      window.setTimeout(() => setCopiedJson(false), 1200);
     } catch {
       /* clipboard unavailable in non-secure contexts */
     }
   };
 
   return (
-    <div style={{ flex: 1, minWidth: 0 }}>
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span
-                className="font-semibold"
-                style={{
-                  fontSize: FONT_SIZE_HEADER,
-                  fontFamily: FONT_FAMILY_MONO,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  display: "block",
-                }}
-              />
-            }
+    <div
+      className="z-chrome sticky top-0"
+      style={{ borderBottom: `1px solid ${COLOR_BORDER}`, backgroundColor: COLOR_BACKGROUND }}
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border/50 px-5 py-2">
+        <div className={`flex items-center gap-2 font-mono text-xs font-medium ${headerStatusText(telemetry.outcome, telemetry.httpStatus)}`}>
+          <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${headerStatusDot(telemetry.outcome, telemetry.httpStatus)}`} />
+          <span>{telemetry.shortStatusLabel}</span>
+          {telemetry.outcome === "failed" && <span className="font-sans">{statusLabel}</span>}
+        </div>
+        <div className="flex items-center gap-1">
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("ui.Previous")} onClick={onPrevious}>
+            <ChevronLeft className="size-4" />
+          </Button>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("ui.Next")} onClick={onNext}>
+            <ChevronRight className="size-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="gap-1.5 px-2 text-xs"
+            aria-label={t("requestLogs.copyJson")}
+            onClick={() => void handleCopyJson()}
           >
-            {requestId}
-            <button
-              type="button"
-              aria-label={copied ? t("ui.Copied!") : t("ui.Copy Request ID")}
-              onClick={handleCopy}
-              className="ml-1 align-middle text-muted-foreground hover:text-foreground"
-            >
-              {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>{requestId}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-    </div>
-  );
-}
+            {copiedJson ? <Check className="size-3.5 text-emerald-500" /> : <Braces className="size-3.5" />}
+            <span>{copiedJson ? t("requestLogs.copiedJson") : t("requestLogs.copyJson")}</span>
+          </Button>
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger render={<Button type="button" variant="ghost" size="icon-sm" aria-label={t("ui.ESC to close")} onClick={onClose} />}>
+                <X className="size-4" />
+              </TooltipTrigger>
+              <TooltipContent>{t("ui.ESC to close")}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        </div>
+      </div>
 
-/**
- * Navigation controls (previous, next, close)
- * Shows keyboard shortcuts with bounding boxes for visibility
- */
-function NavigationSection({
-  onPrevious,
-  onNext,
-  onClose,
-}: {
-  onPrevious: () => void;
-  onNext: () => void;
-  onClose: () => void;
-}) {
-  const { t } = useTranslation();
-  const keyboardShortcutStyle = {
-    border: "1px solid var(--color-border)",
-    borderRadius: 4,
-    padding: "0 4px",
-    fontSize: 12,
-    fontFamily: "monospace",
-    marginLeft: 4,
-    background: "var(--color-muted)",
-  };
-  const splitStyle = { width: 1, height: 20, background: COLOR_BORDER };
-
-  return (
-    <div className="flex items-center gap-1">
-      <Button variant="ghost" size="sm" onClick={onPrevious}>
-        <ChevronUp className="size-4" />
-        <span style={keyboardShortcutStyle}>K</span>
-      </Button>
-      <div style={splitStyle} />
-      <Button variant="ghost" size="sm" onClick={onNext}>
-        <ChevronDown className="size-4" />
-        <span style={keyboardShortcutStyle}>J</span>
-      </Button>
-      <div style={splitStyle} />
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" onClick={onClose} />}>
-            <X className="size-4" />
-          </TooltipTrigger>
-          <TooltipContent>{t("ui.ESC to close")}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-    </div>
-  );
-}
-
-/**
- * Status bar with tags and timestamp
- */
-function StatusBar({
-  log,
-  statusLabel,
-  statusColor,
-  environment,
-}: {
-  log: LogEntry;
-  statusLabel: string;
-  statusColor: "error" | "success";
-  environment: string;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="flex items-center gap-3">
-      <Badge variant={statusColor === "error" ? "destructive" : "secondary"}>{statusLabel}</Badge>
-      <Badge variant="outline">{t("ui.Env:")} {environment}</Badge>
-      <div className="flex items-center gap-2">
-        <span className="text-muted-foreground" style={{ fontSize: FONT_SIZE_MEDIUM }}>
-          {moment(log.startTime).format("MMM D, YYYY h:mm:ss A")}
-        </span>
-        <span className="text-muted-foreground" style={{ fontSize: FONT_SIZE_MEDIUM }}>
-          ({moment(log.startTime).fromNow()})
-        </span>
+      <div className="px-5 py-3.5">
+        {hasModelTitle ? (
+          <div className="flex min-w-0 items-center gap-2.5">
+            {showToggleWithModel && <SidebarToggle isCollapsed onToggle={onToggleSidebar} />}
+            <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-muted/40">
+              {providerInfo?.logo ? (
+                <img
+                  src={providerInfo.logo}
+                  alt={providerInfo.displayName || t("ui.Provider")}
+                  className="size-5 object-contain"
+                  onError={(event) => {
+                    (event.currentTarget as HTMLImageElement).style.display = "none";
+                  }}
+                />
+              ) : (
+                <span className="text-xs font-semibold text-muted-foreground">
+                  {(provider || log.model || "M").charAt(0).toUpperCase()}
+                </span>
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="truncate text-base font-semibold text-foreground">{log.model}</span>
+                <AutoRouterTag modelGroup={log.model_group} />
+                <ClassifyTag origin={log.metadata?.internal_call_origin} />
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                <span>{formatDetailTimestamp(log.startTime, i18n.language)}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">{formatDurationCompact(telemetry.durationMs)}</span>
+                <Badge variant="outline" className="ml-1 h-4 px-1.5 text-[10px] font-normal">
+                  {environment}
+                </Badge>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex min-w-0 items-center gap-2">
+            {showToggleWithRequestId && <SidebarToggle isCollapsed onToggle={onToggleSidebar} />}
+            <span className="truncate font-mono text-sm font-semibold text-foreground">{log.request_id}</span>
+            <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal">
+              {environment}
+            </Badge>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -517,3 +517,40 @@ it("opens account diagnostics using the nested spend metadata request ID", () =>
   );
   expect(screen.getByTestId("request-diagnostics")).toHaveTextContent("pool-request-one");
 });
+
+it("displays OpenCode-style telemetry fields, reasoning tokens, and allowlisted headers", async () => {
+  await i18next.changeLanguage("en");
+  render(
+    <LogDetailContent
+      logEntry={createLogEntry({
+        metadata: {
+          status: "success",
+          additional_usage_values: { completion_tokens_details: { reasoning_tokens: 2567 } },
+          request_telemetry: {
+            http_status_code: 200,
+            finish_reason: "stop",
+            path: "/v1/chat/completions",
+            method: "POST",
+            stream: true,
+            protocol: "openai-chat",
+            user_agent: "deepseek-harness/0.2.2",
+            request_headers: {
+              "content-type": "application/json",
+              authorization: "Bearer hidden",
+            },
+          },
+        },
+      })}
+    />,
+  );
+  expect(screen.getByText("200")).toBeInTheDocument();
+  expect(screen.getByText("stop")).toBeInTheDocument();
+  expect(screen.getByText("/v1/chat/completions")).toBeInTheDocument();
+  expect(screen.getByText("POST")).toBeInTheDocument();
+  expect(screen.getByText("openai-chat")).toBeInTheDocument();
+  expect(screen.getByText("2,567")).toBeInTheDocument();
+  expect(screen.getByText("deepseek-harness/0.2.2")).toBeInTheDocument();
+  expect(screen.getByText("application/json")).toBeInTheDocument();
+  const clientSection = screen.getByText("Client & Headers").closest("section") as HTMLElement;
+  expect(within(clientSection).queryByText(/Bearer hidden/)).not.toBeInTheDocument();
+});

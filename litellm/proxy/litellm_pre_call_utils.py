@@ -2163,6 +2163,22 @@ async def add_litellm_data_to_request(
     if request is not None and hasattr(request, "headers") and "user-agent" in request.headers:
         user_agent = request.headers["user-agent"]
     data[_metadata_variable_name]["user_agent"] = user_agent
+    _telemetry_headers: Final = (
+        _extract_request_telemetry_headers(request.headers)
+        if request is not None and hasattr(request, "headers")
+        else {}  # mutable-ok: JSON-serializable SpendLogs metadata
+    )
+    _request_path: Final = request.url.path if request is not None and hasattr(request, "url") else ""
+    _request_method: Final = request.method.upper() if request is not None and hasattr(request, "method") else ""
+    _telemetry_pairs: Final[tuple[tuple[str, object], ...]] = (
+        ("path", _request_path),
+        ("method", _request_method),
+        ("stream", bool(data.get("stream", False))),
+        *((("user_agent", user_agent[:512]),) if user_agent else ()),
+        *((("request_headers", _telemetry_headers),) if _telemetry_headers else ()),
+    )
+    _request_telemetry: Final = dict(_telemetry_pairs)  # mutable-ok: JSON-serializable metadata
+    data[_metadata_variable_name]["request_telemetry"] = _request_telemetry  # rebind-ok: attach request telemetry metadata
 
     if should_auto_drop_params_for_agentic_cli(user_agent, data, proxy_config):
         data["drop_params"] = True
@@ -3195,6 +3211,33 @@ def add_provider_specific_headers_to_request(
 
     if scoped_headers:
         data["provider_specific_header"] = scoped_headers[0] if len(scoped_headers) == 1 else scoped_headers
+
+
+_REQUEST_TELEMETRY_HEADER_ALLOWLIST: Final[frozenset[str]] = frozenset(
+    {
+        "accept",
+        "content-type",
+        "user-agent",
+        "x-session-id",
+        "x-opencode-session",
+        "x-request-id",
+        "anthropic-version",
+        "openai-beta",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-runtime",
+    }
+)
+
+
+def _extract_request_telemetry_headers(headers: Mapping[str, object]) -> Mapping[str, str]:
+    return {  # mutable-ok: JSON-serializable SpendLogs metadata
+        key: text[:512]
+        for raw_key, raw_value in headers.items()
+        if (key := str(raw_key).lower()) in _REQUEST_TELEMETRY_HEADER_ALLOWLIST
+        and raw_value is not None
+        and (text := str(raw_value).strip())
+    }
 
 
 def _add_otel_traceparent_to_data(data: dict, request: Request):

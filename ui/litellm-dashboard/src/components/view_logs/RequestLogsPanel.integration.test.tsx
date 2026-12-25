@@ -520,3 +520,47 @@ it("carries the account filter to the standard paginated logs request", async ()
   renderWithProviders(<RequestLogsPanel {...defaultProps} accountId="account-one" />);
   await waitFor(() => expect(lastCall()?.params?.account_id).toBe("account-one"));
 });
+
+describe("OpenCode stream view & legacy ?log= routing", () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage("en");
+    vi.clearAllMocks();
+    sessionStorage.clear();
+    testQueryClient.clear();
+    respondWith([]);
+  });
+
+  it("renders HTTP status code and short error info in default stream view and supports switching to table view", async () => {
+    const user = userEvent.setup();
+    respondWith([
+      logEntry({
+        request_id: "req-err",
+        model: "kimi-k3.2-flash",
+        metadata: {
+          status: "failure",
+          request_telemetry: { http_status_code: 403 },
+          error_information: { error_class: "AccountDisabledError", error_code: "403" },
+        },
+      }),
+    ]);
+    renderPanel();
+
+    await waitFor(() => expect(row("req-err")).not.toBeNull());
+    expect(within(row("req-err") as HTMLElement).getByText("403")).toBeInTheDocument();
+    expect(within(row("req-err") as HTMLElement).getByText("Denied")).toBeInTheDocument();
+    expect(within(row("req-err") as HTMLElement).getByText("AccountDisabledError")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Table view" }));
+    expect(screen.getByRole("table")).toBeInTheDocument();
+  });
+
+  it("toggles errors-only server filter and opens drawer from legacy ?log= param", async () => {
+    const user = userEvent.setup();
+    respondWith([logEntry({ request_id: "req-legacy" })]);
+    renderPanel("?log=req-legacy");
+
+    await waitFor(() => expect(screen.getByTestId("log-details-drawer")).toHaveAttribute("data-log-id", "req-legacy"));
+    await user.click(screen.getByRole("button", { name: "Errors only" }));
+    await waitFor(() => expect(lastCall()?.params?.status_filter).toBe("failure"));
+  });
+});

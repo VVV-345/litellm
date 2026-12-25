@@ -8,12 +8,12 @@ import { Check, ChevronDown, ChevronRight, CircleAlert, Copy, Info } from "lucid
 import moment from "@/lib/datetime";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { UiLoadingSpinner } from "@/components/ui/ui-loading-spinner";
 import { LogEntry } from "../columns";
+import { extractRequestTelemetry, formatDurationCompact } from "../requestTelemetry";
 import { formatNumberWithCommas } from "@/utils/dataUtils";
 import { PROMPT_CACHE_CREATION_TOOLTIP, PROMPT_CACHE_READ_TOOLTIP } from "@/utils/promptCacheUsage";
 import GuardrailViewer from "../GuardrailViewer/GuardrailViewer";
@@ -66,10 +66,11 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, accessTok
   const { t } = useTranslation();
   const { userRole, isViewOnly } = useAuthorized();
   const metadata = logEntry.metadata || {};
-  const poolRequestId: unknown =
-    metadata.account_pool_request_id ?? metadata.spend_logs_metadata?.account_pool_request_id;
-  const hasError = metadata.status === "failure";
+  const telemetry = extractRequestTelemetry(logEntry);
+  const poolRequestId: unknown = telemetry.poolRequestId;
+  const hasError = telemetry.outcome === "failed";
   const errorInfo = hasError ? metadata.error_information : null;
+  const headerEntries = Object.entries(telemetry.requestHeaders);
 
   const hasMessages = checkHasMessages(logEntry.messages);
   const hasResponse = checkHasResponse(logEntry.response);
@@ -131,35 +132,74 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, accessTok
         <TagsSection tags={logEntry.request_tags} />
       )}
 
-      {/* Request Details */}
-      <div className="bg-card rounded-lg shadow-sm w-full max-w-full overflow-hidden mb-6">
-        <Card size="sm" style={{ marginBottom: 0 }}>
-          <CardHeader>
-            <CardTitle>{t("ui.Request Details")}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <DescriptionList>
-              <DescriptionItem label={t("ui.Model")}>{logEntry.model}</DescriptionItem>
-              <DescriptionItem label={t("ui.Provider")}>{logEntry.custom_llm_provider || "-"}</DescriptionItem>
-              <DescriptionItem label={t("ui.Call Type")}>{logEntry.call_type}</DescriptionItem>
-              <DescriptionItem label={t("ui.Model ID")}>
-                <TruncatedValue value={logEntry.model_id} />
-              </DescriptionItem>
-              <DescriptionItem label={t("ui.API Base")}>
-                <TruncatedValue value={logEntry.api_base} maxWidth={API_BASE_MAX_WIDTH} />
-              </DescriptionItem>
-              {logEntry.requester_ip_address && (
-                <DescriptionItem label={t("ui.IP Address")}>{logEntry.requester_ip_address}</DescriptionItem>
-              )}
-              {hasGuardrailData && (
-                <DescriptionItem label={t("ui.Guardrail")}>
-                  <GuardrailLabel label={primaryGuardrailLabel} maskedCount={totalMaskedEntities} />
-                </DescriptionItem>
-              )}
-            </DescriptionList>
-          </CardContent>
-        </Card>
-      </div>
+      {/* OpenCode-style key-value Request Details */}
+      <KvSection title={t("ui.Request Details")}>
+        <KvRow label={t("requestLogs.requestId")}>
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-mono">
+            <span className="break-all">{logEntry.request_id}</span>
+            <CopyButton getText={() => logEntry.request_id} label={t("ui.Copy Request ID")} />
+          </span>
+        </KvRow>
+        <KvRow label={t("requestLogs.httpStatus")}>
+          <span className="font-mono">{telemetry.httpStatus ?? "-"}</span>
+        </KvRow>
+        {telemetry.finishReason && (
+          <KvRow label={t("requestLogs.finishReason")}>
+            <span className="font-mono">{telemetry.finishReason}</span>
+          </KvRow>
+        )}
+        {telemetry.path && (
+          <KvRow label={t("requestLogs.endpoint")}>
+            <span className="break-all font-mono">{telemetry.path}</span>
+          </KvRow>
+        )}
+        {telemetry.method && (
+          <KvRow label={t("requestLogs.method")}>
+            <span className="font-mono">{telemetry.method}</span>
+          </KvRow>
+        )}
+        {telemetry.stream !== null && (
+          <KvRow label={t("requestLogs.stream")}>
+            {telemetry.stream ? t("requestLogs.yes") : t("requestLogs.no")}
+          </KvRow>
+        )}
+        {telemetry.protocol && (
+          <KvRow label={t("requestLogs.protocol")}>
+            <span className="font-mono">{telemetry.protocol}</span>
+          </KvRow>
+        )}
+        {telemetry.ttftMs != null && telemetry.ttftMs > 0 && (
+          <KvRow label={t("ui.Time to First Token")}>
+            <span className="font-mono">{formatDurationCompact(telemetry.ttftMs)}</span>
+          </KvRow>
+        )}
+        <KvRow label={t("ui.Call Type")}>{logEntry.call_type}</KvRow>
+        <KvRow label={t("ui.Model ID")}>
+          <TruncatedValue value={logEntry.model_id} />
+        </KvRow>
+        <KvRow label={t("ui.API Base")}>
+          <TruncatedValue value={logEntry.api_base} maxWidth={API_BASE_MAX_WIDTH} />
+        </KvRow>
+        {telemetry.requesterIp && <KvRow label={t("ui.IP Address")}>{telemetry.requesterIp}</KvRow>}
+        {hasGuardrailData && (
+          <KvRow label={t("ui.Guardrail")}>
+            <GuardrailLabel label={primaryGuardrailLabel} maskedCount={totalMaskedEntities} />
+          </KvRow>
+        )}
+      </KvSection>
+
+      {/* OpenCode-style Model section */}
+      <KvSection title={t("ui.Model")}>
+        {telemetry.requestedModel && telemetry.requestedModel !== logEntry.model && (
+          <KvRow label={t("requestLogs.requestedModel")}>
+            <span className="font-mono">{telemetry.requestedModel}</span>
+          </KvRow>
+        )}
+        <KvRow label={t("ui.Model")}>
+          <span className="font-mono">{logEntry.model}</span>
+        </KvRow>
+        <KvRow label={t("ui.Provider")}>{logEntry.custom_llm_provider || "-"}</KvRow>
+      </KvSection>
 
       {accessToken && canManageAccountPool(userRole, isViewOnly) && typeof poolRequestId === "string" && (
         <RequestDiagnostics key={poolRequestId} accessToken={accessToken} requestId={poolRequestId} />
@@ -168,8 +208,29 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, accessTok
       {/* Routing */}
       <RoutingDecisionCard decision={metadata?.routing_decision as RoutingDecision | undefined} />
 
-      {/* Metrics */}
+      {/* Metrics / Tokens */}
       <MetricsSection logEntry={logEntry} metadata={metadata} />
+
+      {/* Client & allowlisted request headers */}
+      {(telemetry.sessionId || telemetry.userAgent || headerEntries.length > 0) && (
+        <KvSection title={t("requestLogs.clientAndHeaders")}>
+          {telemetry.sessionId && (
+            <KvRow label={t("ui.Session ID")}>
+              <span className="break-all font-mono">{telemetry.sessionId}</span>
+            </KvRow>
+          )}
+          {telemetry.userAgent && (
+            <KvRow label={t("requestLogs.userAgent")}>
+              <span className="break-all font-mono text-xs">{telemetry.userAgent}</span>
+            </KvRow>
+          )}
+          {headerEntries.map(([headerKey, headerValue]) => (
+            <KvRow key={headerKey} label={<span className="font-mono">{headerKey}</span>}>
+              <span className="break-all font-mono text-xs">{headerValue}</span>
+            </KvRow>
+          ))}
+        </KvSection>
+      )}
 
       {/* Cost Breakdown */}
       <CostBreakdownViewer
@@ -249,17 +310,26 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, accessTok
 // Helper Components
 // ============================================================================
 
-function DescriptionList({ children }: { children: React.ReactNode }) {
-  return <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">{children}</div>;
+function KvSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="mb-5 border-b border-border/60 pb-4">
+      <h3 className="mb-2.5 text-sm font-semibold text-foreground">{title}</h3>
+      <dl className="space-y-2 text-sm">{children}</dl>
+    </section>
+  );
+}
+
+function KvRow({ label, children }: { label: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-4">
+      <dt className="w-36 shrink-0 text-xs text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 flex-1 break-words text-foreground">{children}</dd>
+    </div>
+  );
 }
 
 function DescriptionItem({ label, children }: { label: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-0.5">
-      <span className="shrink-0 text-muted-foreground after:content-[':']">{label}</span>
-      <span className="min-w-0 break-words">{children}</span>
-    </div>
-  );
+  return <KvRow label={label}>{children}</KvRow>;
 }
 
 function CopyButton({
@@ -407,42 +477,48 @@ function MetricsSection({ logEntry, metadata }: { logEntry: LogEntry; metadata: 
   const showResponseCache = isResponseCacheHit || responseCacheValue === "false" || responseCacheKey != null;
   const promptCacheReadTokens = Number(metadata?.additional_usage_values?.cache_read_input_tokens) || 0;
   const promptCacheCreationTokens = Number(metadata?.additional_usage_values?.cache_creation_input_tokens) || 0;
+  const reasoningTokens = extractRequestTelemetry(logEntry).reasoningTokens;
 
   const uncachedInputTokens = getUncachedInputTextTokens(metadata);
   const showAnthropicMessagesInputOutput =
     logEntry.call_type === "anthropic_messages" && uncachedInputTokens !== undefined;
 
   return (
-    <div className="bg-card rounded-lg shadow-sm w-full max-w-full overflow-hidden mb-6">
-      <Card size="sm" style={{ marginBottom: 0 }}>
-        <CardHeader>
-          <CardTitle>{t("ui.Metrics")}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <DescriptionList>
-            {showAnthropicMessagesInputOutput ? (
-              <>
-                <DescriptionItem label={t("ui.Input Tokens")}>{formatNumberWithCommas(uncachedInputTokens)}</DescriptionItem>
-                <DescriptionItem label={t("ui.Output Tokens")}>
-                  {formatNumberWithCommas(logEntry.completion_tokens)}
-                </DescriptionItem>
-              </>
-            ) : (
-              <DescriptionItem label={t("ui.Tokens")}>
-                <TokenFlow
-                  prompt={logEntry.prompt_tokens}
-                  completion={logEntry.completion_tokens}
-                  total={logEntry.total_tokens}
-                />
-              </DescriptionItem>
-            )}
-            <DescriptionItem label={t("ui.Cost")}>${formatNumberWithCommas(logEntry.spend || 0, 8)}</DescriptionItem>
-            <DescriptionItem label={t("ui.Duration")}>
-              {logEntry.request_duration_ms != null ? (logEntry.request_duration_ms / 1000).toFixed(3) : "-"} s
-            </DescriptionItem>
-            {ttftMs != null && ttftMs > 0 && (
-              <DescriptionItem label={t("ui.Time to First Token")}>{(ttftMs / 1000).toFixed(3)} s</DescriptionItem>
-            )}
+    <KvSection title={t("ui.Metrics")}>
+      {showAnthropicMessagesInputOutput ? (
+        <>
+          <DescriptionItem label={t("ui.Input Tokens")}>{formatNumberWithCommas(uncachedInputTokens)}</DescriptionItem>
+          <DescriptionItem label={t("ui.Output Tokens")}>
+            {formatNumberWithCommas(logEntry.completion_tokens)}
+          </DescriptionItem>
+        </>
+      ) : (
+        <DescriptionItem label={t("ui.Tokens")}>
+          <TokenFlow
+            prompt={logEntry.prompt_tokens}
+            completion={logEntry.completion_tokens}
+            total={logEntry.total_tokens}
+          />
+        </DescriptionItem>
+      )}
+      {reasoningTokens > 0 && (
+        <DescriptionItem label={t("requestLogs.reasoningTokens")}>
+          <span className="font-mono">{formatNumberWithCommas(reasoningTokens)}</span>
+        </DescriptionItem>
+      )}
+      <DescriptionItem label={t("ui.Cost")}>
+        <span className="font-mono">${formatNumberWithCommas(logEntry.spend || 0, 8)}</span>
+      </DescriptionItem>
+      <DescriptionItem label={t("ui.Duration")}>
+        <span className="font-mono">
+          {logEntry.request_duration_ms != null ? (logEntry.request_duration_ms / 1000).toFixed(3) : "-"} s
+        </span>
+      </DescriptionItem>
+      {ttftMs != null && ttftMs > 0 && (
+        <DescriptionItem label={t("ui.Time to First Token")}>
+          <span className="font-mono">{(ttftMs / 1000).toFixed(3)} s</span>
+        </DescriptionItem>
+      )}
 
             {showResponseCache && (
               <DescriptionItem
@@ -524,10 +600,7 @@ function MetricsSection({ logEntry, metadata }: { logEntry: LogEntry; metadata: 
             <DescriptionItem label={t("ui.End Time")}>
               {moment(logEntry.endTime).format("YYYY-MM-DDTHH:mm:ss.SSS[Z]")}
             </DescriptionItem>
-          </DescriptionList>
-        </CardContent>
-      </Card>
-    </div>
+    </KvSection>
   );
 }
 

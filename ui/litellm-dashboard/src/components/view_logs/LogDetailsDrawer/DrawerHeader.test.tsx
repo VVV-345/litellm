@@ -1,5 +1,6 @@
+import i18n from "@/i18n";
 import { screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { render } from "../../../../tests/test-utils";
 import type { LogEntry } from "../columns";
@@ -44,6 +45,10 @@ const renderHeader = (log: LogEntry, isSidebarCollapsed: boolean) =>
 const expandToggle = () => screen.getByLabelText("Expand trace sidebar");
 
 describe("DrawerHeader sidebar toggle", () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
   it("stays out of the header while the sidebar owns it", () => {
     renderHeader(logEntry({}), false);
 
@@ -63,5 +68,24 @@ describe("DrawerHeader sidebar toggle", () => {
 
     const row = expandToggle().parentElement as HTMLElement;
     expect(within(row).getByText("170d64ea-69f0-431a-be72-332f8f78c18a")).toBeInTheDocument();
+  });
+
+  it("shows HTTP status dot and copies OpenCode-style event JSON", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    renderHeader(
+      logEntry({
+        metadata: { status: "success", request_telemetry: { http_status_code: 200, finish_reason: "stop" } },
+      }),
+      false,
+    );
+
+    expect(screen.getByText("200")).toBeInTheDocument();
+    screen.getByRole("button", { name: /Copy JSON/i }).click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const parsed = JSON.parse(writeText.mock.calls[0][0]) as { event: { id: string; statusCode: number; finish: { reason: string } } };
+    expect(parsed.event.id).toBe("170d64ea-69f0-431a-be72-332f8f78c18a");
+    expect(parsed.event.statusCode).toBe(200);
+    expect(parsed.event.finish).toEqual({ reason: "stop" });
   });
 });

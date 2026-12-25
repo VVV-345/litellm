@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from datetime import datetime as dt
 from typing import Any, Final, Literal, cast
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
@@ -93,6 +94,153 @@ def _redact_logged_api_key(value: str | None, *, already_redacted: bool = False)
     return hash_token(stripped)
 
 
+_REQUEST_TELEMETRY_HEADER_ALLOWLIST: Final[frozenset[str]] = frozenset(
+    {
+        "accept",
+        "content-type",
+        "user-agent",
+        "x-session-id",
+        "x-opencode-session",
+        "x-request-id",
+        "anthropic-version",
+        "openai-beta",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-runtime",
+    }
+)
+
+
+def _coerce_http_status_code(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and 100 <= value <= 599:
+        return value
+    if isinstance(value, str) and value.isdigit():
+        parsed: Final = int(value)
+        if 100 <= parsed <= 599:
+            return parsed
+    return None
+
+
+def _resolve_protocol_label(path: str, call_type: str) -> str:
+    lowered_path: Final = path.lower()
+    lowered_call: Final = call_type.lower()
+    if "/chat/completions" in lowered_path or lowered_call in ("completion", "acompletion"):
+        return "openai-chat"
+    if "/responses" in lowered_path or lowered_call in ("responses", "aresponses"):
+        return "openai-responses"
+    if "/messages" in lowered_path or lowered_call in ("anthropic_messages", "aanthropic_messages"):
+        return "anthropic-messages"
+    if "/embeddings" in lowered_path or lowered_call in ("embedding", "aembedding"):
+        return "openai-embeddings"
+    if "mcp" in lowered_call:
+        return "mcp"
+    return call_type
+
+
+def _extract_finish_reason(response_obj_dict: Mapping[str, object]) -> str | None:
+    choices: Final = response_obj_dict.get("choices")
+    if isinstance(choices, list) and choices:
+        first_choice: Final = choices[0]
+        if isinstance(first_choice, Mapping):
+            reason: Final = first_choice.get("finish_reason")
+            if isinstance(reason, str) and reason:
+                return reason
+    stop_reason: Final = response_obj_dict.get("stop_reason")
+    if isinstance(stop_reason, str) and stop_reason:
+        return stop_reason
+    incomplete_details: Final = response_obj_dict.get("incomplete_details")
+    if isinstance(incomplete_details, Mapping):
+        incomplete_reason: Final = incomplete_details.get("reason")
+        if isinstance(incomplete_reason, str) and incomplete_reason:
+            return incomplete_reason
+    if response_obj_dict.get("status") == "completed":
+        return "stop"
+    return None
+
+
+def _sanitize_telemetry_headers(raw_headers: object) -> Mapping[str, str]:
+    if not isinstance(raw_headers, Mapping):
+        return {}  # mutable-ok: JSON-serializable SpendLogs metadata
+    return {  # mutable-ok: JSON-serializable SpendLogs metadata
+        key: text[:512]
+        for raw_key, raw_value in raw_headers.items()
+        if (key := str(raw_key).lower()) in _REQUEST_TELEMETRY_HEADER_ALLOWLIST
+        and raw_value is not None
+        and (text := str(raw_value).strip())
+    }
+
+
+def _build_request_telemetry(
+    *,
+    metadata: Mapping[str, object],
+    clean_metadata: Mapping[str, object],
+    kwargs: Mapping[str, object],
+    response_obj_dict: Mapping[str, object],
+    call_type: str,
+    model_group: str,
+    raw_model: str,
+    additional_usage_values: Mapping[str, object],
+    status: str,
+) -> Mapping[str, object]:
+    raw_telemetry_obj: Final = metadata.get("request_telemetry")
+    raw_telemetry: Final[Mapping[str, object]] = (
+        raw_telemetry_obj if isinstance(raw_telemetry_obj, Mapping) else {}  # mutable-ok: local read-only fallback
+    )
+    raw_path: Final = raw_telemetry.get("path") if isinstance(raw_telemetry.get("path"), str) else ""
+    path: Final = (
+        raw_path
+        if raw_path
+        else (urlsplit(str(metadata["endpoint"])).path if isinstance(metadata.get("endpoint"), str) else "")
+    )
+    method: Final = (
+        str(raw_telemetry["method"]).upper()
+        if isinstance(raw_telemetry.get("method"), str) and raw_telemetry.get("method")
+        else ""
+    )
+    raw_stream: Final = raw_telemetry.get("stream")
+    stream: Final = raw_stream if isinstance(raw_stream, bool) else bool(kwargs.get("stream", False))
+    raw_ua: Final = raw_telemetry.get("user_agent") or metadata.get("user_agent")
+    user_agent: Final = str(raw_ua)[:512] if isinstance(raw_ua, str) and raw_ua else ""
+    safe_headers: Final = _sanitize_telemetry_headers(raw_telemetry.get("request_headers"))
+    error_info_obj: Final = clean_metadata.get("error_information") or metadata.get("error_information")
+    error_info: Final[Mapping[str, object]] = (
+        error_info_obj if isinstance(error_info_obj, Mapping) else {}  # mutable-ok: local read-only fallback
+    )
+    exception_obj: Final = kwargs.get("exception")
+    http_status_code: Final = (
+        _coerce_http_status_code(raw_telemetry.get("http_status_code"))
+        or _coerce_http_status_code(metadata.get("http_status_code"))
+        or _coerce_http_status_code(error_info.get("error_code"))
+        or _coerce_http_status_code(getattr(exception_obj, "status_code", None))
+        or (200 if status != "failure" else None)
+    )
+    finish_reason: Final = _extract_finish_reason(response_obj_dict)
+    protocol: Final = _resolve_protocol_label(path, call_type)
+    requested_model_raw: Final = metadata.get("original_model_group") or model_group or raw_model
+    requested_model: Final = str(requested_model_raw) if isinstance(requested_model_raw, str) and requested_model_raw else ""
+    reasoning_tokens_raw: Final = additional_usage_values.get("reasoning_tokens")
+    reasoning_tokens: Final = (
+        reasoning_tokens_raw
+        if isinstance(reasoning_tokens_raw, int) and not isinstance(reasoning_tokens_raw, bool) and reasoning_tokens_raw > 0
+        else None
+    )
+    pairs: Final[tuple[tuple[str, object], ...]] = (
+        *((("path", path),) if path else ()),
+        *((("method", method),) if method else ()),
+        ("stream", stream),
+        *((("protocol", protocol),) if protocol else ()),
+        *((("http_status_code", http_status_code),) if http_status_code is not None else ()),
+        *((("finish_reason", finish_reason),) if finish_reason else ()),
+        *((("requested_model", requested_model),) if requested_model else ()),
+        *((("reasoning_tokens", reasoning_tokens),) if reasoning_tokens is not None else ()),
+        *((("user_agent", user_agent),) if user_agent else ()),
+        *((("request_headers", safe_headers),) if safe_headers else ()),
+    )
+    return dict(pairs)  # mutable-ok: JSON-serializable SpendLogs metadata
+
+
 def _get_spend_logs_metadata(
     metadata: dict | None,
     applied_guardrails: list[str] | None = None,
@@ -148,6 +296,7 @@ def _get_spend_logs_metadata(
             autorouter_savings=autorouter_savings,
             litellm_gateway_injected_cache=None,
             litellm_call_id=litellm_call_id,
+            request_telemetry=None,
         )
     verbose_proxy_logger.debug(
         "getting payload for SpendLogs, available keys in metadata: " + str(list(metadata.keys()))
@@ -463,6 +612,25 @@ def get_logging_payload(kwargs, response_obj, start_time, end_time) -> SpendLogs
             if isinstance(cache_write_tokens, int) and cache_write_tokens > 0:
                 additional_usage_values["cache_creation_input_tokens"] = cache_write_tokens
     clean_metadata["additional_usage_values"] = additional_usage_values
+    raw_completion_details: Final = additional_usage_values.get("completion_tokens_details")
+    usage_object_for_reasoning: Final = clean_metadata.get("usage_object")
+    completion_tokens_details: Final = (
+        raw_completion_details
+        if isinstance(raw_completion_details, dict)
+        else (
+            usage_object_for_reasoning.get("completion_tokens_details")
+            if isinstance(usage_object_for_reasoning, dict)
+            else None
+        )
+    )
+    if isinstance(completion_tokens_details, dict) and "reasoning_tokens" not in additional_usage_values:
+        reasoning_tokens_value: Final = completion_tokens_details.get("reasoning_tokens")
+        if (
+            isinstance(reasoning_tokens_value, int)
+            and not isinstance(reasoning_tokens_value, bool)
+            and reasoning_tokens_value > 0
+        ):
+            additional_usage_values["reasoning_tokens"] = reasoning_tokens_value
     pool_metadata: Final = clean_metadata.get("spend_logs_metadata")
     if isinstance(pool_metadata, dict) and pool_metadata.get("account_pool_request_id") and standard_logging_payload:
         from litellm.proxy.management_endpoints.account_pool_integration import completed_pool_metadata
@@ -493,6 +661,18 @@ def get_logging_payload(kwargs, response_obj, start_time, end_time) -> SpendLogs
         or None
     )
     raw_model: Final = cast(str, kwargs.get("model") or "")
+    spend_log_status: Final = _get_status_for_spend_log(metadata=metadata)
+    clean_metadata["request_telemetry"] = _build_request_telemetry(
+        metadata=metadata,
+        clean_metadata=clean_metadata,
+        kwargs=kwargs,
+        response_obj_dict=response_obj_dict,
+        call_type=call_type or "",
+        model_group=_model_group,
+        raw_model=raw_model,
+        additional_usage_values=additional_usage_values,
+        status=spend_log_status,
+    )
     model_name: Final = (
         standard_logging_payload.get("model") if standard_logging_payload is not None else None
     ) or reconstruct_model_name(raw_model, custom_llm_provider, metadata or {})
@@ -537,9 +717,7 @@ def get_logging_payload(kwargs, response_obj, start_time, end_time) -> SpendLogs
                 standard_logging_payload=standard_logging_payload,
             ),
             request_duration_ms=_get_request_duration_ms(start_time, end_time),
-            status=_get_status_for_spend_log(
-                metadata=metadata,
-            ),
+            status=spend_log_status,
         )
 
         verbose_proxy_logger.debug(

@@ -3592,6 +3592,7 @@ class SpendLogsMetadata(TypedDict):
     compression_savings: CompressionSavingsMetadata | None
     autorouter_savings: ReadOnly[float | None]  # stamped by the logging payload; None = not auto-routed
     litellm_gateway_injected_cache: ReadOnly[str | None]
+    request_telemetry: ReadOnly[Mapping[str, object] | None]
 
 
 class SpendLogsPayload(TypedDict):
