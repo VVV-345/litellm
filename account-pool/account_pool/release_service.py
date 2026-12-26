@@ -132,6 +132,8 @@ class ReleaseService:
             ),
             dangling_image_count=dangling_count,
             dangling_image_bytes=dangling_bytes,
+            supports_unbacked_delete=True,
+            supports_dangling_prune=True,
         )
 
     def _recovery_protected(self, version_id: str) -> bool:

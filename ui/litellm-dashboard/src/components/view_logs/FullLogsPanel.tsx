@@ -376,7 +376,6 @@ export function FullLogsPanel({
     );
     const dedupMap = new Map<string, boolean>();
     let previousSignature: string | null = null;
-    let previousLoaded: FullLogRecord | null = null;
     for (const attempts of ordered) {
       const latest = attempts[attempts.length - 1];
       const loaded = loadedRecords[latest.event_id];
@@ -388,11 +387,9 @@ export function FullLogsPanel({
       const duplicateToolPrompt =
         signature !== null &&
         signature === previousSignature &&
-        previousLoaded !== null &&
-        isToolContinuationTurn(previousLoaded.response, loaded.request);
+        isToolContinuationTurn(loaded.request);
       dedupMap.set(latest.event_id, duplicateToolPrompt);
       if (signature !== null) previousSignature = signature;
-      previousLoaded = loaded;
     }
     const items = ordered.map((attempts, index) => ({
       attempts,
@@ -423,9 +420,12 @@ export function FullLogsPanel({
     }
     setExporting(true);
     try {
-      const allRecords = await loadAllSessionRecords(accessToken, detailFilters, loadedRecords);
+      const { records: allRecords, truncated } = await loadAllSessionRecords(accessToken, detailFilters, loadedRecords);
       if (allRecords.length === 0) toast.error(t("loadingBody"));
-      else exportList(allRecords);
+      else {
+        exportList(allRecords);
+        if (truncated) toast.warning(t("exportTruncated", { count: allRecords.length }));
+      }
     } catch {
       toast.error(t("loadError"));
     } finally {

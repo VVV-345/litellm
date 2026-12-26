@@ -2872,3 +2872,68 @@ async def test_reauth_email_code_degrades_on_unavailable_timeout_unmatched_and_a
         timed_out_job = (await registry.view()).jobs[0]
         assert timed_out_job.awaiting_email_code and "超时" in timed_out_job.message
         assert (await registry.repository.read()).jobs[0].email_code_poll_failed is True
+
+
+@pytest.mark.asyncio
+async def test_reauth_email_code_anchors_challenge_time_with_narrow_jitter(memory_execution) -> None:
+    from account_pool.email_rebinding.models import MailboxSecret, MailboxView
+    from account_pool.oauth_automation.models import AutomationSettings
+
+    registry, card, _, runner, _, commands, _, _, _ = memory_execution
+    checked: Final = await registry.self_check()
+    assert isinstance(checked, Success)
+    assert isinstance(await registry.save_settings(AutomationSettings(enabled=True), checked.value.version), Success)
+
+    mailbox_id: Final = uuid4()
+    start_time: Final = datetime.now(timezone.utc)
+    current_time = start_time + timedelta(seconds=40)
+    stale_mail_time: Final = current_time - timedelta(seconds=15)
+    seen_since: list[datetime] = []
+
+    class FakeBoundMailboxes:
+        async def bound_mailbox_for_environment(self, environment_id, email):
+            return MailboxView(
+                id=mailbox_id, email=email, method="microsoft", status="bound", environment_id=environment_id
+            )
+
+        async def mail_secret(self, mid):
+            return MailboxSecret(email="one@example.test", method="microsoft", refresh_token="rt")
+
+        async def save_mail_secret(self, mid, secret):
+            return None
+
+    class FakeMailboxReader:
+        async def poll(self, secret, since, persist, *, supplier):
+            seen_since.append(since)
+            if stale_mail_time >= since:
+                return "999999"
+            return None
+
+    async def code_worker(request: httpx.Request) -> httpx.Response:
+        import json
+
+        action = json.loads(request.content)["action"]
+        commands.append(action)
+        if action == "status" and "fixture-waiting" in commands:
+            return httpx.Response(200, json={
+                "status": "waiting", "reason": "verification_required", "expires_at": "2099-01-01T00:00:00Z",
+                "diagnostic": {"step": "email_verification", "reason": "email_verification", "http_status": 200},
+            })
+        return httpx.Response(200, json={"status": "running", "reason": None, "expires_at": "2099-01-01T00:00:00Z"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(code_worker)) as http:
+        auto_runner: Final = replace(
+            runner,
+            worker=replace(runner.worker, http=http),
+            clock=lambda: current_time,
+            bound_mailboxes=FakeBoundMailboxes(),
+            mailbox_reader=FakeMailboxReader(),
+        )
+        await auto_runner.run_once()
+        commands.append("fixture-waiting")
+        await auto_runner.run_once()
+
+    assert len(seen_since) == 1
+    # 锚点仅保留 5s 抖动，不会误取 15s 前落箱的旧验证码。
+    assert seen_since[0] > stale_mail_time
+    assert (current_time - seen_since[0]) <= timedelta(seconds=5)

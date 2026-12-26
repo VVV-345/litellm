@@ -261,3 +261,26 @@ def test_storage_usage_and_cleanup_forward_rollout_items_and_entry_names(tmp_pat
         manager_request=old_manager,
     )
     assert legacy_admin.get("/account_pool/storage-usage").json()["rollout_items"] == []
+
+
+def test_old_manager_entry_names_422_maps_to_503(tmp_path: Path) -> None:
+    async def old_manager_reject(method: str, path: str, body: bytes | None = None) -> httpx.Response:
+        assert method == "POST"
+        assert path == "/api/storage-cleanup"
+        return httpx.Response(
+            422,
+            json={"detail": [{"type": "extra_forbidden", "loc": ["body", "entry_names"], "msg": "Extra inputs are not permitted"}]},
+        )
+
+    collector: Final = ProjectStorageCollector(project_root_resolver=lambda: tmp_path, full_log_dir_resolver=lambda: None)
+    admin: Final = _build_client(
+        role=LitellmUserRoles.PROXY_ADMIN,
+        collector=collector,
+        manager_request=old_manager_reject,
+    )
+    response: Final = admin.post(
+        "/account_pool/storage-cleanup",
+        json={"target": "runtime_rollouts", "entry_names": ["rel-1"]},
+    )
+    assert response.status_code == 503
+    assert "Manager" in response.json()["detail"]

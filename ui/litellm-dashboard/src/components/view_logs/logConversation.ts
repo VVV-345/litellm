@@ -370,18 +370,12 @@ export function userPromptSignature(messages: readonly ConversationMessage[]): s
   return normalized || null;
 }
 
-/** 判断当前请求是否为上一轮工具调用后的续跑，仅此时去重重复的用户提问。 */
-export function isToolContinuationTurn(previousResponse: unknown, currentRequest: unknown): boolean {
+/** 仅当当前请求包含工具输出/工具结果消息时视为续跑，避免误删同文案的新独立提问。 */
+export function isToolContinuationTurn(currentRequest: unknown): boolean {
   const currentInputs = currentConversationInput(conversationInput(currentRequest));
-  if (
-    currentInputs.some(
-      (message) => message.role === "tool" || message.blocks.some((block) => block.kind === "tool_result"),
-    )
-  ) {
-    return true;
-  }
-  const previousOutputs = conversationOutput(previousResponse);
-  return previousOutputs.some((message) => message.blocks.some((block) => block.kind === "tool_call"));
+  return currentInputs.some(
+    (message) => message.role === "tool" || message.blocks.some((block) => block.kind === "tool_result"),
+  );
 }
 
 /** 过滤工具调用、工具返回及不可读推理块，仅保留面向阅读的文本/附件（及可选思考）。 */
@@ -425,7 +419,6 @@ export function formatCleanSessionMarkdown(
   );
   const sections: string[] = [];
   let lastUserSignature: string | null = null;
-  let previousRecord: FullLogRecord | null = null;
   for (const record of ordered) {
     const inputs = conversationInput(record.request);
     const currentInputs = currentConversationInput(inputs);
@@ -434,11 +427,9 @@ export function formatCleanSessionMarkdown(
     const isDuplicateToolPrompt =
       signature !== null &&
       signature === lastUserSignature &&
-      previousRecord !== null &&
-      isToolContinuationTurn(previousRecord.response, record.request);
+      isToolContinuationTurn(record.request);
     const shouldEmitUser = signature !== null && !isDuplicateToolPrompt;
     if (signature !== null) lastUserSignature = signature;
-    previousRecord = record;
 
     if (shouldEmitUser) {
       const userBody = currentInputs

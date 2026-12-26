@@ -378,4 +378,32 @@ describe("logConversation clean helpers", () => {
     ]);
     expect(imageA).not.toBe(imageB);
   });
+
+  it("keeps identical independent user turn after a previous tool_call when no tool_result exists", () => {
+    const withToolCall = makeRecord(
+      "tc1",
+      "2026-09-16T12:10:00Z",
+      { messages: [{ role: "user", content: "继续" }] },
+      {
+        choices: [
+          {
+            message: {
+              role: "assistant",
+              content: "",
+              tool_calls: [{ id: "call-1", function: { name: "read_file", arguments: "{}" } }],
+            },
+          },
+        ],
+      },
+    );
+    const independentFollowup = makeRecord(
+      "tc2",
+      "2026-09-16T12:10:05Z",
+      { messages: [{ role: "user", content: "继续" }] },
+      { choices: [{ message: { role: "assistant", content: "新的独立回复" } }] },
+    );
+    const md = formatCleanSessionMarkdown([withToolCall, independentFollowup], false);
+    expect(md.match(/### 用户/g)).toHaveLength(2);
+    expect(md).toContain("新的独立回复");
+  });
 });

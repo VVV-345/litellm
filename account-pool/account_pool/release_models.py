@@ -125,6 +125,8 @@ class ReleaseImageView(BaseModel):
     revision: int
     dangling_image_count: int = Field(default=0, ge=0)
     dangling_image_bytes: int = Field(default=0, ge=0)
+    supports_unbacked_delete: bool = False
+    supports_dangling_prune: bool = False
 
 
 class ReleaseAction(BaseModel):

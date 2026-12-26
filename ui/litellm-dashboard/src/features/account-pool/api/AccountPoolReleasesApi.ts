@@ -27,6 +27,8 @@ export type ReleaseCommands = components["schemas"]["ReleaseCommands"];
 export type ReleaseImageView = components["schemas"]["ReleaseImageView"] & {
   dangling_image_count?: number;
   dangling_image_bytes?: number;
+  supports_unbacked_delete?: boolean;
+  supports_dangling_prune?: boolean;
 };
 export type RuntimeCardsView = components["schemas"]["RuntimeCardsView"];
 export type AutoUpdateView = components["schemas"]["AutoUpdateView"];

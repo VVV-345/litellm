@@ -326,3 +326,48 @@ def test_rollout_items_and_selective_cleanup_respect_active_and_validation(tmp_p
     assert not recent_dir.exists()
     assert expired_dir.exists()
     assert active_dir.exists()
+
+
+def test_rollout_cleanup_rechecks_active_after_quarantine_and_restores(tmp_path: Path) -> None:
+    import os
+
+    now_epoch: Final = 1_800_000_000.0
+    data_dir: Final = tmp_path / "manager-data"
+    raced_dir: Final = data_dir / "runtime-rollouts" / "rel-raced"
+    raced_dir.mkdir(parents=True)
+    raced_file: Final = raced_dir / "backup.bin"
+    raced_file.write_bytes(b"z" * 256)
+    os.utime(raced_file, (now_epoch - 100_000, now_epoch - 100_000))
+    os.utime(raced_dir, (now_epoch - 100_000, now_epoch - 100_000))
+
+    calls = 0  # rebind-ok: simulate active rollout starting between initial scan and quarantine recheck
+
+    async def racing_active_reader() -> frozenset[str] | None:
+        nonlocal calls
+        calls += 1  # rebind-ok: advance simulated DB read count
+        return frozenset() if calls == 1 else frozenset(("rel-raced",))
+
+    def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
+        if authorization != "Bearer secret-token":
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid manager token")
+
+    app: Final = FastAPI()
+    collector: Final = ManagerStorageCollector(
+        data_dir,
+        active_rollout_release_ids_reader=racing_active_reader,
+        wall_clock=lambda: now_epoch,
+    )
+    app.include_router(create_storage_router(collector, require_token))
+    client: Final = TestClient(app)
+    res: Final = client.post(
+        "/api/storage-cleanup",
+        headers=(("Authorization", "Bearer secret-token"),),
+        json={"target": "runtime_rollouts", "entry_names": ["rel-raced"]},
+    )
+    assert res.status_code == 200
+    assert res.json() == {"target": "runtime_rollouts", "removed_count": 0, "freed_bytes": 0}
+    assert calls >= 2
+    assert raced_dir.exists()
+    assert raced_file.read_bytes() == b"z" * 256
+    leftovers: Final = tuple(p.name for p in (data_dir / "runtime-rollouts").iterdir() if p.name.startswith(".cleanup-"))
+    assert leftovers == ()

@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends
 from psycopg import Error as PsycopgError
@@ -27,6 +28,7 @@ _MAX_ITEMS: Final = 12
 _MAX_CARDS: Final = 100
 _OAUTH_BROWSER_DIR_PATTERN: Final = re.compile(r"^oauth-browser-[0-9a-f]{32}$")
 _SAFE_ROLLOUT_ENTRY_PATTERN: Final = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_QUARANTINE_PREFIX: Final = ".cleanup-"
 _OAUTH_BROWSER_MIN_AGE_SECONDS: Final = 2 * 3600
 _RUNTIME_ROLLOUTS_MIN_AGE_SECONDS: Final = 24 * 3600
 
@@ -278,6 +280,8 @@ class ManagerStorageCollector:
                         break
                     budget -= 1  # rebind-ok: consume scan budget
                     try:
+                        if entry.name.startswith(_QUARANTINE_PREFIX):
+                            continue
                         if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
                             continue
                         totals, budget = _scan_directory(Path(entry.path), budget)  # rebind-ok: update budget
@@ -505,18 +509,109 @@ class ManagerStorageCollector:
             return None
         return local_ids | remote_ids
 
+    def _collect_rollout_candidates(
+        self,
+        active_release_ids: frozenset[str],
+        entry_names: tuple[str, ...] | None,
+    ) -> tuple[tuple[str, int], ...]:
+        base_dir: Final = self._data_root / "runtime-rollouts"
+        if not base_dir.exists() or not base_dir.is_dir() or not _is_strict_child(base_dir, self._data_root):
+            return ()
+        now_epoch: Final = self._wall_clock()
+        requested_names: Final[frozenset[str] | None] = frozenset(entry_names) if entry_names is not None else None
+        selected: Final[list[tuple[str, int]]] = []  # mutable-ok: accumulate verified cleanup candidates
+        try:
+            with os.scandir(base_dir) as entries:
+                candidates: Final = tuple(entries)
+        except OSError:
+            return ()
+        for entry in candidates:
+            if entry.name.startswith(_QUARANTINE_PREFIX):
+                continue
+            if requested_names is not None and entry.name not in requested_names:
+                continue
+            if entry.name in active_release_ids:
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                    continue
+                child_path = Path(entry.path)
+                if not _is_strict_child(child_path, base_dir):
+                    continue
+                totals, _ = _scan_directory(child_path, _MAX_SCAN_ENTRIES)
+                if totals.truncated:
+                    continue
+                if requested_names is None and (now_epoch - totals.latest_mtime) < _RUNTIME_ROLLOUTS_MIN_AGE_SECONDS:
+                    continue
+                selected.append((entry.name, totals.bytes))
+            except OSError:
+                continue
+        return tuple(selected)
+
+    def _quarantine_rollout_dir(self, entry_name: str) -> Path | None:
+        base_dir: Final = self._data_root / "runtime-rollouts"
+        child_path: Final = base_dir / entry_name
+        try:
+            if child_path.is_symlink() or not child_path.is_dir() or not _is_strict_child(child_path, base_dir):
+                return None
+            quarantine_path: Final = base_dir / f"{_QUARANTINE_PREFIX}{uuid4().hex}-{entry_name}"
+            os.rename(child_path, quarantine_path)
+            return quarantine_path
+        except OSError:
+            return None
+
+    def _restore_rollout_dir(self, quarantine_path: Path, entry_name: str) -> None:
+        base_dir: Final = self._data_root / "runtime-rollouts"
+        original_path: Final = base_dir / entry_name
+        try:
+            if quarantine_path.exists() and not original_path.exists() and _is_strict_child(quarantine_path, base_dir):
+                os.rename(quarantine_path, original_path)
+        except OSError:
+            pass
+
+    def _delete_quarantined_dir(self, quarantine_path: Path) -> bool:
+        base_dir: Final = self._data_root / "runtime-rollouts"
+        try:
+            if not quarantine_path.exists() or not _is_strict_child(quarantine_path, base_dir):
+                return False
+            shutil.rmtree(quarantine_path)
+            return True
+        except OSError:
+            return False
+
     async def cleanup(
         self,
         target: CleanupTarget,
         entry_names: tuple[str, ...] | None = None,
     ) -> StorageCleanupResult:
         async with self._lock:
-            active_release_ids: Final = (
-                await self._read_active_rollout_release_ids() if target == "runtime_rollouts" else frozenset()
+            if target != "runtime_rollouts":
+                result: Final = await asyncio.to_thread(self._cleanup_sync, target, frozenset(), None)
+                self.invalidate()
+                return result
+            active_release_ids: Final = await self._read_active_rollout_release_ids()
+            if active_release_ids is None:
+                self.invalidate()
+                return StorageCleanupResult(target=target, removed_count=0, freed_bytes=0)
+            candidates: Final = await asyncio.to_thread(
+                self._collect_rollout_candidates, active_release_ids, entry_names
             )
-            result: Final = await asyncio.to_thread(self._cleanup_sync, target, active_release_ids, entry_names)
+            removed_count = 0  # rebind-ok: count verified removed rollout directories
+            freed_bytes = 0  # rebind-ok: sum bytes of verified removed rollout directories
+            for entry_name, entry_bytes in candidates:
+                quarantine_path = await asyncio.to_thread(self._quarantine_rollout_dir, entry_name)
+                if quarantine_path is None:
+                    continue
+                # 原子隔离后再次复核数据库 checkpoint 与本地标记，防止并发启动的 rollout 被误删。
+                recheck_active = await self._read_active_rollout_release_ids()
+                if recheck_active is None or entry_name in recheck_active:
+                    await asyncio.to_thread(self._restore_rollout_dir, quarantine_path, entry_name)
+                    continue
+                if await asyncio.to_thread(self._delete_quarantined_dir, quarantine_path):
+                    removed_count += 1  # rebind-ok: count removed directory
+                    freed_bytes += entry_bytes  # rebind-ok: sum freed bytes
             self.invalidate()
-            return result
+            return StorageCleanupResult(target=target, removed_count=removed_count, freed_bytes=freed_bytes)
 
     async def _read_environments_by_hex(self) -> dict[str, EnvironmentRecord]:
         if self._environment_reader is None:

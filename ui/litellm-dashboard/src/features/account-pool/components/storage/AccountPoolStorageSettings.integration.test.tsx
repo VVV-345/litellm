@@ -188,6 +188,8 @@ const sampleImagesView: ReleaseImageView = {
   revision: 7,
   dangling_image_count: 2,
   dangling_image_bytes: 128 * 1024 * 1024,
+  supports_unbacked_delete: true,
+  supports_dangling_prune: true,
   versions: [
     { pair: currentPair, current: true, backed_up: true, image_users: ["litellm"], protected_reason: null },
     { pair: oldPair, current: false, backed_up: false, image_users: [], protected_reason: null },
@@ -341,5 +343,26 @@ describe("AccountPoolStorageSettings", () => {
 
     expect(await screen.findByText("主号 Codex")).toBeInTheDocument();
     expect(await screen.findByText(/独立发布服务 release-worker 未启用或暂时不可用/)).toBeInTheDocument();
+  });
+
+  it("disables unbacked delete and dangling prune when release-worker lacks capabilities", async () => {
+    scanReleaseImagesMock.mockResolvedValueOnce({
+      revision: 7,
+      dangling_image_count: 2,
+      dangling_image_bytes: 128 * 1024 * 1024,
+      versions: [
+        { pair: currentPair, current: true, backed_up: true, image_users: ["litellm"], protected_reason: null },
+        { pair: oldPair, current: false, backed_up: false, image_users: [], protected_reason: null },
+      ],
+    });
+    renderPage("Admin");
+
+    fireEvent.click(await screen.findByRole("button", { name: "扫描本机镜像" }));
+    expect(await screen.findByText(/release-worker 版本较旧/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "清理悬空镜像" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: `选择本机镜像 ${oldPair.commit.slice(0, 10)}` })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   });
 });

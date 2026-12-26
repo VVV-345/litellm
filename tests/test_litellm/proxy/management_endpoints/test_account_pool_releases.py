@@ -56,6 +56,8 @@ def test_image_inventory_is_admin_only_and_does_not_create_backups(monkeypatch, 
         "revision": 4,
         "dangling_image_count": 0,
         "dangling_image_bytes": 0,
+        "supports_unbacked_delete": False,
+        "supports_dangling_prune": False,
     }
         assert response.headers["Cache-Control"] == "no-store"
 
@@ -223,3 +225,41 @@ def test_prepare_omits_default_allow_unbacked_for_older_worker(monkeypatch: pyte
     assert second.status_code == 200
     assert "allow_unbacked" not in sent_bodies[0]
     assert sent_bodies[1]["allow_unbacked"] is True
+
+
+def test_old_worker_422_maps_to_503_upgrade_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ACCOUNT_POOL_RELEASE_TOKEN", "s" * 32)
+    app: Final = FastAPI()
+    app.dependency_overrides[user_api_key_auth] = lambda: UserAPIKeyAuth(user_id="admin")
+
+    def authorize(_user: UserAPIKeyAuth) -> None:
+        return None
+
+    def old_worker_transport(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            422,
+            json={"detail": [{"type": "extra_forbidden", "loc": ["body", "allow_unbacked"], "msg": "Extra inputs are not permitted"}]},
+        )
+
+    app.include_router(
+        create_release_router(authorize, lambda: httpx.AsyncClient(transport=httpx.MockTransport(old_worker_transport)))
+    )
+    pair_id: Final = "a" * 24
+    with TestClient(app) as client:
+        unbacked: Final = client.post(
+            "/releases/prepare",
+            json={"action": "delete_images", "version_ids": [pair_id], "allow_unbacked": True, "revision": 1},
+        )
+        prune: Final = client.post(
+            "/releases/prepare",
+            json={"action": "prune_dangling_images", "revision": 1},
+        )
+        other_422: Final = client.post(
+            "/releases/prepare",
+            json={"action": "delete_images", "version_ids": [pair_id], "revision": 1},
+        )
+    assert unbacked.status_code == 503
+    assert "release-worker" in unbacked.json()["detail"]
+    assert prune.status_code == 503
+    assert "release-worker" in prune.json()["detail"]
+    assert other_422.status_code == 422

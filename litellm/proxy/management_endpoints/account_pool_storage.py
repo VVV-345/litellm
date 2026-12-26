@@ -690,6 +690,15 @@ def create_storage_router(
         except (httpx.HTTPError, TimeoutError, OSError) as error:
             raise HTTPException(status_code=502, detail="Manager storage cleanup failed") from error
         if response.is_error:
+            if (
+                response.status_code == 422
+                and payload.entry_names is not None
+                and b"extra_forbidden" in response.content
+            ):
+                raise HTTPException(
+                    status_code=503,
+                    detail="Manager 版本较旧，暂不支持逐条清理回滚目录，请先升级 account-pool Manager",
+                )
             raise HTTPException(status_code=response.status_code, detail="Manager storage cleanup rejected")
         try:
             result: Final = StorageCleanupResult.model_validate_json(response.content)

@@ -4,14 +4,20 @@ import { getFullLog, listFullLogs, type FullLogFilters, type FullLogRecord, type
 const EXPORT_PAGE_LIMIT = 100;
 const EXPORT_CONCURRENCY = 4;
 
+export interface LoadAllSessionRecordsResult {
+  records: FullLogRecord[];
+  truncated: boolean;
+}
+
 export async function loadAllSessionRecords(
   accessToken: string,
   filters: FullLogFilters,
   cachedRecords: Readonly<Record<string, FullLogRecord>>,
-  maxTurns = 500,
-): Promise<FullLogRecord[]> {
+  maxTurns = 2000,
+): Promise<LoadAllSessionRecordsResult> {
   const latestByRequest = new Map<string, FullLogSummary>();
   let offset = 0;
+  let truncated = false;
 
   while (latestByRequest.size < maxTurns) {
     const page = await listFullLogs(accessToken, {
@@ -23,11 +29,17 @@ export async function loadAllSessionRecords(
     for (const item of page.items) {
       const existing = latestByRequest.get(item.request_id);
       if (!existing || item.attempt >= existing.attempt) {
+        if (latestByRequest.size >= maxTurns && !existing) {
+          truncated = true;
+          break;
+        }
         latestByRequest.set(item.request_id, item);
       }
-      if (latestByRequest.size >= maxTurns && !existing) break;
     }
-    if (!page.has_more || page.items.length === 0) break;
+    if (truncated || !page.has_more || page.items.length === 0) {
+      if (latestByRequest.size >= maxTurns && page.has_more) truncated = true;
+      break;
+    }
     offset += page.items.length;
   }
 
@@ -50,7 +62,7 @@ export async function loadAllSessionRecords(
   await Promise.all(
     Array.from({ length: Math.min(EXPORT_CONCURRENCY, orderedSummaries.length) }, () => worker()),
   );
-  return results.filter((record): record is FullLogRecord => record !== null);
+  return { records: results.filter((record): record is FullLogRecord => record !== null), truncated };
 }
 
 export function turnDurationLabel(startedAt: string, finishedAt: string): string {

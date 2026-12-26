@@ -687,9 +687,15 @@ class AutomationRunner:
             }
             stage: Final = stages[status.status]
             awaiting_email: Final = _is_email_verification_wait(stage, status)
+            email_requested_at: Final = (
+                row.email_code_requested_at or max(row.item.created_at, self.clock() - timedelta(seconds=5))
+                if awaiting_email
+                else row.email_code_requested_at
+            )
             saved_wait: Final = await self._save(
                 row.model_copy(
                     update={
+                        "email_code_requested_at": email_requested_at,
                         "item": row.item.model_copy(
                             update={
                                 "stage": stage,
@@ -1114,7 +1120,7 @@ class AutomationRunner:
         if mailbox is None or mailbox.method not in ("microsoft", "imap"):
             return
         now: Final = self.clock()
-        since: Final = row.email_code_requested_at or max(row.item.created_at, now - timedelta(seconds=30))
+        since: Final = row.email_code_requested_at or max(row.item.created_at, now - timedelta(seconds=5))
         try:
             secret: Final = await self.bound_mailboxes.mail_secret(mailbox.id)
         except (MailboxUnavailable, ValueError, KeyError):

@@ -89,6 +89,14 @@ def create_release_router(
             try:
                 failure: Final = ReleaseFailure.model_validate_json(result.content)
             except ValidationError as error:
+                if result.status_code == 422:
+                    if isinstance(body, ReleaseAction) and (
+                        body.action == "prune_dangling_images" or body.allow_unbacked
+                    ):
+                        raise HTTPException(
+                            503, "发布器版本较旧，尚不支持此清理功能，请先升级独立 release-worker"
+                        ) from error
+                    raise HTTPException(422, "部署管理服务拒绝了请求参数") from error
                 raise HTTPException(502, "部署管理响应无效") from error
             raise HTTPException(result.status_code, failure.detail)
         if result.is_error:

@@ -567,6 +567,8 @@ def test_images_reports_dangling_summary_and_prune_action_runs(setup) -> None:
     inventory: Final = service.images()
     assert inventory.dangling_image_count == 3
     assert inventory.dangling_image_bytes == 2 * 1024 * 1024
+    assert inventory.supports_unbacked_delete is True
+    assert inventory.supports_dangling_prune is True
 
     with pytest.raises(ReleaseError, match="未备份"):
         service.prepare(ReleaseAction(action="prune_dangling_images", allow_unbacked=True, revision=0), "admin")

@@ -119,10 +119,17 @@ export const StorageReleaseCleanupCard = ({
   const imagesStale = imageQuery.data !== undefined && releasesView !== undefined && imageQuery.data.revision !== releasesView.revision;
   const danglingCount = imageQuery.data?.dangling_image_count ?? 0;
   const danglingBytes = imageQuery.data?.dangling_image_bytes ?? 0;
+  const supportsUnbackedDelete = imageQuery.data?.supports_unbacked_delete === true;
+  const supportsDanglingPrune = imageQuery.data?.supports_dangling_prune === true;
 
   const chosenBackups = backedVersions.filter((item) => selectedBackups.includes(item.pair.id) && !item.current);
   const chosenImages = localImages.filter(
-    (item) => selectedImages.includes(item.pair.id) && !item.current && item.image_users.length === 0 && !item.protected_reason,
+    (item) =>
+      selectedImages.includes(item.pair.id) &&
+      !item.current &&
+      item.image_users.length === 0 &&
+      !item.protected_reason &&
+      (item.backed_up || supportsUnbackedDelete),
   );
   const separator = t("accountPool.credentialFields.listSeparator");
 
@@ -334,6 +341,12 @@ export const StorageReleaseCleanupCard = ({
               {imageQuery.data && (
                 <div className="space-y-3">
                   {imagesStale && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{t("storageSettings.imagesStale")}</p>}
+                  {(!supportsUnbackedDelete || !supportsDanglingPrune) && (
+                    <Alert role="status">
+                      <AlertTriangle className="size-4" aria-hidden="true" />
+                      <AlertDescription>{t("storageSettings.workerUpgradeRequired")}</AlertDescription>
+                    </Alert>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
                     <div className="space-y-0.5">
@@ -349,7 +362,7 @@ export const StorageReleaseCleanupCard = ({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={busy || imageQuery.isFetching || imagesStale || danglingCount === 0}
+                      disabled={busy || imageQuery.isFetching || imagesStale || !supportsDanglingPrune || danglingCount === 0}
                       onClick={() =>
                         void startPrepare(
                           { action: "prune_dangling_images" },
@@ -368,7 +381,11 @@ export const StorageReleaseCleanupCard = ({
                   ) : (
                     <div className="max-h-64 divide-y overflow-auto rounded-md border">
                       {localImages.map((item) => {
-                        const locked = item.current || item.image_users.length > 0 || Boolean(item.protected_reason);
+                        const locked =
+                          item.current ||
+                          item.image_users.length > 0 ||
+                          Boolean(item.protected_reason) ||
+                          (!item.backed_up && !supportsUnbackedDelete);
                         return (
                           <div key={item.pair.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs">
                             <div className="flex min-w-0 flex-1 items-center gap-2.5">
