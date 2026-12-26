@@ -149,6 +149,47 @@ def test_contract_fingerprint_ignores_file_moves_but_preserves_fields_and_aliase
     assert schema_contract(source) != schema_contract(source.replace('Literal["a"]', 'Literal["b"]'))
 
 
+def test_docker_dangling_images_summary_and_prune_never_use_volumes_or_all(tmp_path: Path) -> None:
+    calls: list[tuple[str, ...]] = []
+    dangling_unused: Final = "sha256:" + "1" * 64
+    dangling_used: Final = "sha256:" + "2" * 64
+    state = {"pruned": False}
+
+    def fake_command(*args: str, timeout: int = 120) -> bytes:
+        calls.append(args)
+        if args == ("image", "ls", "--filter", "dangling=true", "--quiet", "--no-trunc"):
+            if state["pruned"]:
+                return (dangling_used + "\n").encode()
+            return f"{dangling_unused}\n{dangling_used}\n{dangling_unused}\n".encode()
+        if args == ("ps", "-aq"):
+            return b"abcdef123456\n"
+        if args == ("inspect", "abcdef123456"):
+            return json.dumps([{"Image": dangling_used, "Name": "/busy", "Config": {}}]).encode()
+        if args == ("image", "inspect", dangling_unused):
+            return json.dumps([{"Id": dangling_unused, "Size": 4096, "Config": {}}]).encode()
+        if args == ("image", "prune", "-f"):
+            state["pruned"] = True
+            return b"Total reclaimed space: 4.096kB\n"
+        raise AssertionError(f"unexpected docker command: {args}")
+
+    settings: Final = ReleaseSettings.model_validate(
+        {
+            "token": "t" * 32,
+            "root": tmp_path / "backups",
+            "deployment": tmp_path / "deploy",
+            "docker_host": "tcp://release-docker-socket-proxy:2375",
+        }
+    )
+    runtime: Final = DockerReleaseRuntime(settings, command=fake_command)
+    assert runtime.dangling_images_summary() == (1, 4096)
+    assert runtime.prune_dangling_images() == (1, 4096)
+    assert ("image", "prune", "-f") in calls
+    for args in calls:
+        assert "-a" not in args
+        assert "--all" not in args
+        assert "--volumes" not in args
+
+
 def test_forward_compatible_policy_upgrade_requires_omitting_default_optional_field() -> None:
     old: Final = b"""\
 SQL = "CREATE TABLE account_pool_policies (policy jsonb NOT NULL);"

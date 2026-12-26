@@ -55,6 +55,8 @@ class ReleaseRuntime(Protocol):
     def discover(self) -> tuple[ReleasePair, ...]: ...
     def image_users(self, pair: ReleasePair) -> tuple[str, ...]: ...
     def remove_images(self, pair: ReleasePair) -> None: ...
+    def dangling_images_summary(self) -> tuple[int, int]: ...
+    def prune_dangling_images(self) -> tuple[int, int]: ...
     def compose(self) -> bytes: ...
     def product_configuration(self, pair: ReleasePair, configuration: bytes) -> bytes: ...
     def manager_startup_check(self, pair: ReleasePair) -> RollbackCheck: ...
@@ -80,6 +82,17 @@ class ReleaseRuntime(Protocol):
     def runtime_cards(self) -> RuntimeCardsView: ...
 
 
+def _format_bytes(value: int) -> str:
+    size: Final = max(0, value)
+    if size >= 1024**3:
+        return f"{size / 1024**3:.2f} GB"
+    if size >= 1024**2:
+        return f"{size / 1024**2:.2f} MB"
+    if size >= 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size} B"
+
+
 class ReleaseService:
     def __init__(
         self,
@@ -103,6 +116,7 @@ class ReleaseService:
     def images(self) -> ReleaseImageView:
         current: Final = self.runtime.current()
         pairs: Final = {pair.id: pair for pair in (current, *self.runtime.discover())}
+        dangling_count, dangling_bytes = self.runtime.dangling_images_summary()
         return ReleaseImageView(
             revision=self.store.settings()[0],
             versions=tuple(
@@ -116,6 +130,8 @@ class ReleaseService:
                 for pair in pairs.values()
                 for backup in (self.store.backup(pair.id),)
             ),
+            dangling_image_count=dangling_count,
+            dangling_image_bytes=dangling_bytes,
         )
 
     def _recovery_protected(self, version_id: str) -> bool:
@@ -144,9 +160,10 @@ class ReleaseService:
             if action.action == "delete_images":
                 if self.runtime.image_users(pair):
                     raise ReleaseError("镜像被容器引用，不能删除")
-                if (backup := self.store.backup(pair.id)) is None:
-                    raise ReleaseError("请先备份所选镜像，再删除本机镜像")
-                self.verify(backup)
+                if not action.allow_unbacked:
+                    if (backup := self.store.backup(pair.id)) is None:
+                        raise ReleaseError("请先备份所选镜像，再删除本机镜像")
+                    self.verify(backup)
         return selected
 
     def current_or_none(self) -> ReleasePair | None:
@@ -232,6 +249,8 @@ class ReleaseService:
             raise ReleaseError("只有程序回退支持强制确认")
         if not action.force and action.force_acknowledgement:
             raise ReleaseError("普通回退不接受强制确认内容")
+        if action.allow_unbacked and action.action != "delete_images":
+            raise ReleaseError("只有删除本机镜像支持允许删除未备份镜像")
         if action.action != "restore_data" and action.snapshot_id is not None:
             raise ReleaseError("只有数据库恢复接受快照编号")
         view: Final = self.view()
@@ -270,7 +289,7 @@ class ReleaseService:
             view.job and view.job.status == "failed" and view.job.phase == "需要人工恢复" and view.job.recovery_id
         ):
             raise ReleaseError("没有需要人工恢复的失败任务")
-        if action.action in ("apply", "delete", "scan", "deploy", "recover", "restore_data") and action.text:
+        if action.action in ("apply", "delete", "scan", "deploy", "recover", "restore_data", "prune_dangling_images") and action.text:
             raise ReleaseError("此操作不接受说明内容")
         if action.action not in ("apply", "delete", "note", "restore_data") and action.version_id is not None:
             raise ReleaseError("此操作不接受目标版本")
@@ -712,6 +731,21 @@ class ReleaseService:
             self.phase(recovery_job, "恢复原运行版本", saved_recovery.pair.id)
             self._restore_recovery(saved_recovery, recovery_job.database_recovery)
             return
+        if action.action == "prune_dangling_images":
+            observed_current: Final = self.current_or_none()
+            if (observed_current.id if observed_current else None) != job.expected_current_id:
+                raise ReleaseError("确认后运行版本已变化，请重新操作")
+            self.phase(job, "清理悬空 Docker 镜像")
+            removed_count, freed_bytes = self.runtime.prune_dangling_images()
+            self.store.touch()
+            summary: Final = (
+                f"已清理 {removed_count} 个悬空镜像，释放 {_format_bytes(freed_bytes)}"
+                if removed_count > 0
+                else "未发现可清理的悬空镜像"
+            )
+            latest_job: Final = next(item for item in self.store.jobs() if item.id == job.id)
+            self.store.save_job(latest_job.model_copy(update={"message": summary, "updated_at": time.time()}))
+            return
         current: Final = self.runtime.current()
         if current.id != job.expected_current_id:
             raise ReleaseError("确认后运行版本已变化，请重新操作")
@@ -743,7 +777,12 @@ class ReleaseService:
                 elif action.action == "delete_backups":
                     self._delete_backup(job, current, pair.id)
                 else:
-                    self.phase(job, f"删除本机镜像 {pair.commit[:10]}，保留归档")
+                    label: Final = (
+                        f"删除未备份本机镜像 {pair.commit[:10]}"
+                        if action.allow_unbacked and self.store.backup(pair.id) is None
+                        else f"删除本机镜像 {pair.commit[:10]}，保留归档"
+                    )
+                    self.phase(job, label)
                     self.runtime.remove_images(pair)
                     self.store.touch()
             return

@@ -123,6 +123,8 @@ class LocalReleaseVersion(BaseModel):
 class ReleaseImageView(BaseModel):
     versions: tuple[LocalReleaseVersion, ...]
     revision: int
+    dangling_image_count: int = Field(default=0, ge=0)
+    dangling_image_bytes: int = Field(default=0, ge=0)
 
 
 class ReleaseAction(BaseModel):
@@ -139,6 +141,7 @@ class ReleaseAction(BaseModel):
         "backup_selected",
         "delete_backups",
         "delete_images",
+        "prune_dangling_images",
         "upgrade_cards",
     ]
     card_ids: tuple[UUID, ...] | None = Field(default=None, min_length=1, max_length=100)
@@ -149,6 +152,7 @@ class ReleaseAction(BaseModel):
     revision: int = Field(ge=0)
     force: bool = False
     force_acknowledgement: str = Field(default="", max_length=40)
+    allow_unbacked: bool = False
     snapshot_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")] | None = None
     candidate: ReleaseCandidate | None = None
 

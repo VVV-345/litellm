@@ -203,3 +203,61 @@ def test_storage_usage_splits_cards_category_and_proxies_cleanup(tmp_path: Path)
 
     refreshed: Final = admin.get("/account_pool/storage-usage").json()
     assert refreshed["cached"] is False
+
+
+def test_storage_usage_and_cleanup_forward_rollout_items_and_entry_names(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_bytes(b"a" * 100)
+    calls: list[tuple[str, str, bytes | None]] = []  # mutable-ok: test call recorder
+    manager_usage_bytes: Final = (
+        b'{"items":[],'
+        b'"cleanable":[{"key":"runtime_rollouts","bytes":300,"item_count":1,"min_age_hours":24}],'
+        b'"rollout_items":[{"release_id":"rel-1","bytes":300,"file_count":3,"age_hours":30.5,"active":false,"cleanable":true,"truncated":false}],'
+        b'"truncated":false}'
+    )
+
+    async def manager_proxy(method: str, path: str, body: bytes | None = None) -> httpx.Response:
+        calls.append((method, path, body))
+        if method == "POST":
+            return httpx.Response(
+                200,
+                content=b'{"target":"runtime_rollouts","removed_count":1,"freed_bytes":300}',
+                headers=(("content-type", "application/json"),),
+            )
+        return httpx.Response(200, content=manager_usage_bytes, headers=(("content-type", "application/json"),))
+
+    collector: Final = ProjectStorageCollector(project_root_resolver=lambda: tmp_path, full_log_dir_resolver=lambda: None)
+    admin: Final = _build_client(role=LitellmUserRoles.PROXY_ADMIN, collector=collector, manager_request=manager_proxy)
+    usage: Final = admin.get("/account_pool/storage-usage").json()
+    assert usage["rollout_items"] == [
+        {
+            "release_id": "rel-1",
+            "bytes": 300,
+            "file_count": 3,
+            "age_hours": 30.5,
+            "active": False,
+            "cleanable": True,
+            "truncated": False,
+        }
+    ]
+    assert admin.post("/account_pool/storage-cleanup", json={"target": "runtime_rollouts", "entry_names": ["../bad"]}).status_code == 422
+    cleaned: Final = admin.post(
+        "/account_pool/storage-cleanup",
+        json={"target": "runtime_rollouts", "entry_names": ["rel-1"]},
+    )
+    assert cleaned.status_code == 200
+    assert calls[-1] == ("POST", "/api/storage-cleanup", b'{"target":"runtime_rollouts","entry_names":["rel-1"]}')
+
+    # 旧 Manager 不返回 rollout_items 时默认返回空数组。
+    async def old_manager(method: str, path: str) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=b'{"items":[],"truncated":false}',
+            headers=(("content-type", "application/json"),),
+        )
+
+    legacy_admin: Final = _build_client(
+        role=LitellmUserRoles.PROXY_ADMIN,
+        collector=ProjectStorageCollector(project_root_resolver=lambda: tmp_path, full_log_dir_resolver=lambda: None),
+        manager_request=old_manager,
+    )
+    assert legacy_admin.get("/account_pool/storage-usage").json()["rollout_items"] == []

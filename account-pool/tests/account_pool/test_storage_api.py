@@ -242,3 +242,87 @@ def test_storage_cleanup_protects_active_rollouts_and_fails_closed(tmp_path: Pat
     }
     assert active_dir.exists()
     assert not stale_dir.exists()
+
+
+def test_rollout_items_and_selective_cleanup_respect_active_and_validation(tmp_path: Path) -> None:
+    import os
+
+    now_epoch: Final = 1_800_000_000.0
+    data_dir: Final = tmp_path / "manager-data"
+    active_dir: Final = data_dir / "runtime-rollouts" / "rel-active"
+    active_dir.mkdir(parents=True)
+    active_file: Final = active_dir / "backup.bin"
+    active_file.write_bytes(b"a" * 500)
+    os.utime(active_file, (now_epoch - 100_000, now_epoch - 100_000))
+    os.utime(active_dir, (now_epoch - 100_000, now_epoch - 100_000))
+
+    expired_dir: Final = data_dir / "runtime-rollouts" / "rel-expired"
+    expired_dir.mkdir(parents=True)
+    expired_file: Final = expired_dir / "backup.bin"
+    expired_file.write_bytes(b"e" * 300)
+    os.utime(expired_file, (now_epoch - 100_000, now_epoch - 100_000))
+    os.utime(expired_dir, (now_epoch - 100_000, now_epoch - 100_000))
+
+    recent_dir: Final = data_dir / "runtime-rollouts" / "rel-recent"
+    recent_dir.mkdir(parents=True)
+    recent_file: Final = recent_dir / "backup.bin"
+    recent_file.write_bytes(b"r" * 120)
+    os.utime(recent_file, (now_epoch - 600, now_epoch - 600))
+    os.utime(recent_dir, (now_epoch - 600, now_epoch - 600))
+
+    async def active_reader() -> frozenset[str] | None:
+        return frozenset(("rel-active",))
+
+    def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
+        if authorization != "Bearer secret-token":
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid manager token")
+
+    app: Final = FastAPI()
+    collector: Final = ManagerStorageCollector(
+        data_dir,
+        active_rollout_release_ids_reader=active_reader,
+        wall_clock=lambda: now_epoch,
+    )
+    app.include_router(create_storage_router(collector, require_token))
+    client: Final = TestClient(app)
+    headers: Final = (("Authorization", "Bearer secret-token"),)
+
+    usage: Final = client.get("/api/storage-usage", headers=headers).json()
+    by_id: Final = {item["release_id"]: item for item in usage["rollout_items"]}
+    assert by_id["rel-active"]["active"] is True
+    assert by_id["rel-active"]["cleanable"] is False
+    assert by_id["rel-expired"]["active"] is False
+    assert by_id["rel-expired"]["cleanable"] is True
+    assert by_id["rel-recent"]["active"] is False
+    assert by_id["rel-recent"]["cleanable"] is False
+
+    for bad_payload in (
+        {"target": "oauth_browser_temp", "entry_names": ("rel-recent",)},
+        {"target": "runtime_rollouts", "entry_names": ()},
+        {"target": "runtime_rollouts", "entry_names": ("../escape",)},
+        {"target": "runtime_rollouts", "entry_names": ("a/b",)},
+        {"target": "runtime_rollouts", "entry_names": ("..",)},
+    ):
+        assert client.post("/api/storage-cleanup", headers=headers, json=bad_payload).status_code == 422
+
+    # 显式尝试删除活跃目录时应跳过保护。
+    protected_res: Final = client.post(
+        "/api/storage-cleanup",
+        headers=headers,
+        json={"target": "runtime_rollouts", "entry_names": ["rel-active"]},
+    )
+    assert protected_res.status_code == 200
+    assert protected_res.json() == {"target": "runtime_rollouts", "removed_count": 0, "freed_bytes": 0}
+    assert active_dir.exists()
+
+    # 显式删除非活跃的 24h 内目录允许人工立即清理，不影响其他目录。
+    selective_res: Final = client.post(
+        "/api/storage-cleanup",
+        headers=headers,
+        json={"target": "runtime_rollouts", "entry_names": ["rel-recent", "rel-active"]},
+    )
+    assert selective_res.status_code == 200
+    assert selective_res.json() == {"target": "runtime_rollouts", "removed_count": 1, "freed_bytes": 120}
+    assert not recent_dir.exists()
+    assert expired_dir.exists()
+    assert active_dir.exists()

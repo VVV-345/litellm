@@ -2,18 +2,32 @@
 import { apiClient } from "@/components/networking";
 import type { components } from "@/lib/http/schema";
 
-export type ReleaseView = components["schemas"]["ReleaseView"];
-export type ReleaseAction = Omit<components["schemas"]["ReleaseConfirmation"]["action"], "text" | "force" | "force_acknowledgement" | "version_ids"> & {
+export type ReleaseAction = Omit<
+  components["schemas"]["ReleaseConfirmation"]["action"],
+  "action" | "text" | "force" | "force_acknowledgement" | "version_ids"
+> & {
+  action: components["schemas"]["ReleaseConfirmation"]["action"]["action"] | "prune_dangling_images";
   text?: string;
   force?: boolean;
   force_acknowledgement?: string;
+  allow_unbacked?: boolean;
   version_ids?: string[];
 };
-export type ReleaseConfirmation = components["schemas"]["ReleaseConfirmation"];
-export type ReleaseJob = components["schemas"]["ReleaseJob"];
+export type ReleaseConfirmation = Omit<components["schemas"]["ReleaseConfirmation"], "action"> & {
+  action: ReleaseAction;
+};
+export type ReleaseJob = Omit<components["schemas"]["ReleaseJob"], "action"> & {
+  action: ReleaseAction;
+};
+export type ReleaseView = Omit<components["schemas"]["ReleaseView"], "job"> & {
+  job?: ReleaseJob | null;
+};
 export type ReleaseVersion = components["schemas"]["ReleaseVersion"];
 export type ReleaseCommands = components["schemas"]["ReleaseCommands"];
-export type ReleaseImageView = components["schemas"]["ReleaseImageView"];
+export type ReleaseImageView = components["schemas"]["ReleaseImageView"] & {
+  dangling_image_count?: number;
+  dangling_image_bytes?: number;
+};
 export type RuntimeCardsView = components["schemas"]["RuntimeCardsView"];
 export type AutoUpdateView = components["schemas"]["AutoUpdateView"];
 export type AutoUpdateSettings = components["schemas"]["AutoUpdateSettings"];

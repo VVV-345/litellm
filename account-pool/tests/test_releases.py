@@ -67,6 +67,8 @@ class Runtime:
         self.unsafe_startup = None
         self.local_pairs = (CURRENT, OLD, NEW)
         self.used_pairs: tuple[str, ...] = ()
+        self.dangling_count = 0
+        self.dangling_bytes = 0
 
     def check_health(self, pair: ReleasePair) -> None:
         if self.fail_health:
@@ -86,6 +88,16 @@ class Runtime:
             raise ReleaseError("镜像被容器引用")
         self.local_pairs = tuple(item for item in self.local_pairs if item.id != selected.id)
         self.events += ("remove:" + selected.id,)
+
+    def dangling_images_summary(self) -> tuple[int, int]:
+        return (self.dangling_count, self.dangling_bytes)
+
+    def prune_dangling_images(self) -> tuple[int, int]:
+        removed = (self.dangling_count, self.dangling_bytes)
+        self.dangling_count = 0
+        self.dangling_bytes = 0
+        self.events += ("prune_dangling_images",)
+        return removed
 
     def compose(self) -> bytes:
         return json.dumps(
@@ -546,6 +558,77 @@ def test_batch_actions_reject_empty_duplicate_or_mixed_targets(setup, operation)
             service.prepare(
                 ReleaseAction(action=operation, version_ids=targets, version_id=single, revision=0), "admin"
             )
+
+
+def test_images_reports_dangling_summary_and_prune_action_runs(setup) -> None:
+    service, runtime, clock = setup
+    runtime.dangling_count = 3
+    runtime.dangling_bytes = 2 * 1024 * 1024
+    inventory: Final = service.images()
+    assert inventory.dangling_image_count == 3
+    assert inventory.dangling_image_bytes == 2 * 1024 * 1024
+
+    with pytest.raises(ReleaseError, match="未备份"):
+        service.prepare(ReleaseAction(action="prune_dangling_images", allow_unbacked=True, revision=0), "admin")
+    with pytest.raises(ReleaseError, match="说明"):
+        service.prepare(ReleaseAction(action="prune_dangling_images", text="nope", revision=0), "admin")
+
+    job: Final = queued(service, clock, ReleaseAction(action="prune_dangling_images", revision=0))
+    service.run(job)
+    finished: Final = service.store.jobs()[0]
+    assert finished.status == "succeeded"
+    assert "3 个悬空镜像" in finished.message
+    assert "2.00 MB" in finished.message
+    assert "prune_dangling_images" in runtime.events
+    assert runtime.dangling_count == 0
+
+
+def test_delete_images_allow_unbacked_only_deletes_unreferenced_old_images(setup) -> None:
+    service, runtime, clock = setup
+    with pytest.raises(ReleaseError, match="备份"):
+        service.prepare(ReleaseAction(action="delete_images", version_ids=(OLD.id,), revision=0), "admin")
+
+    with pytest.raises(ReleaseError, match="当前|引用"):
+        service.prepare(
+            ReleaseAction(action="delete_images", version_ids=(CURRENT.id,), allow_unbacked=True, revision=0),
+            "admin",
+        )
+
+    runtime.used_pairs = (NEW.id,)
+    with pytest.raises(ReleaseError, match="容器"):
+        service.prepare(
+            ReleaseAction(action="delete_images", version_ids=(NEW.id,), allow_unbacked=True, revision=0),
+            "admin",
+        )
+    runtime.used_pairs = ()
+
+    failed_job: Final = queued(service, clock, action(service, "guide", text="marker"))
+    service.store.save_job(failed_job.model_copy(update={"status": "failed", "recovery_id": NEW.id}))
+    with pytest.raises(ReleaseError, match="恢复"):
+        service.prepare(
+            ReleaseAction(
+                action="delete_images",
+                version_ids=(NEW.id,),
+                allow_unbacked=True,
+                revision=service.store.settings()[0],
+            ),
+            "admin",
+        )
+
+    delete_job: Final = queued(
+        service,
+        clock,
+        ReleaseAction(
+            action="delete_images",
+            version_ids=(OLD.id,),
+            allow_unbacked=True,
+            revision=service.store.settings()[0],
+        ),
+    )
+    service.run(delete_job)
+    assert service.store.jobs()[0].status == "succeeded"
+    assert OLD not in runtime.discover()
+    assert CURRENT in runtime.discover()
 
 
 def test_queue_rechecks_current_and_commands_use_selected_commit(setup: tuple[ReleaseService, Runtime, Clock]) -> None:

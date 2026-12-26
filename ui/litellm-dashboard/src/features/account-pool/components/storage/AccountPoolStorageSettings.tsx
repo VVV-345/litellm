@@ -45,6 +45,7 @@ import { clearFullLogs, fullLogStorage } from "@/components/view_logs/fullLogsAp
 import { clearOperationLogs, getOperationLogStorage } from "@/components/view_logs/operationLogsApi";
 import { pageHref } from "@/utils/migratedPages";
 import { toast } from "@/lib/toast";
+import { listReleases, type ReleaseView } from "../../api/AccountPoolReleasesApi";
 import {
   cleanupAccountPoolStorage,
   clearAccountPoolManagerLogs,
@@ -59,6 +60,8 @@ import { accountPoolQueryKeys } from "../../hooks/accountPoolQueryKeys";
 import { formatDateTime } from "../../utils/AccountPoolFormatters";
 import { canManageAccountPool } from "../../utils/AccountPoolPermissions";
 import { formatStorageBytes } from "../dashboard/AccountPoolStorageCard";
+import { releaseBackupBytes, StorageReleaseCleanupCard } from "./StorageReleaseCleanupCard";
+import { StorageRolloutItemsPanel } from "./StorageRolloutItemsPanel";
 
 type RetentionChoice = "all" | "7" | "14" | "30" | "45";
 type ManagerLogRetentionChoice = "7" | "14" | "30" | "45";
@@ -66,7 +69,7 @@ type PendingAction =
   | { kind: "full_logs"; days: RetentionChoice }
   | { kind: "operation_logs"; days: RetentionChoice }
   | { kind: "manager_logs"; days: ManagerLogRetentionChoice }
-  | { kind: AccountPoolCleanupTarget };
+  | { kind: AccountPoolCleanupTarget; entryNames?: string[] };
 
 export interface AccountPoolStorageSettingsProps {
   accessToken: string | null;
@@ -141,6 +144,18 @@ export const AccountPoolStorageSettings = ({
     staleTime: 30_000,
   });
 
+  const releasesQuery = useQuery<ReleaseView>({
+    queryKey: accountPoolQueryKeys.releases(accessToken),
+    queryFn: () => listReleases(accessToken!),
+    enabled: authorized,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const refreshReleases = async () => {
+    await queryClient.invalidateQueries({ queryKey: accountPoolQueryKeys.releases(accessToken) });
+  };
+
   const refreshAll = async () => {
     if (!accessToken || refreshing) return;
     setRefreshing(true);
@@ -150,6 +165,7 @@ export const AccountPoolStorageSettings = ({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["storage", "full-logs", accessToken] }),
         queryClient.invalidateQueries({ queryKey: ["storage", "operation-logs", accessToken] }),
+        refreshReleases(),
       ]);
     } catch (error) {
       const message = error instanceof Error ? error.message : t("storageSettings.loadError");
@@ -172,6 +188,9 @@ export const AccountPoolStorageSettings = ({
     }
     if (action.kind === "oauth_browser_temp") {
       return t("storageSettings.confirmOauthTemp");
+    }
+    if (action.entryNames && action.entryNames.length > 0) {
+      return t("storageSettings.confirmSelectedRollouts", { count: action.entryNames.length });
     }
     return t("storageSettings.confirmRollouts");
   };
@@ -204,7 +223,10 @@ export const AccountPoolStorageSettings = ({
           deleted: formatNumber(result.deleted, locale),
         });
       } else {
-        const result = await cleanupAccountPoolStorage(accessToken, action.kind);
+        const result =
+          action.kind === "runtime_rollouts" && action.entryNames?.length
+            ? await cleanupAccountPoolStorage(accessToken, action.kind, action.entryNames)
+            : await cleanupAccountPoolStorage(accessToken, action.kind);
         const name = t(
           action.kind === "oauth_browser_temp" ? "storageSettings.oauthTempTitle" : "storageSettings.rolloutsTitle",
         );
@@ -358,6 +380,9 @@ export const AccountPoolStorageSettings = ({
   const cleanableMap = new Map((usage?.cleanable ?? []).map((item) => [item.key, item]));
   const oauthTemp = cleanableMap.get("oauth_browser_temp");
   const rollouts = cleanableMap.get("runtime_rollouts");
+  const rolloutItems = usage?.rollout_items ?? [];
+  const backedVersions = (releasesQuery.data?.versions ?? []).filter((item) => item.backup !== null && item.backup !== undefined);
+  const releaseBackupTotal = backedVersions.reduce((sum, item) => sum + releaseBackupBytes(item), 0);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-6" data-testid="storage-settings-page">
@@ -400,6 +425,14 @@ export const AccountPoolStorageSettings = ({
                 <CardTitle className="mt-0.5 font-mono text-3xl tabular-nums">
                   {usage ? formatStorageBytes(usage.project_bytes) : "--"}
                 </CardTitle>
+              )}
+              {backedVersions.length > 0 && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {t("storageSettings.releaseBackupSummary", {
+                    size: formatStorageBytes(releaseBackupTotal),
+                    count: formatNumber(backedVersions.length, locale),
+                  })}
+                </p>
               )}
             </div>
             {usage && (
@@ -620,34 +653,51 @@ export const AccountPoolStorageSettings = ({
           )}
 
           {rollouts && (
-            <div className="flex flex-wrap items-center justify-between gap-4 py-3 last:pb-0">
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <FolderOpen className="size-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-                  <span className="font-medium text-foreground">{t("storageSettings.rolloutsTitle")}</span>
-                  <Badge variant="secondary" className="font-mono tabular-nums">
-                    {formatStorageBytes(rollouts.bytes)} ·{" "}
-                    {t("storageSettings.dirs", { count: formatNumber(rollouts.item_count, locale) })}
-                  </Badge>
+            <div className="py-3 last:pb-0">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FolderOpen className="size-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                    <span className="font-medium text-foreground">{t("storageSettings.rolloutsTitle")}</span>
+                    <Badge variant="secondary" className="font-mono tabular-nums">
+                      {formatStorageBytes(rollouts.bytes)} · {t("storageSettings.dirs", { count: formatNumber(rollouts.item_count, locale) })}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t("storageSettings.rolloutsDesc", { hours: rollouts.min_age_hours })}</p>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  {t("storageSettings.rolloutsDesc", { hours: rollouts.min_age_hours })}
-                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busyAction !== null || rollouts.item_count === 0}
+                  onClick={() => setPendingAction({ kind: "runtime_rollouts" })}
+                >
+                  <Trash2 className="size-3.5" aria-hidden="true" />
+                  {t(rollouts.item_count === 0 ? "storageSettings.nothingToClean" : "storageSettings.clean")}
+                </Button>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busyAction !== null || rollouts.item_count === 0}
-                onClick={() => setPendingAction({ kind: "runtime_rollouts" })}
-              >
-                <Trash2 className="size-3.5" aria-hidden="true" />
-                {t(rollouts.item_count === 0 ? "storageSettings.nothingToClean" : "storageSettings.clean")}
-              </Button>
+              <StorageRolloutItemsPanel
+                items={rolloutItems}
+                disabled={busyAction !== null}
+                locale={locale}
+                onDeleteSelected={(entryNames) => setPendingAction({ kind: "runtime_rollouts", entryNames })}
+              />
             </div>
           )}
         </CardContent>
       </Card>
+
+      {accessToken && (
+        <StorageReleaseCleanupCard
+          accessToken={accessToken}
+          locale={locale}
+          releasesView={releasesQuery.data}
+          releasesLoading={releasesQuery.isLoading}
+          releasesError={releasesQuery.error}
+          onReleasesChanged={refreshAll}
+          onFeedback={setFeedback}
+        />
+      )}
 
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">

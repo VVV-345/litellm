@@ -400,6 +400,44 @@ class DockerReleaseRuntime:
             if image.image_id in self.run("image", "ls", "--quiet", "--no-trunc").decode().split():
                 raise ReleaseError("镜像仍有引用，未完全删除，请重新扫描")
 
+    def dangling_images_summary(self) -> tuple[int, int]:
+        raw_ids: Final = tuple(
+            dict.fromkeys(
+                line.strip()
+                for line in self.run("image", "ls", "--filter", "dangling=true", "--quiet", "--no-trunc")
+                .decode()
+                .splitlines()
+                if re.fullmatch(r"sha256:[a-f0-9]{64}", line.strip())
+            )
+        )
+        if not raw_ids:
+            return (0, 0)
+        container_ids: Final = self.run("ps", "-aq").decode().split()
+        used_image_ids: Final[frozenset[str]] = (
+            frozenset(
+                container.image
+                for container in TypeAdapter(tuple[ContainerInspection, ...]).validate_json(
+                    self.run("inspect", *container_ids)
+                )
+            )
+            if container_ids
+            else frozenset()
+        )
+        reclaimable_ids: Final = tuple(image_id for image_id in raw_ids if image_id not in used_image_ids)
+        if not reclaimable_ids:
+            return (0, 0)
+        inspected: Final = TypeAdapter(tuple[ImageInspection, ...]).validate_json(
+            self.run("image", "inspect", *reclaimable_ids)
+        )
+        return (len(inspected), sum(max(0, image.size) for image in inspected))
+
+    def prune_dangling_images(self) -> tuple[int, int]:
+        before_count, before_bytes = self.dangling_images_summary()
+        # 仅清理无标签且未被容器引用的悬空镜像，严禁传入 -a 或 --volumes。
+        self.run("image", "prune", "-f", timeout=300)
+        after_count, after_bytes = self.dangling_images_summary()
+        return (max(0, before_count - after_count), max(0, before_bytes - after_bytes))
+
     def compose(self) -> bytes:
         raw: Final = self.run(
             "compose",

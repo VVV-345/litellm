@@ -66,9 +66,18 @@ def create_release_router(
                             "Content-Type": "application/json",
                         }
                     ),
-                    content=body.model_dump_json(exclude_none=True).encode() if body else None,
+                    content=(
+                        body.model_dump_json(
+                            exclude_none=True,
+                            exclude=frozenset(("allow_unbacked",))
+                            if isinstance(body, ReleaseAction) and not body.allow_unbacked
+                            else None,
+                        ).encode()
+                        if body
+                        else None
+                    ),
                     timeout=150 if path == "/cards" else (
-                        300 if isinstance(body, ReleaseAction) and body.action in ("apply", "restore_data", "delete_images")
+                        300 if isinstance(body, ReleaseAction) and body.action in ("apply", "restore_data", "delete_images", "prune_dangling_images")
                         else 30
                     ),
                 )

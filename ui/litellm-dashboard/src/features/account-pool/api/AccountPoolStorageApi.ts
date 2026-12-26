@@ -35,6 +35,16 @@ export interface AccountPoolStorageCleanableItem {
   readonly truncated: boolean;
 }
 
+export interface AccountPoolStorageRolloutItem {
+  readonly release_id: string;
+  readonly bytes: number;
+  readonly file_count: number;
+  readonly age_hours: number;
+  readonly active: boolean;
+  readonly cleanable: boolean;
+  readonly truncated: boolean;
+}
+
 export interface AccountPoolStorageCategorySummary {
   readonly category: AccountPoolStorageSummaryCategory;
   readonly bytes: number;
@@ -62,6 +72,7 @@ export interface AccountPoolStorageUsage {
   readonly items: readonly AccountPoolStorageUsageItem[];
   readonly cards?: readonly AccountPoolStorageCardItem[];
   readonly cleanable?: readonly AccountPoolStorageCleanableItem[];
+  readonly rollout_items?: readonly AccountPoolStorageRolloutItem[];
   readonly categories?: readonly AccountPoolStorageCategorySummary[];
   readonly collected_at: string;
   readonly cached: boolean;
@@ -83,10 +94,11 @@ export const getAccountPoolStorageUsage = (
 export const cleanupAccountPoolStorage = (
   accessToken: string,
   target: AccountPoolCleanupTarget,
+  entryNames?: readonly string[],
 ): Promise<AccountPoolStorageCleanupResult> =>
   apiClient.post<AccountPoolStorageCleanupResult>("/account_pool/storage-cleanup", {
     accessToken,
-    body: { target },
+    body: entryNames && entryNames.length > 0 ? { target, entry_names: [...entryNames] } : { target },
   });
 
 export const clearAccountPoolManagerLogs = (

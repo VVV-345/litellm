@@ -51,7 +51,12 @@ def test_image_inventory_is_admin_only_and_does_not_create_backups(monkeypatch, 
         response = client.get("/releases/images")
     assert response.status_code == (200 if admin else 403)
     if admin:
-        assert response.json() == {"versions": [], "revision": 4}
+        assert response.json() == {
+        "versions": [],
+        "revision": 4,
+        "dangling_image_count": 0,
+        "dangling_image_bytes": 0,
+    }
         assert response.headers["Cache-Control"] == "no-store"
 
 
@@ -176,3 +181,45 @@ def test_runtime_card_inventory_requires_admin_and_does_not_expose_worker_token(
         response = client.get("/releases/cards")
     assert response.status_code == (200 if admin else 403)
     assert "s" * 32 not in response.text
+
+
+def test_prepare_omits_default_allow_unbacked_for_older_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    monkeypatch.setenv("ACCOUNT_POOL_RELEASE_TOKEN", "s" * 32)
+    sent_bodies: list[dict[str, object]] = []  # mutable-ok: test payload recorder
+    app: Final = FastAPI()
+    app.dependency_overrides[user_api_key_auth] = lambda: UserAPIKeyAuth(user_id="admin")
+
+    def authorize(_user: UserAPIKeyAuth) -> None:
+        return None
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        sent_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "token": "f" * 64,
+                "action": json.loads(request.content.decode("utf-8")),
+                "delay_seconds": 10,
+                "current_commit": None,
+            },
+        )
+
+    app.include_router(
+        create_release_router(authorize, lambda: httpx.AsyncClient(transport=httpx.MockTransport(transport)))
+    )
+    pair_id: Final = "a" * 24
+    with TestClient(app) as client:
+        first: Final = client.post(
+            "/releases/prepare",
+            json={"action": "delete_images", "version_ids": [pair_id], "revision": 1},
+        )
+        second: Final = client.post(
+            "/releases/prepare",
+            json={"action": "delete_images", "version_ids": [pair_id], "allow_unbacked": True, "revision": 1},
+        )
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert "allow_unbacked" not in sent_bodies[0]
+    assert sent_bodies[1]["allow_unbacked"] is True

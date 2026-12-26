@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import time
 from collections import deque
@@ -15,7 +16,7 @@ from typing import Annotated, Final, Literal, TypeAlias
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
@@ -25,6 +26,7 @@ _DEFAULT_MAX_SCAN_SECONDS: Final = 4.0
 _DEFAULT_MAX_ENTRIES: Final = 150_000
 _MAX_ITEMS: Final = 10
 _DEFAULT_FULL_LOG_DIR: Final = Path("/var/lib/litellm/full-logs")
+_SAFE_ROLLOUT_ENTRY_PATTERN: Final = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 StorageCategory: TypeAlias = Literal["app", "logs", "data", "database"]
 StorageSummaryCategory: TypeAlias = Literal["app", "logs", "cards", "data", "database"]
@@ -75,10 +77,36 @@ class StorageCategorySummary(BaseModel):
     share_percent: float = Field(ge=0.0, le=100.0)
 
 
+class StorageRolloutItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    release_id: str = Field(min_length=1, max_length=128)
+    bytes: int = Field(ge=0)
+    file_count: int = Field(ge=0)
+    age_hours: float = Field(ge=0.0)
+    active: bool
+    cleanable: bool
+    truncated: bool = False
+
+
 class StorageCleanupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     target: CleanupTarget
+    entry_names: tuple[str, ...] | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def _validate_entry_names(self) -> StorageCleanupRequest:
+        if self.entry_names is None:
+            return self
+        if self.target != "runtime_rollouts":
+            raise ValueError("entry_names is only supported for runtime_rollouts")
+        if not self.entry_names:
+            raise ValueError("entry_names must not be empty")
+        for name in self.entry_names:
+            if name in (".", "..") or _SAFE_ROLLOUT_ENTRY_PATTERN.fullmatch(name) is None:
+                raise ValueError("invalid rollout entry name")
+        return self
 
 
 class StorageCleanupResult(BaseModel):
@@ -107,6 +135,7 @@ class AccountPoolStorageUsage(BaseModel):
     items: tuple[StorageUsageItem, ...] = ()
     cards: tuple[StorageCardItem, ...] = ()
     cleanable: tuple[StorageCleanableItem, ...] = ()
+    rollout_items: tuple[StorageRolloutItem, ...] = ()
     categories: tuple[StorageCategorySummary, ...] = ()
     collected_at: str
     cached: bool = False
@@ -147,12 +176,25 @@ class _ManagerCleanableItem(BaseModel):
     truncated: bool = False
 
 
+class _ManagerRolloutItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    release_id: str = Field(min_length=1, max_length=128)
+    bytes: int = Field(ge=0)
+    file_count: int = Field(ge=0)
+    age_hours: float = Field(ge=0.0)
+    active: bool
+    cleanable: bool
+    truncated: bool = False
+
+
 class _ManagerStoragePayload(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     items: tuple[_ManagerStorageItem, ...] = ()
     cards: tuple[_ManagerCardStorageItem, ...] = ()
     cleanable: tuple[_ManagerCleanableItem, ...] = ()
+    rollout_items: tuple[_ManagerRolloutItem, ...] = ()
     truncated: bool = False
 
 
@@ -558,6 +600,22 @@ class ProjectStorageCollector:
                 if manager_payload is not None
                 else ()
             )
+            rollout_items: Final = (
+                tuple(
+                    StorageRolloutItem(
+                        release_id=item.release_id,
+                        bytes=item.bytes,
+                        file_count=item.file_count,
+                        age_hours=item.age_hours,
+                        active=item.active,
+                        cleanable=item.cleanable,
+                        truncated=item.truncated,
+                    )
+                    for item in manager_payload.rollout_items
+                )
+                if manager_payload is not None
+                else ()
+            )
             result: Final = AccountPoolStorageUsage(
                 project_bytes=project_bytes,
                 project_file_count=project_files,
@@ -570,6 +628,7 @@ class ProjectStorageCollector:
                 items=items,
                 cards=cards,
                 cleanable=cleanable,
+                rollout_items=rollout_items,
                 categories=categories,
                 collected_at=datetime.now(timezone.utc).isoformat(),
                 cached=False,
@@ -625,7 +684,7 @@ def create_storage_router(
             raise HTTPException(status_code=503, detail="Manager storage cleanup unavailable")
         try:
             response: Final = await asyncio.wait_for(
-                manager_request("POST", "/api/storage-cleanup", payload.model_dump_json().encode("utf-8")),
+                manager_request("POST", "/api/storage-cleanup", payload.model_dump_json(exclude_none=True).encode("utf-8")),
                 timeout=30.0,
             )
         except (httpx.HTTPError, TimeoutError, OSError) as error:

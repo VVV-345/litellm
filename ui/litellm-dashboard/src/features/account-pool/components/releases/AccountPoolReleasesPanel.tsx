@@ -32,6 +32,7 @@ const actionTitles: Record<ReleaseAction["action"], string> = {
   backup_selected: "accountPool.imageArchive.backUpSelectedImages",
   delete_backups: "accountPool.releaseManagement.deleteBackupsInBulk",
   delete_images: "accountPool.releaseManagement.deleteLocalImagesInBulk",
+  prune_dangling_images: "storageSettings.confirmPruneDanglingTitle",
   deploy: "accountPool.releaseManagement.deployNewVersion",
   recover: "accountPool.releaseManagement.restoreRunningVersion",
   restore_data: "accountPool.releaseManagement.restoreApplicationAndDatabaseSnapshots",

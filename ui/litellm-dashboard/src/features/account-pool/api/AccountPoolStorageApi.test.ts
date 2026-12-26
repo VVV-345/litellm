@@ -48,6 +48,12 @@ describe("AccountPoolStorageApi", () => {
       body: { target: "oauth_browser_temp" },
     });
 
+    await cleanupAccountPoolStorage("token-abc", "runtime_rollouts", ["rel-a"]);
+    expect(postMock).toHaveBeenLastCalledWith("/account_pool/storage-cleanup", {
+      accessToken: "token-abc",
+      body: { target: "runtime_rollouts", entry_names: ["rel-a"] },
+    });
+
     deleteMock.mockResolvedValue({ deleted: 5 });
     await clearAccountPoolManagerLogs("token-abc", 14);
     expect(deleteMock).toHaveBeenCalledWith("/account_pool/manager-logs", {
