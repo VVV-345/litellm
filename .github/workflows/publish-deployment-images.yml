@@ -196,6 +196,7 @@ jobs:
             tests/test_litellm/llms/anthropic/experimental_pass_through/adapters/test_handler_reasoning_effort_normalization.py \
             tests/test_litellm/llms/openai/chat/test_openai_gpt_transformation.py::test_gpt62_and_63_astra_reject_none_effort_on_chat \
             tests/test_litellm/llms/openai/chat/test_openai_gpt_transformation.py::test_gpt63_astra_rejects_persistent_mode_on_chat \
+            tests/test_litellm/llms/openai/chat/test_openai_gpt_transformation.py::test_gpt63_astra_rejects_direct_reasoning_persistent_on_chat \
             tests/test_litellm/responses/test_responses_api_request_body.py::test_gpt63_astra_persistent_mode_and_clock_tool_survive_wire \
             tests/test_litellm/llms/anthropic/experimental_pass_through/messages/test_anthropic_experimental_pass_through_messages_handler.py::test_glm_messages_translates_thinking_to_chat_thinking_and_effort \
             tests/test_litellm/llms/anthropic/experimental_pass_through/messages/test_anthropic_experimental_pass_through_messages_handler.py::test_glm_explicit_native_messages_keeps_original_thinking \
@@ -286,6 +287,7 @@ jobs:
           npm exec -- vitest run --project unit \
             src/features/account-pool/api/AccountPoolManagementApi.test.ts \
             src/components/view_logs/logConversation.test.ts \
+            src/components/view_logs/fullLogSessionExport.test.ts \
             src/components/view_logs/conversationExport.test.ts \
             src/features/account-pool/api/AccountPoolApi.test.ts \
             src/features/account-pool/api/AccountPoolStorageApi.test.ts \
