@@ -37,13 +37,20 @@ class RuntimeVerifier:
         self.http: Final = http
         self.client: Final = HttpCLIProxyClient(secrets, client=http)
 
-    async def __call__(self, record: EnvironmentRecord, expected: str | None) -> str:
-        if expected is not None:
+    async def __call__(
+        self,
+        record: EnvironmentRecord,
+        expected: str | None,
+        *,
+        verify_post_switch: bool | None = None,
+    ) -> str:
+        post_switch: Final = expected is not None if verify_post_switch is None else verify_post_switch
+        if post_switch:
             for capability in ("managed-identity", "access-token-fallback"):
                 await self._require_management_auth(record, capability)
             await self.client.require_managed_identity(record)
             await self.client.require_access_token_fallback(record)
-        digest: Final = await self.client.runtime_state_digest(record, require_unique=expected is not None)
+        digest: Final = await self.client.runtime_state_digest(record, require_unique=post_switch)
         if expected is not None and not hmac.compare_digest(digest, expected):
             raise ValueError("runtime configuration, policy or credential changed during image replacement")
         return digest
@@ -118,13 +125,18 @@ class RuntimeRollout:
                 await self.checkpoints.save(replace(checkpoint, phase="backup"))
 
                 async def capture(current: EnvironmentRecord) -> str:
+                    if isinstance(self.verifier, RuntimeVerifier):
+                        return await self.verifier(current, None, verify_post_switch=False)
                     return await self.verifier(current, None)
 
                 expected: Final = await self.runtime.backup_runtime(record, directory, capture)
                 await self.checkpoints.save(replace(checkpoint, phase="switching"))
 
                 async def verify(current: EnvironmentRecord) -> None:
-                    await self.verifier(current, expected or None)
+                    if isinstance(self.verifier, RuntimeVerifier):
+                        await self.verifier(current, expected or None, verify_post_switch=True)
+                    else:
+                        await self.verifier(current, expected or None)
 
                 await self.runtime.rollout_runtime_image(record, directory, verify=verify)
                 return await self.checkpoints.save(replace(

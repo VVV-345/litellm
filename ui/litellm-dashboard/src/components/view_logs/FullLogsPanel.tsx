@@ -24,7 +24,18 @@ import { DataTablePagination } from "@/components/shared/DataTable/DataTablePagi
 import { ConversationRecordView } from "./ConversationRecordView";
 import { FullLogSessionHeader } from "./FullLogSessionHeader";
 import { downloadConversation } from "./conversationExport";
-import { conversationInput, formatCleanSessionMarkdown, userPromptSignature } from "./logConversation";
+import {
+  downloadCleanMarkdownFile,
+  groupAttempts,
+  loadAllSessionRecords,
+  turnDurationLabel,
+} from "./fullLogSessionExport";
+import {
+  conversationInput,
+  formatCleanSessionMarkdown,
+  isToolContinuationTurn,
+  userPromptSignature,
+} from "./logConversation";
 import {
   clearFullLogs,
   fullLogStorage,
@@ -42,38 +53,9 @@ import { LogAutoRefresh } from "./LogAutoRefresh";
 
 const formatCount = (value: number | null | undefined) => (value == null ? "0" : value.toLocaleString());
 
-function turnDurationLabel(startedAt: string, finishedAt: string): string {
-  const start = Date.parse(startedAt);
-  const end = Date.parse(finishedAt);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "-";
-  return `${((end - start) / 1000).toFixed(2)}s`;
-}
-
 function sessionDotClass(item: Pick<FullLogSummary, "incomplete" | "result">): string {
   if (item.incomplete || item.result.http_status >= 400) return "bg-amber-500";
   return "bg-emerald-500";
-}
-
-function downloadCleanMarkdownFile(content: string) {
-  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `session-${new Date().toISOString().replace(/[:.]/g, "-")}.md`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function groupAttempts(items: FullLogSummary[]) {
-  const groups = new Map<string, FullLogSummary[]>();
-  for (const item of items) {
-    const group = groups.get(item.request_id);
-    if (group) group.push(item);
-    else groups.set(item.request_id, [item]);
-  }
-  return Array.from(groups.values(), (group) => group.sort((a, b) => a.attempt - b.attempt));
 }
 
 function ConversationTurn({
@@ -273,6 +255,7 @@ export function FullLogsPanel({
   const [showThinking, setShowThinking] = useState(false);
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
   const [loadedRecords, setLoadedRecords] = useState<Record<string, FullLogRecord>>({});
+  const [exporting, setExporting] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
 
   const sessionsQuery = useQuery({
@@ -393,6 +376,7 @@ export function FullLogsPanel({
     );
     const dedupMap = new Map<string, boolean>();
     let previousSignature: string | null = null;
+    let previousLoaded: FullLogRecord | null = null;
     for (const attempts of ordered) {
       const latest = attempts[attempts.length - 1];
       const loaded = loadedRecords[latest.event_id];
@@ -401,12 +385,14 @@ export function FullLogsPanel({
         continue;
       }
       const signature = userPromptSignature(conversationInput(loaded.request));
-      if (signature !== null && signature === previousSignature) {
-        dedupMap.set(latest.event_id, true);
-      } else {
-        dedupMap.set(latest.event_id, false);
-        if (signature !== null) previousSignature = signature;
-      }
+      const duplicateToolPrompt =
+        signature !== null &&
+        signature === previousSignature &&
+        previousLoaded !== null &&
+        isToolContinuationTurn(previousLoaded.response, loaded.request);
+      dedupMap.set(latest.event_id, duplicateToolPrompt);
+      if (signature !== null) previousSignature = signature;
+      previousLoaded = loaded;
     }
     const items = ordered.map((attempts, index) => ({
       attempts,
@@ -417,19 +403,34 @@ export function FullLogsPanel({
     return sortOrder === "desc" ? [...items].reverse() : items;
   }, [recordsQuery.data?.items, loadedRecords, detailOffset, sortOrder]);
 
-  const exportLoadedSession = () => {
+  const exportLoadedSession = async () => {
+    if (exporting) return;
     const loadedList = groupedTurns
       .map((item) => loadedRecords[item.latest.event_id])
       .filter((record): record is FullLogRecord => Boolean(record));
-    if (loadedList.length === 0) {
-      toast.error(t("loadingBody"));
+    const completeOnPage =
+      !recordsQuery.data?.has_more &&
+      (counts == null || counts.requests <= groupedTurns.length) &&
+      loadedList.length === groupedTurns.length &&
+      loadedList.length > 0;
+    const exportList = (list: FullLogRecord[]) => {
+      if (viewMode === "clean") downloadCleanMarkdownFile(formatCleanSessionMarkdown(list, showThinking));
+      else downloadConversation(list, "markdown");
+    };
+    if (completeOnPage) {
+      exportList(loadedList);
       return;
     }
-    if (viewMode === "clean") {
-      downloadCleanMarkdownFile(formatCleanSessionMarkdown(loadedList, showThinking));
-      return;
+    setExporting(true);
+    try {
+      const allRecords = await loadAllSessionRecords(accessToken, detailFilters, loadedRecords);
+      if (allRecords.length === 0) toast.error(t("loadingBody"));
+      else exportList(allRecords);
+    } catch {
+      toast.error(t("loadError"));
+    } finally {
+      setExporting(false);
     }
-    downloadConversation(loadedList, "markdown");
   };
 
   const jumpToTurn = (turnId: string) => {
@@ -698,7 +699,8 @@ export function FullLogsPanel({
               onViewModeChange={setViewMode}
               onShowThinkingChange={setShowThinking}
               onToggleSortOrder={() => setSortOrder((order) => (order === "asc" ? "desc" : "asc"))}
-              onExport={exportLoadedSession}
+              onExport={() => void exportLoadedSession()}
+              exporting={exporting}
               onJumpToTurn={jumpToTurn}
             />
 

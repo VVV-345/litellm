@@ -396,3 +396,49 @@ async def test_rollout_passes_none_expected_state_after_stopped_card_backup(tmp_
     result = await service.card(record.id, "a" * 40, _NEW_IMAGE)
     assert result.phase == "verified"
     assert seen_expected == [None]
+
+
+@pytest.mark.parametrize("fault", ["none", "extra", "capability"])
+async def test_stopped_card_rollout_enforces_post_switch_capabilities_and_uniqueness(tmp_path: Path, fault: str):
+    import httpx
+    from account_pool.runtime_rollout import RuntimeRollout, RuntimeRolloutError, RuntimeVerifier
+    from account_pool.shared.secrets import EnvironmentSecretDeriver
+
+    record = _record().model_copy(update={"enabled": False, "status": EnvironmentStatus.COOLING_DOWN})
+    environments = Environments((record,))
+    checkpoints = Checkpoints()
+
+    class StoppedBackupRuntime(Runtime):
+        async def backup_runtime(self, rec, directory, capture):
+            self.events.append(("backup", rec.id))
+            return ""
+
+    def respond(request):
+        path = request.url.path
+        if path.endswith(("managed-identity", "access-token-fallback")):
+            if not request.headers.get("X-Management-Key"):
+                return httpx.Response(401)
+            return httpx.Response(200, json={"supported": True, "version": 2 if fault == "capability" else 1,
+                                            "token_refresh": False})
+        if path.endswith("config.yaml"):
+            return httpx.Response(200, text="request-retry: 0\n")
+        if path.endswith("download"):
+            return httpx.Response(200, json={"refresh_token": "fixture-refresh", "account_id": "fixture-account"})
+        return httpx.Response(200, json={"files": [
+            {"name": record.auth_file_name, "type": "codex", "disabled": True},
+            *([{"name": "duplicate.json", "type": "codex"}] if fault == "extra" else []),
+        ]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        verifier = RuntimeVerifier(http, EnvironmentSecretDeriver("s" * 32))
+        runtime = StoppedBackupRuntime(tmp_path)
+        runtime.checkpoints = checkpoints
+        service = RuntimeRollout(environments, checkpoints, runtime, CredentialOwnership(), verifier)
+        if fault == "none":
+            result = await service.card(record.id, "a" * 40, _NEW_IMAGE)
+            assert result.phase == "verified"
+        else:
+            with pytest.raises(RuntimeRolloutError):
+                await service.card(record.id, "a" * 40, _NEW_IMAGE)
+            saved = await checkpoints.get(record.id)
+            assert saved is not None and saved.phase == "failed"

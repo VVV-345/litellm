@@ -363,11 +363,25 @@ export function userPromptSignature(messages: readonly ConversationMessage[]): s
   if (!userMessage) return null;
   const text = userMessage.blocks
     .filter((block) => block.kind === "text" || block.kind === "attachment")
-    .map((block) => block.text)
+    .map((block) => (block.kind === "attachment" ? `[attachment:${block.name ?? ""}:${block.text}]` : block.text))
     .filter(Boolean)
     .join(" ");
   const normalized = normalizePromptText(text);
   return normalized || null;
+}
+
+/** 判断当前请求是否为上一轮工具调用后的续跑，仅此时去重重复的用户提问。 */
+export function isToolContinuationTurn(previousResponse: unknown, currentRequest: unknown): boolean {
+  const currentInputs = currentConversationInput(conversationInput(currentRequest));
+  if (
+    currentInputs.some(
+      (message) => message.role === "tool" || message.blocks.some((block) => block.kind === "tool_result"),
+    )
+  ) {
+    return true;
+  }
+  const previousOutputs = conversationOutput(previousResponse);
+  return previousOutputs.some((message) => message.blocks.some((block) => block.kind === "tool_call"));
 }
 
 /** 过滤工具调用、工具返回及不可读推理块，仅保留面向阅读的文本/附件（及可选思考）。 */
@@ -411,13 +425,20 @@ export function formatCleanSessionMarkdown(
   );
   const sections: string[] = [];
   let lastUserSignature: string | null = null;
+  let previousRecord: FullLogRecord | null = null;
   for (const record of ordered) {
     const inputs = conversationInput(record.request);
     const currentInputs = currentConversationInput(inputs);
     const outputs = conversationOutput(record.response);
     const signature = userPromptSignature(inputs);
-    const shouldEmitUser = signature !== null && signature !== lastUserSignature;
+    const isDuplicateToolPrompt =
+      signature !== null &&
+      signature === lastUserSignature &&
+      previousRecord !== null &&
+      isToolContinuationTurn(previousRecord.response, record.request);
+    const shouldEmitUser = signature !== null && !isDuplicateToolPrompt;
     if (signature !== null) lastUserSignature = signature;
+    previousRecord = record;
 
     if (shouldEmitUser) {
       const userBody = currentInputs

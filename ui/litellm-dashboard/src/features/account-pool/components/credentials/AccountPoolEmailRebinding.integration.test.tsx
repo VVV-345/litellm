@@ -193,6 +193,7 @@ it("renders 7-step progress and allows restarting after pre-commit auto-abort", 
         stage: "failed",
         email_changed: false,
         irreversible_started: false,
+        auto_aborted: true,
         message: "步骤 4（修改邮箱）触发异常自动终止：检测到页面要求验证原邮箱；已自动关闭浏览器、解除卡片占用并释放预占邮箱，可重新发起换绑",
       },
     ],
@@ -215,4 +216,26 @@ it("shows 7 / 7 when completed and 6 / 7 when post-change verification fails", a
   });
   renderPanel();
   await screen.findByText("7 / 7");
+});
+
+it("keeps cancel and retry controls for ordinary pre-commit failures when auto_aborted is false", async () => {
+  vi.mocked(api.getEmailBindings).mockResolvedValue({
+    version: 4,
+    mailboxes: [],
+    jobs: [
+      {
+        ...job,
+        stage: "failed",
+        email_changed: false,
+        irreversible_started: false,
+        auto_aborted: false,
+        message: "浏览器连接不可用；提交前可清理后重试",
+      },
+    ],
+  });
+  renderPanel();
+  await screen.findByText("浏览器连接不可用；提交前可清理后重试");
+  expect(screen.queryByText(/已自动释放/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "取消，释放未使用邮箱" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "重试准备浏览器" })).toBeEnabled();
 });

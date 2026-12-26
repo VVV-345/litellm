@@ -66,6 +66,7 @@ class BindingView(BaseModel):
     message: str = "请核对原卡片与目标邮箱，确认后才会暂停卡片并换绑"
     irreversible_started: bool = False
     email_changed: bool = False
+    auto_aborted: bool = False
     browser_session_id: UUID | None = None
     oauth_job_id: UUID | None = None
     confirmed_at: datetime | None = None

@@ -1019,12 +1019,12 @@ async def test_gpt63_astra_persistent_mode_and_clock_tool_survive_wire(entry):
             await litellm.anthropic.messages.acreate(
                 messages=[{"role": "user", "content": "hello"}],
                 max_tokens=128,
+                tools=clock_tools,
                 **kwargs,
             )
 
     assert len(captured) == 1
     assert captured[0]["reasoning"] == requested_reasoning
-    if entry == "responses":
-        assert captured[0]["tools"] == clock_tools
+    assert captured[0]["tools"] == clock_tools
     assert "thinking" not in captured[0]
     assert "reasoning_effort" not in captured[0]

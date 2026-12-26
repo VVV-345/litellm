@@ -476,4 +476,77 @@ describe("FullLogsPanel", () => {
     expect(await screen.findAllByText("修复鉴权问题")).toHaveLength(2);
     expect(screen.getByText(/调用工具 · read_file/)).toBeInTheDocument();
   });
+
+  it("keeps consecutive independent identical user prompts and exports all pages of a multi-page session", async () => {
+    const user = userEvent.setup();
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const origClick = HTMLAnchorElement.prototype.click;
+    let exportedBlob: Blob | null = null;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      exportedBlob = blob;
+      return "blob:export-test";
+    });
+    URL.revokeObjectURL = vi.fn();
+    HTMLAnchorElement.prototype.click = vi.fn();
+
+    const baseTurn = {
+      ...log,
+      incomplete: false,
+      result: { ...log.result, http_status: 200, cost_usd: 0.001 },
+    };
+    const r1 = {
+      ...baseTurn,
+      event_id: "p1",
+      request_id: "p1",
+      started_at: "2026-09-16T12:00:00Z",
+      request: { messages: [{ role: "user", content: "继续" }] },
+      response: { choices: [{ message: { role: "assistant", content: "第一轮回复" } }] },
+    };
+    const r2 = {
+      ...baseTurn,
+      event_id: "p2",
+      request_id: "p2",
+      started_at: "2026-09-16T12:00:05Z",
+      request: { messages: [{ role: "user", content: "继续" }] },
+      response: { choices: [{ message: { role: "assistant", content: "第二轮回复" } }] },
+    };
+    const totals = {
+      requests: 2,
+      attempts: 2,
+      input_tokens: 20,
+      output_tokens: 10,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      cost_usd: 0.002,
+      unknown_cost_attempts: 0,
+    };
+    vi.mocked(listFullLogs).mockImplementation(async (_, query) =>
+      query.offset === 0
+        ? { items: [r1], has_more: true, totals }
+        : { items: [r2], has_more: false, totals },
+    );
+    vi.mocked(getFullLog).mockImplementation(async (_, id) => (id === "p1" ? r1 : r2));
+
+    try {
+      mount();
+      await user.click(await screen.findByRole("button", { name: "测试会话" }));
+      expect(await screen.findByText("第一轮回复")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "导出当前会话" }));
+      await waitFor(() => expect(exportedBlob).not.toBeNull());
+      const content = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(reader.error ?? new Error("read_failed"));
+        reader.readAsText(exportedBlob!);
+      });
+      expect(content).toContain("第一轮回复");
+      expect(content).toContain("第二轮回复");
+      expect(content.match(/### 用户/g)).toHaveLength(2);
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      HTMLAnchorElement.prototype.click = origClick;
+    }
+  });
 });

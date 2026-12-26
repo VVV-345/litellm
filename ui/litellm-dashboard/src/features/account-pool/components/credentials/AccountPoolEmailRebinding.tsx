@@ -266,13 +266,7 @@ export function BindingPanel({
   const jobs = query.data?.jobs.filter((j) => j.environment_id === environment.id) ?? [];
   const job = jobs.at(-1);
   const jobMailbox = job ? query.data?.mailboxes.find((m) => m.id === job.mailbox_id) : undefined;
-  const isAutoAborted = Boolean(
-    job &&
-      job.stage === "failed" &&
-      !job.irreversible_started &&
-      !job.email_changed &&
-      !(jobMailbox && jobMailbox.job_id === job.id && jobMailbox.status === "reserved"),
-  );
+  const isAutoAborted = Boolean(job?.auto_aborted);
   const pending = Boolean(job && !["completed", "cancelled"].includes(job.stage) && !isAutoAborted);
   const available = query.data?.mailboxes.filter((m) => m.status === "available") ?? [];
   const preconditions = buildPreconditions(

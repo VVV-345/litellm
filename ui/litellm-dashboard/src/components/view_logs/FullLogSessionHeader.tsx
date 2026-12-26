@@ -39,6 +39,7 @@ export function FullLogSessionHeader({
   onShowThinkingChange,
   onToggleSortOrder,
   onExport,
+  exporting = false,
   onJumpToTurn,
 }: {
   selected: FullLogSession;
@@ -52,6 +53,7 @@ export function FullLogSessionHeader({
   onShowThinkingChange: (checked: boolean) => void;
   onToggleSortOrder: () => void;
   onExport: () => void;
+  exporting?: boolean;
   onJumpToTurn: (turnId: string) => void;
 }) {
   const { t } = useTranslation(undefined, { keyPrefix: "fullLogs" });
@@ -112,7 +114,7 @@ export function FullLogSessionHeader({
             <ArrowDownUp className="size-3.5" />
             {t(sortOrder === "asc" ? "orderOldest" : "orderNewest")}
           </Button>
-          <Button type="button" variant="outline" size="sm" className="h-8 gap-1 text-xs" onClick={onExport}>
+          <Button type="button" variant="outline" size="sm" className="h-8 gap-1 text-xs" disabled={exporting} onClick={onExport}>
             <Download className="size-3.5" />
             {t("exportSession")}
           </Button>

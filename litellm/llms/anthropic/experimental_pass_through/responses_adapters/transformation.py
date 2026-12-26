@@ -390,6 +390,9 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
             if (isinstance(tool_type, str) and tool_type.startswith("web_search")) or tool_name == "web_search":
                 result.append({"type": "web_search_preview"})
                 continue
+            if tool_type == "clock":
+                result.append({"type": "clock"})  # mutable-ok: Responses API tool definition payload
+                continue
             # Responses turns strict mode on when `strict` is omitted, silently rewriting
             # `required` to every property. Anthropic tools are non-strict unless asked.
             func_tool: dict[str, Any] = {

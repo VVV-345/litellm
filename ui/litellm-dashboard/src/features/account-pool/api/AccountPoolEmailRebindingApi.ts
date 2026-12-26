@@ -4,8 +4,8 @@ import type { components } from "@/lib/http/schema";
 import { attachAccountPoolOAuthBrowserSession } from "./AccountPoolManagementApi";
 import type { LoginScriptPackage, LoginScriptStatus } from "./AccountPoolAutomationApi";
 
-export type BindingView = components["schemas"]["BindingView"];
-export type BindingPoolView = components["schemas"]["BindingPoolView"];
+export type BindingView = components["schemas"]["BindingView"] & { auto_aborted?: boolean };
+export type BindingPoolView = Omit<components["schemas"]["BindingPoolView"], "jobs"> & { jobs: BindingView[] };
 type ImportResult = components["schemas"]["PoolImportResult"];
 type Action = components["schemas"]["BindingAction"]["action"] | "abort";
 const root = "/account_pool/email-rebinding";

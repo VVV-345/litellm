@@ -813,6 +813,7 @@ async def test_precommit_abnormal_flow_auto_aborts_releases_resources_and_allows
 
     job = (await service.view()).jobs[-1]
     assert job.stage == "failed"
+    assert job.auto_aborted is True
     assert job.irreversible_started is False
     assert job.browser_session_id is None
     assert expected_step in job.message

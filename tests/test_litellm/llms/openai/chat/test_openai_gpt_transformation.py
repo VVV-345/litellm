@@ -94,6 +94,37 @@ def test_gpt63_astra_rejects_persistent_mode_on_chat():
     assert failure.value.status_code == 400
 
 
+@pytest.mark.asyncio
+async def test_gpt63_astra_rejects_direct_reasoning_persistent_on_chat():
+    from litellm.utils import get_optional_params
+
+    with pytest.raises(litellm.BadRequestError, match="Responses") as failure:
+        get_optional_params(
+            model="gpt-6.3-astra",
+            custom_llm_provider="openai",
+            reasoning={"experimental": {"persistent": {"deadline": "24h"}}},
+        )
+    assert failure.value.status_code == 400
+
+    with pytest.raises(litellm.BadRequestError, match="Responses") as call_failure:
+        await litellm.acompletion(
+            model="openai/gpt-6.3-astra",
+            messages=[{"role": "user", "content": "x"}],
+            reasoning={"experimental": {"persistent": {"deadline": "24h"}}},
+            api_key="test",
+            api_base="https://fixture.invalid/v1",
+        )
+    assert call_failure.value.status_code == 400
+
+    normalized = get_optional_params(
+        model="gpt-6.3-astra",
+        custom_llm_provider="openai",
+        reasoning={"effort": "high"},
+    )
+    assert normalized["reasoning_effort"] == "high"
+    assert "reasoning" not in normalized
+
+
 @pytest.mark.parametrize("model", [
     "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra",
     "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",

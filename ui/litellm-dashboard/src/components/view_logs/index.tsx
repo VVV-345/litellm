@@ -142,7 +142,7 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
             }}
             onOpenRequestLog={(requestId) => {
               setVisitedTabs((visited) => Array.from(new Set([...visited, activeTab, "request logs"])));
-              void setLogParams({ log_view: "request logs", log_id: requestId });
+              void setLogParams({ log_view: "request logs", log_id: requestId, full_session: null });
             }}
           />
         );
@@ -157,7 +157,7 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
             onSessionChange={(sessionId) => void setLogParams({ full_session: sessionId })}
             onOpenRequestLog={(requestId) => {
               setVisitedTabs((visited) => Array.from(new Set([...visited, activeTab, "request logs"])));
-              void setLogParams({ log_view: "request logs", log_id: requestId });
+              void setLogParams({ log_view: "request logs", log_id: requestId, full_session: null });
             }}
           />
         );
@@ -205,7 +205,11 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
         value={activeTab}
         onValueChange={(value) => {
           setVisitedTabs((visited) => Array.from(new Set([...visited, activeTab, value])));
-          void setLogParams({ log_view: value });
+          void setLogParams({
+            log_view: value,
+            ...(value !== "full" ? { full_session: null } : {}),
+            ...(value !== "request logs" ? { log_id: null } : {}),
+          });
         }}
       >
         <TabsList variant="line" className="h-auto group-data-horizontal/tabs:h-auto w-full flex-wrap justify-start rounded-xl border bg-card px-3 py-2">

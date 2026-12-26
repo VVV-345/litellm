@@ -27,6 +27,20 @@ vi.mock("./RequestLogsPanel", () => ({
   },
 }));
 
+vi.mock("./FullLogsPanel", () => ({
+  FullLogsPanel: function FullLogsPanelMock({
+    onOpenRequestLog,
+  }: {
+    onOpenRequestLog?: (requestId: string) => void;
+  }) {
+    return (
+      <button type="button" onClick={() => onOpenRequestLog?.("req-from-full")}>
+        open-request-from-full
+      </button>
+    );
+  },
+}));
+
 vi.mock("./AuditLogsPanel", () => ({
   default: function AuditLogsPanelMock({ isActive }: { isActive: boolean }) {
     return <div data-testid="audit-logs-panel">{isActive ? "active" : "inactive"}</div>;
@@ -236,4 +250,35 @@ it.each(["unknown", "audit logs", "settings"])("falls back from an unavailable U
   });
   expect(screen.getByRole("tab", { name: "Request Logs" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByTestId("request-logs-panel")).toHaveTextContent("active");
+});
+
+it("clears mutually exclusive URL params when switching tabs or jumping from full logs", async () => {
+  await i18n.changeLanguage("en");
+  const user = userEvent.setup();
+  const updates: Array<Record<string, string | null>> = [];
+  useAuthorizedMock.mockReturnValue({ userId: "user-1", userRole: "Admin" });
+  useOrganizationsMock.mockReturnValue({ data: [] });
+  renderWithProviders(<SpendLogsTable {...defaultProps} userRole="Admin" />, {
+    searchParams: { log_view: "full", full_session: "ses-1" },
+    onUrlUpdate: (event) => {
+      updates.push({
+        log_view: event.searchParams.get("log_view"),
+        full_session: event.searchParams.get("full_session"),
+        log_id: event.searchParams.get("log_id"),
+      });
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "open-request-from-full" }));
+  expect(updates.at(-1)).toEqual({
+    log_view: null,
+    full_session: null,
+    log_id: "req-from-full",
+  });
+
+  await user.click(screen.getByRole("tab", { name: "运行日志" }));
+  expect(updates.at(-1)).toEqual({
+    log_view: "operations",
+    full_session: null,
+    log_id: null,
+  });
 });

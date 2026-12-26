@@ -49,7 +49,9 @@ class BindingService:
         return BindingPoolView(
             version=state.version,
             mailboxes=tuple(x.item for x in state.mailboxes),
-            jobs=tuple(x.item for x in state.jobs),
+            jobs=tuple(
+                x.item.model_copy(update={"auto_aborted": x.item.auto_aborted or x.auto_aborted}) for x in state.jobs
+            ),
         )
 
     async def upload(self, request: PoolUpload) -> Result[PoolImportResult]:
@@ -487,6 +489,7 @@ class BindingService:
             updated: Final = latest.item.model_copy(
                 update={
                     "stage": "failed",
+                    "auto_aborted": True,
                     "browser_session_id": None,
                     "version": latest.item.version + 1,
                     "updated_at": utc_now(),

@@ -3985,10 +3985,14 @@ def pre_process_non_default_params(
 
     if custom_llm_provider == "openai" and is_openai_reasoning_model(model):
         reasoning_params: Final = TypeAdapter(dict[str, object]).validate_python(non_default_params)
+        raw_reasoning: Final = (
+            reasoning_params["reasoning"] if "reasoning" in reasoning_params else passed_params.get("reasoning")
+        )
         reasoning = normalize_openai_reasoning(
             model,
             effort=reasoning_params.get("reasoning_effort"),
             thinking=reasoning_params.get("thinking"),
+            reasoning=raw_reasoning,
         )
         if reasoning.keys() - {"effort"}:
             raise litellm.BadRequestError(
@@ -3996,9 +4000,11 @@ def pre_process_non_default_params(
                 model=model,
                 llm_provider="openai",
             )
-        for field in ("thinking", "reasoning_effort"):
+        for field in ("thinking", "reasoning_effort", "reasoning"):
             if field in non_default_params:
                 del non_default_params[field]
+        passed_params.pop("reasoning", None)
+        special_params.pop("reasoning", None)
         if "effort" in reasoning:
             non_default_params["reasoning_effort"] = reasoning["effort"]
 

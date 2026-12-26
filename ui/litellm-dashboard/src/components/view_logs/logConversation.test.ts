@@ -339,4 +339,43 @@ describe("logConversation clean helpers", () => {
     expect(md).not.toContain("edit_file");
     expect(md).not.toContain("internal reasoning");
   });
+
+  it("keeps consecutive identical independent user prompts and separates distinct attachments", () => {
+    const first = makeRecord(
+      "u1",
+      "2026-09-16T12:00:00Z",
+      { messages: [{ role: "user", content: "继续" }] },
+      { choices: [{ message: { role: "assistant", content: "第一段输出" } }] },
+    );
+    const second = makeRecord(
+      "u2",
+      "2026-09-16T12:00:05Z",
+      { messages: [{ role: "user", content: "继续" }] },
+      { choices: [{ message: { role: "assistant", content: "第二段输出" } }] },
+    );
+    const md = formatCleanSessionMarkdown([first, second], false);
+    expect(md.match(/### 用户/g)).toHaveLength(2);
+    expect(md).toContain("第一段输出");
+    expect(md).toContain("第二段输出");
+
+    const imageA = userPromptSignature([
+      {
+        role: "user",
+        blocks: [
+          { kind: "text", text: "看图" },
+          { kind: "attachment", name: "a.png", text: "image-a" },
+        ],
+      },
+    ]);
+    const imageB = userPromptSignature([
+      {
+        role: "user",
+        blocks: [
+          { kind: "text", text: "看图" },
+          { kind: "attachment", name: "b.png", text: "image-b" },
+        ],
+      },
+    ]);
+    expect(imageA).not.toBe(imageB);
+  });
 });
