@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import Final, Literal, Protocol
 from uuid import UUID
 
 import httpx
@@ -18,7 +18,9 @@ import httpx
 from account_pool.application.authorization import saved_login_can_replace
 from account_pool.controlled_oauth_browser import ControlledOAuthBrowser
 from account_pool.credential_ownership import OAUTH_AUTOMATION_LOCK
-from account_pool.domain import CreateEnvironmentRequest, EnvironmentRecord, EnvironmentStatus, utc_now
+from account_pool.domain import CreateEnvironmentRequest, EnvironmentRecord, EnvironmentStatus, SupplierKind, utc_now
+from account_pool.email_rebinding.mailbox import MailboxReader, MailboxUnavailable
+from account_pool.email_rebinding.models import MailboxSecret, MailboxView
 from account_pool.manager_logs import (
     BrowserPageDiagnostic,
     ManagerDiagnostic,
@@ -35,7 +37,7 @@ from account_pool.oauth_automation.models import (
     StoredJob,
     WorkerView,
 )
-from account_pool.oauth_automation.service import AutomationRegistry
+from account_pool.oauth_automation.service import AutomationRegistry, credential_email
 from account_pool.oauth_automation.worker import AutomationWorker
 from account_pool.oauth_browser import (
     OAuthBrowserAutomation,
@@ -278,6 +280,24 @@ def _select_verification_model(enabled_models: tuple[str, ...], cooling: frozens
     return selected
 
 
+class BoundMailboxSource(Protocol):
+    async def bound_mailbox_for_environment(self, environment_id: UUID, email: str) -> MailboxView | None: ...
+
+    async def mail_secret(self, mailbox_id: UUID) -> MailboxSecret: ...
+
+    async def save_mail_secret(self, mailbox_id: UUID, secret: MailboxSecret) -> None: ...
+
+
+def _is_email_verification_wait(stage: Stage, status: WorkerView) -> bool:
+    page: Final = status.diagnostic
+    return (
+        stage == "waiting"
+        and page is not None
+        and page.step == "email_verification"
+        and page.reason == "email_verification"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class AutomationRunner:
     registry: AutomationRegistry
@@ -285,6 +305,9 @@ class AutomationRunner:
     worker: AutomationWorker
     clock: Callable[[], datetime] = utc_now
     record_diagnostic: RecordManagerDiagnostic | None = None
+    bound_mailboxes: BoundMailboxSource | None = None
+    mailbox_reader: MailboxReader | None = None
+    email_code_timeout_seconds: int = 90
     _status_failures: dict[UUID, int] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )  # mutable-ok: 仅统计轮询通道连续瞬时失败次数
@@ -663,12 +686,14 @@ class AutomationRunner:
                 "callback_received": "callback_pending",
             }
             stage: Final = stages[status.status]
-            await self._save(
+            awaiting_email: Final = _is_email_verification_wait(stage, status)
+            saved_wait: Final = await self._save(
                 row.model_copy(
                     update={
                         "item": row.item.model_copy(
                             update={
                                 "stage": stage,
+                                "awaiting_email_code": awaiting_email,
                                 "message": _worker_message(stage, status),
                                 "human_expires_at": await self._human_deadline(row, status.expires_at)
                                 if stage in {"manual", "waiting"}
@@ -679,6 +704,8 @@ class AutomationRunner:
                 ),
                 diagnostic=_worker_event(stage, status),
             )
+            if awaiting_email:
+                await self._poll_bound_email_code(saved_wait, secret.worker_token)
         except Exception as error:
             transient: Final = isinstance(error, httpx.TransportError) or (
                 isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (502, 503, 504)
@@ -717,6 +744,7 @@ class AutomationRunner:
                         update={
                             "callback_consumed": consumed,
                             "credentials_saved": saved,
+                            "awaiting_email_code": False,
                             "stage": "verifying" if row.verification_started else "validating",
                             "message": "回调已消费，正在确认凭据与同卡模型",
                         }
@@ -869,7 +897,13 @@ class AutomationRunner:
             http_status=last_page.http_status if last_page else None,
         )
         finished: Final = await self._save(
-            row.model_copy(update={"item": row.item.model_copy(update={"stage": stage, "message": message})}),
+            row.model_copy(
+                update={
+                    "item": row.item.model_copy(
+                        update={"stage": stage, "message": message, "awaiting_email_code": False}
+                    )
+                }
+            ),
             diagnostic=diagnostic,
         )
         if finished.item.cancel_requested and stage != "cancelled":
@@ -1052,6 +1086,252 @@ class AutomationRunner:
                 )
                 return Failure(FailureCode.UPSTREAM, "接管通道不可用，任务已停止")
 
+    async def _poll_bound_email_code(self, row: StoredJob, worker_token: str) -> None:
+        if row.item.browser_session_id is None:
+            return
+        if row.email_code_submitted:
+            await self._save(
+                row.model_copy(
+                    update={
+                        "item": row.item.model_copy(
+                            update={
+                                "awaiting_email_code": True,
+                                "message": "邮箱验证码未通过或已失效，请直接输入新的 6 位验证码或打开画面接管",
+                            }
+                        )
+                    }
+                )
+            )
+            return
+        if self.bound_mailboxes is None or self.mailbox_reader is None or row.email_code_poll_failed:
+            return
+        login_email: Final = credential_email(
+            StateCipher(self.registry.secrets).open(row.item.environment_id, row.credential_ciphertext)
+        )
+        if not login_email:
+            return
+        mailbox: Final = await self.bound_mailboxes.bound_mailbox_for_environment(row.item.environment_id, login_email)
+        if mailbox is None or mailbox.method not in ("microsoft", "imap"):
+            return
+        now: Final = self.clock()
+        since: Final = row.email_code_requested_at or max(row.item.created_at, now - timedelta(seconds=30))
+        try:
+            secret: Final = await self.bound_mailboxes.mail_secret(mailbox.id)
+        except (MailboxUnavailable, ValueError, KeyError):
+            await self._save(
+                row.model_copy(
+                    update={
+                        "email_code_poll_failed": True,
+                        "item": row.item.model_copy(
+                            update={
+                                "awaiting_email_code": True,
+                                "message": "已绑定邮箱自动收信失败，请直接输入 6 位邮箱验证码或打开画面接管",
+                            }
+                        ),
+                    }
+                )
+            )
+            return
+        if secret.refresh_pending:
+            await self._save(
+                row.model_copy(
+                    update={
+                        "email_code_poll_failed": True,
+                        "item": row.item.model_copy(
+                            update={
+                                "awaiting_email_code": True,
+                                "message": "已绑定邮箱收信凭证需更新，请直接输入 6 位邮箱验证码或打开画面接管",
+                            }
+                        ),
+                    }
+                )
+            )
+            return
+        if now - since > timedelta(seconds=self.email_code_timeout_seconds):
+            await self._save(
+                row.model_copy(
+                    update={
+                        "email_code_requested_at": since,
+                        "email_code_poll_failed": True,
+                        "item": row.item.model_copy(
+                            update={
+                                "awaiting_email_code": True,
+                                "message": "等待已绑定邮箱验证码超时，请直接输入 6 位邮箱验证码或打开画面接管",
+                            }
+                        ),
+                    }
+                )
+            )
+            return
+        polling: Final = await self._save(
+            row.model_copy(
+                update={
+                    "email_code_requested_at": since,
+                    "item": row.item.model_copy(
+                        update={
+                            "awaiting_email_code": True,
+                            "message": "上游要求邮箱验证，正在自动读取已绑定邮箱验证码…（也可直接输入 6 位验证码）",
+                        }
+                    ),
+                }
+            )
+        )
+        source: Final = self.bound_mailboxes
+
+        async def persist(updated_secret: MailboxSecret) -> None:
+            await source.save_mail_secret(mailbox.id, updated_secret)
+
+        try:
+            code: Final = await self.mailbox_reader.poll(
+                secret, since, persist, supplier=SupplierKind.OPENAI_CODEX
+            )
+        except MailboxUnavailable:
+            await self._save(
+                polling.model_copy(
+                    update={
+                        "email_code_poll_failed": True,
+                        "item": polling.item.model_copy(
+                            update={
+                                "awaiting_email_code": True,
+                                "message": "已绑定邮箱自动收信失败，请直接输入 6 位邮箱验证码或打开画面接管",
+                            }
+                        ),
+                    }
+                )
+            )
+            return
+        if code is None:
+            return
+        submitting: Final = await self._save(
+            polling.model_copy(
+                update={
+                    "email_code_submitted": True,
+                    "item": polling.item.model_copy(
+                        update={
+                            "awaiting_email_code": False,
+                            "message": "已自动收取绑定邮箱验证码，正在填写并继续授权",
+                        }
+                    ),
+                }
+            )
+        )
+        try:
+            acknowledged: Final = await self.worker.command(
+                row.item.browser_session_id, worker_token, "code", code=code
+            )
+        except Exception:
+            await self._save(
+                submitting.model_copy(
+                    update={
+                        "item": submitting.item.model_copy(
+                            update={
+                                "awaiting_email_code": True,
+                                "message": "自动提交邮箱验证码失败，请直接输入 6 位验证码或打开画面接管",
+                            }
+                        )
+                    }
+                )
+            )
+            return
+        if acknowledged.status in ("running", "manual", "waiting", "callback_received"):
+            target_stage: Final[Stage] = (
+                "callback_pending" if acknowledged.status == "callback_received" else acknowledged.status
+            )
+            await self._save(
+                submitting.model_copy(
+                    update={
+                        "item": submitting.item.model_copy(
+                            update={
+                                "stage": target_stage,
+                                "awaiting_email_code": _is_email_verification_wait(target_stage, acknowledged),
+                                "message": "已自动收取绑定邮箱验证码，正在填写并继续授权"
+                                if target_stage == "running"
+                                else _worker_message(target_stage, acknowledged),
+                                "human_expires_at": await self._human_deadline(submitting, acknowledged.expires_at)
+                                if target_stage in ("manual", "waiting")
+                                else None,
+                            }
+                        )
+                    }
+                )
+            )
+
+    async def submit_email_code(self, job_id: UUID, code: str) -> Result[JobView]:
+        async with self.registry.repository.worker_lock() as acquired:
+            if not acquired:
+                return Failure(FailureCode.CONFLICT, "任务正在推进，请稍后刷新再操作")
+            row: Final = next(
+                (job for job in (await self.registry.repository.read()).jobs if job.item.id == job_id), None,
+            )
+            if row is None:
+                return Failure(FailureCode.NOT_FOUND, "任务不存在")
+            if (
+                row.item.stage != "waiting"
+                or not row.item.awaiting_email_code
+                or row.item.cancel_requested
+                or row.session_ciphertext is None
+                or row.item.browser_session_id is None
+            ):
+                return Failure(FailureCode.CONFLICT, "当前任务未在等待邮箱验证码，请刷新任务")
+            session: Final = await self.browser.sessions.get(row.item.browser_session_id)
+            if session is None or not await self.browser.current_binding(session):
+                return Failure(FailureCode.CONFLICT, "当前任务未在等待邮箱验证码，请刷新任务")
+            submitting: Final = await self._save(
+                row.model_copy(
+                    update={
+                        "email_code_submitted": True,
+                        "item": row.item.model_copy(
+                            update={"awaiting_email_code": False, "message": "已提交邮箱验证码，正在继续登录"}
+                        ),
+                    }
+                )
+            )
+            try:
+                secret: Final = SessionSecrets.model_validate_json(
+                    StateCipher(self.registry.secrets).open(row.item.environment_id, row.session_ciphertext)
+                )
+                acknowledged: Final = await self.worker.command(
+                    row.item.browser_session_id, secret.worker_token, "code", code=code
+                )
+            except Exception:
+                await self._save(
+                    submitting.model_copy(
+                        update={
+                            "item": submitting.item.model_copy(
+                                update={
+                                    "awaiting_email_code": True,
+                                    "message": "邮箱验证码提交失败，请刷新任务或打开画面接管",
+                                }
+                            )
+                        }
+                    )
+                )
+                return Failure(FailureCode.UPSTREAM, "邮箱验证码提交失败，请刷新任务或打开画面接管")
+            if acknowledged.status not in ("running", "manual", "waiting", "callback_received"):
+                return Failure(FailureCode.CONFLICT, "浏览器已结束，请刷新任务")
+            target_stage: Final[Stage] = (
+                "callback_pending" if acknowledged.status == "callback_received" else acknowledged.status
+            )
+            updated: Final = await self._save(
+                submitting.model_copy(
+                    update={
+                        "item": submitting.item.model_copy(
+                            update={
+                                "stage": target_stage,
+                                "awaiting_email_code": _is_email_verification_wait(target_stage, acknowledged),
+                                "message": "已提交邮箱验证码，正在继续登录"
+                                if target_stage == "running"
+                                else _worker_message(target_stage, acknowledged),
+                                "human_expires_at": await self._human_deadline(submitting, acknowledged.expires_at)
+                                if target_stage in ("manual", "waiting")
+                                else None,
+                            }
+                        )
+                    }
+                )
+            )
+            return Success(updated.item)
+
     async def _retry(self, row: StoredJob, model: str | None = None) -> Result[JobView]:
         state: Final = await self.registry.repository.read()
         if row.item.stage not in {"failed", "expired", "cancelled", "verification_failed"} or row.cleanup_pending:
@@ -1129,6 +1409,9 @@ class AutomationRunner:
                     "login_submitted": False,
                     "verification_started": False,
                     "model_check_deferred": False,
+                    "email_code_requested_at": None,
+                    "email_code_submitted": False,
+                    "email_code_poll_failed": False,
                     "item": row.item.model_copy(
                         update={
                             "stage": "validating" if verify_only else "queued",
@@ -1136,6 +1419,7 @@ class AutomationRunner:
                             "browser_session_id": None,
                             "callback_consumed": verify_only,
                             "credentials_saved": verify_only,
+                            "awaiting_email_code": False,
                             "cancel_requested": False,
                             "chat_verified": False,
                             "responses_verified": False,

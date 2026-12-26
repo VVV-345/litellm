@@ -17,6 +17,7 @@ from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.management_endpoints.account_pool_automation_models import (
     AutomationScreen,
     AutomationView,
+    EmailVerificationCode,
     JobAction,
     JobInput,
     JobView,
@@ -111,6 +112,8 @@ _OPERATOR_ERRORS: Final = MappingProxyType({
     "没有等待清理的已结束任务": "operation_rejected",
     "浏览器已结束，请刷新任务": "operation_rejected",
     "接管通道不可用，任务已停止": "operation_rejected",
+    "当前任务未在等待邮箱验证码，请刷新任务": "operation_rejected",
+    "邮箱验证码提交失败，请刷新任务或打开画面接管": "operation_rejected",
     "发布密钥未配置或不正确": "operation_rejected",
     "已发布脚本包无法读取或校验，请重新发布或切回内置脚本": "operation_rejected",
     "检查入口、相对路径和脚本包大小；未替换当前脚本": "operation_rejected",
@@ -228,6 +231,9 @@ def create_automation_router(
     async def action(job_id: UUID, request: JobAction) -> JobView:
         return await call("POST", f"/jobs/{job_id}/action", TypeAdapter(JobView), request.model_dump_json().encode())
 
+    async def code(job_id: UUID, request: EmailVerificationCode) -> JobView:
+        return await call("POST", f"/jobs/{job_id}/code", TypeAdapter(JobView), request.model_dump_json().encode())
+
     async def screen(job_id: UUID) -> AutomationScreen:
         return await call("POST", f"/jobs/{job_id}/screen", TypeAdapter(AutomationScreen))
 
@@ -245,5 +251,6 @@ def create_automation_router(
     router.add_api_route("/environments/{environment_id}/reauthorize", reauthorize, methods=["POST"], status_code=202)
     router.add_api_route("/jobs/{job_id}", delete_job, methods=["DELETE"])
     router.add_api_route("/jobs/{job_id}/action", action, methods=["POST"])
+    router.post("/jobs/{job_id}/code")(code)
     router.add_api_route("/jobs/{job_id}/screen", screen, methods=["POST"])
     return router

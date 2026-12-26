@@ -7,6 +7,7 @@ export const AUTOMATION_LOGIN_TIMEOUT_MS = 600_000;
 const EMAIL_PATHS = new Set(["/log-in", "/log-in-or-create-account", "/u/login/identifier"]);
 const PASSWORD_PATHS = new Set(["/log-in/password", "/u/login/password"]);
 const AUTHORIZE_PATHS = new Set(["/oauth/authorize", "/authorize"]);
+const EMAIL_VERIFICATION_PATH_RE = /(?:^|\/)(?:email-verification|verify-email)(?:\/|$)/;
 
 export function stepKeyForPath(pathname) {
   if (EMAIL_PATHS.has(pathname)) return "/log-in";
@@ -119,6 +120,59 @@ async function loginInput(page, field, labels) {
   return page.locator(selectors[0]);
 }
 
+async function visibleSplitOtpInputs(page) {
+  if (typeof page.locator !== "function") return null;
+  for (const selector of ['input[autocomplete="one-time-code"]', 'input[maxlength="1"]']) {
+    const group = page.locator(selector);
+    if (!group || typeof group.count !== "function" || typeof group.nth !== "function") continue;
+    const total = await group.count();
+    if (total < 6 || total > 12) continue;
+    const visible = [];
+    for (let idx = 0; idx < total; idx += 1) {
+      const candidate = group.nth(idx);
+      if (await candidate.isVisible()) visible.push(candidate);
+    }
+    if (visible.length === 6) return visible;
+  }
+  return null;
+}
+
+async function isEmailVerificationPage(page, path, locale) {
+  if (
+    EMAIL_PATHS.has(path) ||
+    PASSWORD_PATHS.has(path) ||
+    path.startsWith("/mfa-challenge/") ||
+    path === "/sign-in-with-chatgpt/codex/consent"
+  ) {
+    return false;
+  }
+  if (EMAIL_VERIFICATION_PATH_RE.test(path)) return true;
+  if (typeof page.evaluate !== "function") return false;
+  return await page.evaluate((fallback) => {
+    const lang = (document.documentElement.lang.trim() || fallback).toLowerCase().split("-")[0];
+    const heading = document.querySelector('h1, [role="heading"][aria-level="1"]')?.textContent?.trim() ?? "";
+    const emailHeading = /^(?:check your (?:email|inbox)|verify your email|请(?:查看|验证)(?:您的|你的)?邮箱)/i.test(heading)
+      || (lang === "ja" && /^メール(?:アドレス)?を確認/.test(heading))
+      || (lang === "pt" && /^(?:verifique|confira) (?:o )?seu (?:endereço de )?e-?mail\b/iu.test(heading));
+    return emailHeading && Boolean(document.querySelector('input[autocomplete="one-time-code"]'));
+  }, locale).catch(() => false);
+}
+
+async function fillEmailVerificationCode(page, code, labels) {
+  const split = await visibleSplitOtpInputs(page);
+  if (split) {
+    for (let idx = 0; idx < 6; idx += 1) {
+      await split[idx].fill(code[idx], { timeout: 3000 });
+    }
+    return split[5];
+  }
+  const input = await loginInput(page, "One-time code", labels);
+  const visibleInput = await pickVisibleLocator(input);
+  if (!visibleInput) throw new Error("email_code_input_missing");
+  await visibleInput.fill(code, { timeout: 3000 });
+  return visibleInput;
+}
+
 async function submitButton(page, labels, { allowGenericSubmit = true } = {}) {
   const english = await pickVisibleLocator(page.getByRole("button", { name: "Continue", exact: true }));
   if (english) return english;
@@ -182,9 +236,11 @@ async function passwordAccountMatches(page, credential, labels) {
 
 export async function automateLogin(page, credential, {
   signal, allowConsent = true, callback, locale = "en-US", now = Date.now, timeoutMs = AUTOMATION_LOGIN_TIMEOUT_MS,
-  challengeMs = 8000, submitted = new Set(),
+  challengeMs = 8000, submitted = new Set(), emailCode = null, emailSubmitGraceMs = 15_000,
 } = {}) {
   const deadline = Date.now() + timeoutMs;
+  let pendingEmailCode = typeof emailCode === "string" && /^[0-9]{6}$/.test(emailCode) ? emailCode : null;
+  let emailSubmittedAt = 0;
   const labels = labelsFor(locale);
   const stopped = () => signal?.aborted || page.isClosed();
   const visible = async (locator) => locator.isVisible();
@@ -250,6 +306,39 @@ export async function automateLogin(page, credential, {
           await button.click({ timeout: 3000, noWaitAfter: true });
         });
         if (failure) return failure;
+        continue;
+      }
+      if (
+        !EMAIL_PATHS.has(path) &&
+        !PASSWORD_PATHS.has(path) &&
+        !path.startsWith("/mfa-challenge/") &&
+        !AUTHORIZE_PATHS.has(path) &&
+        await isEmailVerificationPage(page, path, locale)
+      ) {
+        if (submitted.has("email_verification")) {
+          if (emailSubmittedAt === 0 || Date.now() - emailSubmittedAt > emailSubmitGraceMs) {
+            return result("verification_required");
+          }
+          await setTimeout(250, undefined, { signal });
+          continue;
+        }
+        if (!pendingEmailCode) return result("verification_required");
+        const codeToFill = pendingEmailCode;
+        pendingEmailCode = null;
+        let lastInput = null;
+        const fillFailure = await formAction("email_verification", "fill", async () => {
+          lastInput = await fillEmailVerificationCode(page, codeToFill, labels);
+        });
+        if (fillFailure) return fillFailure;
+        const submitFailure = await formAction("email_verification", "submit", async () => {
+          const button = await submitButton(page, labels, { allowGenericSubmit: true });
+          if (!unchanged()) return result("stopped");
+          submitted.add("email_verification");
+          emailSubmittedAt = Date.now();
+          if (button) await button.click({ timeout: 3000, noWaitAfter: true });
+          else await lastInput.press("Enter", { timeout: 3000, noWaitAfter: true });
+        });
+        if (submitFailure) return submitFailure;
         continue;
       }
       const field = EMAIL_PATHS.has(path) ? "Email address" : PASSWORD_PATHS.has(path) ? "Password" : path.startsWith("/mfa-challenge/") ? "One-time code" : null;

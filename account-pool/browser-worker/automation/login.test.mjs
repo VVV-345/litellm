@@ -545,3 +545,67 @@ test('verifyResumableAccount allows same-account /log-in input, rejects challeng
   const wrongCallback = { url: () => 'http://127.0.0.1:1456/auth/callback?state=wrong&code=abc' };
   assert.equal(await verifyResumableAccount(wrongCallback, credential, { callback }), false);
 });
+
+test('fills single and 6-box email verification code once and continues to callback', async () => {
+  const callback = 'http://127.0.0.1:1456/auth/callback?state=expected&code=ok';
+  const single = pageFixture([
+    { path: '/email-verification', field: 'One-time code', heading: 'Check your inbox' },
+    { path: '/sign-in-with-chatgpt/codex/consent' },
+    { origin: 'http://127.0.0.1:1456', path: '/auth/callback?state=expected&code=ok' },
+  ]);
+  const submitted = new Set();
+  const singleResult = await automateLogin(single.page, credential, { callback, submitted, emailCode: '654321' });
+  assert.deepEqual(singleResult, { status: 'callback_received' });
+  assert.deepEqual(single.filled, [{ name: 'One-time code', value: '654321' }]);
+  assert.equal(submitted.has('email_verification'), true);
+
+  // Re-entering /email-verification after submitting must stop after grace timeout without re-filling.
+  const repeated = pageFixture([
+    { path: '/email-verification', field: 'One-time code', heading: 'Check your inbox' },
+  ]);
+  const repeatResult = await automateLogin(repeated.page, credential, {
+    callback, submitted, emailCode: '654321', emailSubmitGraceMs: 0,
+  });
+  assert.deepEqual(repeatResult, { status: 'verification_required' });
+  assert.equal(repeated.filled.length, 0);
+
+  // 6 separate single-character OTP inputs.
+  let stageIndex = 0;
+  const splitFilled = [];
+  const box = (idx) => ({
+    isVisible: async () => true,
+    fill: async (val) => splitFilled.push({ idx, val }),
+    press: async (key) => { assert.equal(key, 'Enter'); stageIndex = 1; },
+  });
+  const splitPage = {
+    url: () => stageIndex === 0 ? 'https://auth.openai.com/email-verification' : callback,
+    isClosed: () => false,
+    title: async () => 'Sign in to Codex with ChatGPT - OpenAI',
+    evaluate: async () => false,
+    getByRole: () => ({ count: async () => 0, isVisible: async () => false }),
+    getByLabel: () => ({ count: async () => 0, isVisible: async () => false }),
+    locator: (selector) => selector === 'input[autocomplete="one-time-code"]'
+      ? { count: async () => 6, nth: (idx) => box(idx) }
+      : { count: async () => 0, isVisible: async () => false },
+    getByText: () => ({ waitFor: async () => {} }),
+  };
+  assert.deepEqual(
+    await automateLogin(splitPage, credential, { callback, emailCode: '123456' }),
+    { status: 'callback_received' },
+  );
+  assert.deepEqual(splitFilled, [
+    { idx: 0, val: '1' }, { idx: 1, val: '2' }, { idx: 2, val: '3' },
+    { idx: 3, val: '4' }, { idx: 4, val: '5' }, { idx: 5, val: '6' },
+  ]);
+});
+
+test('never fills emailCode outside email verification or when inline auth error is present', async () => {
+  const login = pageFixture([{ path: '/log-in', field: 'Email address' }, { path: '/email-verification' }]);
+  await automateLogin(login.page, credential, { emailCode: '123456' });
+  assert.deepEqual(login.filled, [{ name: 'Email address', value: credential.email }]);
+
+  const errored = pageFixture([{ path: '/email-verification', field: 'One-time code', heading: 'Check your inbox' }]);
+  errored.page.evaluate = async () => true;
+  assert.deepEqual(await automateLogin(errored.page, credential, { emailCode: '123456' }), { status: 'verification_required' });
+  assert.equal(errored.filled.length, 0);
+});

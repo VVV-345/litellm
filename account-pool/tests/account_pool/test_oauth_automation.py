@@ -2680,3 +2680,195 @@ def test_saved_login_can_replace_allows_active_at_fallback_and_refresh_failures_
         {"credential_refresh": CredentialRefreshStatus(save_pending=True, schedule_reason="reauthorization_required")},
     ):
         assert not saved_login_can_replace(fallback_ready.model_copy(update=blocked_updates), "user@example.test", now)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["microsoft", "imap"])
+async def test_reauth_auto_polls_bound_mailbox_code_once_and_persists_rotated_secret(memory_execution, method) -> None:
+    from account_pool.email_rebinding.models import MailboxSecret, MailboxView
+    from account_pool.oauth_automation.models import AutomationSettings
+
+    registry, card, _, runner, _, commands, _, _, _ = memory_execution
+    checked: Final = await registry.self_check()
+    assert isinstance(checked, Success)
+    assert isinstance(await registry.save_settings(AutomationSettings(enabled=True), checked.value.version), Success)
+
+    mailbox_id: Final = uuid4()
+    saved_secrets: list[MailboxSecret] = []
+    poll_calls: list[datetime] = []
+    sent_codes: list[str] = []
+
+    class FakeBoundMailboxes:
+        def __init__(self, target_email: str, env_id):
+            self.target_email = target_email
+            self.env_id = env_id
+
+        async def bound_mailbox_for_environment(self, environment_id, email):
+            if environment_id == self.env_id and email.casefold() == self.target_email.casefold():
+                return MailboxView(
+                    id=mailbox_id, email=self.target_email, method=method, status="bound", environment_id=self.env_id
+                )
+            return None
+
+        async def mail_secret(self, mid):
+            assert mid == mailbox_id
+            return MailboxSecret(email=self.target_email, method=method, refresh_token="old-rt")
+
+        async def save_mail_secret(self, mid, secret):
+            assert mid == mailbox_id
+            saved_secrets.append(secret)
+
+    class FakeMailboxReader:
+        async def poll(self, secret, since, persist, *, supplier):
+            poll_calls.append(since)
+            await persist(secret.model_copy(update={"refresh_token": "rotated-rt"}))
+            return "654321"
+
+    async def code_worker(request: httpx.Request) -> httpx.Response:
+        import json
+
+        payload = json.loads(request.content)
+        action = payload["action"]
+        commands.append(action)
+        if action == "code":
+            sent_codes.append(payload["code"])
+            return httpx.Response(200, json={"status": "running", "reason": None, "expires_at": "2099-01-01T00:00:00Z"})
+        if action == "status" and "fixture-waiting" in commands:
+            return httpx.Response(200, json={
+                "status": "waiting", "reason": "verification_required", "expires_at": "2099-01-01T00:00:00Z",
+                "diagnostic": {"step": "email_verification", "reason": "email_verification", "http_status": 200},
+            })
+        return httpx.Response(200, json={"status": "running", "reason": None, "expires_at": "2099-01-01T00:00:00Z"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(code_worker)) as http:
+        auto_runner: Final = replace(
+            runner,
+            worker=replace(runner.worker, http=http),
+            bound_mailboxes=FakeBoundMailboxes("one@example.test", card.id),
+            mailbox_reader=FakeMailboxReader(),
+        )
+        await auto_runner.run_once()
+        commands.append("fixture-waiting")
+        await auto_runner.run_once()
+        assert sent_codes == ["654321"]
+        assert len(saved_secrets) == 1 and saved_secrets[0].refresh_token == "rotated-rt"
+        job_after = (await registry.view()).jobs[0]
+        assert job_after.stage == "running" and not job_after.awaiting_email_code
+        assert "654321" not in job_after.message
+
+        # Re-entering email verification after one auto-submit must NOT poll or submit again.
+        await auto_runner.run_once()
+        assert len(poll_calls) == 1
+        assert sent_codes == ["654321"]
+        fallback_job = (await registry.view()).jobs[0]
+        assert fallback_job.stage == "waiting" and fallback_job.awaiting_email_code
+        assert "未通过或已失效" in fallback_job.message
+        assert poll_calls[0] >= fallback_job.created_at
+
+
+@pytest.mark.asyncio
+async def test_reauth_email_code_degrades_on_unavailable_timeout_unmatched_and_allows_manual_submit(
+    memory_execution,
+) -> None:
+    from account_pool.email_rebinding.mailbox import MailboxUnavailable
+    from account_pool.email_rebinding.models import MailboxSecret, MailboxView
+    from account_pool.oauth_automation.models import AutomationSettings
+
+    registry, card, _, runner, _, commands, _, _, _ = memory_execution
+    checked: Final = await registry.self_check()
+    assert isinstance(checked, Success)
+    assert isinstance(await registry.save_settings(AutomationSettings(enabled=True), checked.value.version), Success)
+
+    sent_codes: list[str] = []
+    mailbox_id: Final = uuid4()
+    poll_mode = "unavailable"
+    current_time = datetime.now(timezone.utc) + timedelta(seconds=1)
+
+    class FakeBoundMailboxes:
+        async def bound_mailbox_for_environment(self, environment_id, email):
+            if poll_mode == "unbound":
+                return None
+            return MailboxView(
+                id=mailbox_id, email=email, method="microsoft", status="bound", environment_id=environment_id
+            )
+
+        async def mail_secret(self, mid):
+            return MailboxSecret(email="one@example.test", method="microsoft", refresh_token="rt")
+
+        async def save_mail_secret(self, mid, secret):
+            return None
+
+    class FakeMailboxReader:
+        async def poll(self, secret, since, persist, *, supplier):
+            if poll_mode == "unavailable":
+                raise MailboxUnavailable("down")
+            return None
+
+    async def code_worker(request: httpx.Request) -> httpx.Response:
+        import json
+
+        payload = json.loads(request.content)
+        action = payload["action"]
+        commands.append(action)
+        if action == "code":
+            sent_codes.append(payload["code"])
+            return httpx.Response(200, json={"status": "running", "reason": None, "expires_at": "2099-01-01T00:00:00Z"})
+        if action == "status" and "fixture-waiting" in commands:
+            return httpx.Response(200, json={
+                "status": "waiting", "reason": "verification_required", "expires_at": "2099-01-01T00:00:00Z",
+                "diagnostic": {"step": "email_verification", "reason": "email_verification", "http_status": 200},
+            })
+        return httpx.Response(200, json={"status": "running", "reason": None, "expires_at": "2099-01-01T00:00:00Z"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(code_worker)) as http:
+        manual_runner: Final = replace(
+            runner,
+            worker=replace(runner.worker, http=http),
+            clock=lambda: current_time,
+            bound_mailboxes=FakeBoundMailboxes(),
+            mailbox_reader=FakeMailboxReader(),
+            email_code_timeout_seconds=30,
+        )
+        await manual_runner.run_once()
+        commands.append("fixture-waiting")
+        await manual_runner.run_once()
+        unavailable_job = (await registry.view()).jobs[0]
+        assert unavailable_job.stage == "waiting" and unavailable_job.awaiting_email_code
+        assert "自动收信失败" in unavailable_job.message
+        assert sent_codes == []
+
+        # Manual 6-digit code submission succeeds and clears awaiting_email_code.
+        submitted_code: Final = await manual_runner.submit_email_code(unavailable_job.id, "112233")
+        assert isinstance(submitted_code, Success)
+        assert submitted_code.value.stage == "running" and not submitted_code.value.awaiting_email_code
+        assert sent_codes == ["112233"]
+
+        # Non-waiting job must reject manual code submission.
+        rejected: Final = await manual_runner.submit_email_code(unavailable_job.id, "445566")
+        assert isinstance(rejected, Failure)
+
+        # Retry resets email_code_* state cleanly.
+        assert isinstance(await registry.cancel(unavailable_job.id), Success)
+        await manual_runner.run_once()
+        assert isinstance(await manual_runner.action(unavailable_job.id, "retry"), Success)
+        stored = (await registry.repository.read()).jobs[0]
+        assert stored.email_code_requested_at is None
+        assert stored.email_code_submitted is False
+        assert stored.email_code_poll_failed is False
+
+        # Unbound mailbox never polls or submits, and timeout marks poll_failed.
+        poll_mode = "unbound"
+        await manual_runner.run_once()
+        commands.append("fixture-waiting")
+        await manual_runner.run_once()
+        unbound_job = (await registry.view()).jobs[0]
+        assert unbound_job.awaiting_email_code and "上游要求邮箱验证" in unbound_job.message
+        assert sent_codes == ["112233"]
+
+        poll_mode = "timeout"
+        await manual_runner.run_once()
+        current_time = current_time + timedelta(seconds=31)
+        await manual_runner.run_once()
+        timed_out_job = (await registry.view()).jobs[0]
+        assert timed_out_job.awaiting_email_code and "超时" in timed_out_job.message
+        assert (await registry.repository.read()).jobs[0].email_code_poll_failed is True

@@ -12,6 +12,7 @@ from account_pool.oauth_automation.login_scripts import LoginScriptStatus, Login
 from account_pool.oauth_automation.models import (
     AutomationScreen,
     AutomationView,
+    EmailVerificationCode,
     JobAction,
     JobInput,
     JobView,
@@ -112,6 +113,9 @@ def create_automation_router(runner: AutomationRunner, authorize: Callable[..., 
     async def action(job_id: UUID, request: JobAction) -> JobView:
         return _unwrap(await runner.action(job_id, request.action, model=request.model))
 
+    async def code(job_id: UUID, request: EmailVerificationCode) -> JobView:
+        return _unwrap(await runner.submit_email_code(job_id, request.code))
+
     async def screen(job_id: UUID) -> AutomationScreen:
         return _unwrap(await runner.screen(job_id))
 
@@ -130,5 +134,6 @@ def create_automation_router(runner: AutomationRunner, authorize: Callable[..., 
     router.add_api_route("/jobs/{job_id}", delete_job, methods=["DELETE"])
     router.add_api_route("/jobs/{job_id}/cancel", cancel, methods=["POST"])
     router.add_api_route("/jobs/{job_id}/action", action, methods=["POST"])
+    router.add_api_route("/jobs/{job_id}/code", code, methods=["POST"])
     router.add_api_route("/jobs/{job_id}/screen", screen, methods=["POST"])
     return router

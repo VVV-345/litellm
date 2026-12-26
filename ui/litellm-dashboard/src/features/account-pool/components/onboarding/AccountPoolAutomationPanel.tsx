@@ -37,6 +37,7 @@ import { useAccountPoolProxyOptions } from "../../hooks/useAccountPoolProxyOptio
 import { ProfileRow, type AutomationOperation } from "./AccountPoolAutomationProfileRow";
 import { AccountPoolOnboardingPanel } from "./AccountPoolOnboardingPanel";
 import { AccountPoolLoginScriptSettings, SettingsForm } from "./AccountPoolLoginScriptSettings";
+import { AutomationEmailCodeForm } from "./AutomationEmailCodeForm";
 import { createAccountPoolJobId, getAccountPoolOAuthBrowserUrl } from "../../api/AccountPoolManagementApi";
 import { accountPoolEnvironmentOptions } from "../../hooks/accountPoolOptions";
 import { accountPoolQueryKeys } from "../../hooks/accountPoolQueryKeys";
@@ -222,6 +223,7 @@ function JobRow({
       <p className="text-sm text-muted-foreground" role="status">
         {job.message}
       </p>
+      <AutomationEmailCodeForm job={job} disabled={disabled} run={run} accessToken={accessToken} />
       {job.stage === "verification_failed" && (job.credentials_saved || job.callback_consumed) && (
         <Input
           aria-label={t("retryModel")}

@@ -1,9 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/http/client";
-import { safeAutomationOperationMessage, saveAutomationSettings } from "./AccountPoolAutomationApi";
+import {
+  safeAutomationOperationMessage,
+  saveAutomationSettings,
+  submitAutomationEmailCode,
+} from "./AccountPoolAutomationApi";
 
-const { put } = vi.hoisted(() => ({ put: vi.fn() }));
-vi.mock("@/components/networking", () => ({ apiClient: { put }, serverRootPath: "" }));
+const { put, post } = vi.hoisted(() => ({ put: vi.fn(), post: vi.fn() }));
+vi.mock("@/components/networking", () => ({ apiClient: { put, post }, serverRootPath: "" }));
 beforeEach(() => vi.clearAllMocks());
 
 it.each([422, 502])("shows audited %s errors without trusting arbitrary response bodies", (status) => {
@@ -42,4 +46,12 @@ it.each([
 ])("preserves the reviewed %s failure for the operator", (code, message) => {
   const error = new ApiError(message, 502, { detail: { code, message } });
   expect(safeAutomationOperationMessage(error)).toBe(message);
+});
+
+it("posts the 6-digit email verification code to the job endpoint", async () => {
+  await submitAutomationEmailCode("test-admin", "job/1", "654321");
+  expect(post).toHaveBeenLastCalledWith("/account_pool/oauth-automation/jobs/job%2F1/code", {
+    accessToken: "test-admin",
+    body: { code: "654321" },
+  });
 });

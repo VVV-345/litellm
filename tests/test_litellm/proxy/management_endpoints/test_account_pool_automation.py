@@ -203,3 +203,36 @@ def test_all_reviewed_static_automation_failures_remain_actionable(message):
     assert response.json()["detail"]["message"] == message
     assert response.json()["detail"]["code"] != "operation_failed"
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_email_verification_code_route_forwards_valid_code_and_rejects_invalid() -> None:
+    from uuid import uuid4
+
+    job_id = uuid4()
+    forwarded = {
+        "id": str(job_id),
+        "environment_id": str(uuid4()),
+        "profile_id": str(uuid4()),
+        "stage": "running",
+        "message": "已提交邮箱验证码，正在继续登录",
+        "proxy_profile_id": "proxy-1",
+        "configuration_version": 1,
+        "awaiting_email_code": False,
+        "created_at": "2026-12-26T00:00:00Z",
+        "updated_at": "2026-12-26T00:00:00Z",
+    }
+    manager = AsyncMock(return_value=httpx.Response(200, json=forwarded))
+    app = FastAPI()
+    app.include_router(create_automation_router(manager, lambda user: None), prefix="/account_pool")
+    app.dependency_overrides[user_api_key_auth] = lambda: UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN)
+    with TestClient(app) as client:
+        bad = client.post(f"/account_pool/oauth-automation/jobs/{job_id}/code", json={"code": "secret-bad"})
+        assert bad.status_code == 422
+        assert "secret-bad" not in bad.text
+        manager.assert_not_awaited()
+
+        good = client.post(f"/account_pool/oauth-automation/jobs/{job_id}/code", json={"code": "123456"})
+        assert good.status_code == 200
+        assert good.json()["awaiting_email_code"] is False
+        assert good.headers["cache-control"] == "no-store"
+        manager.assert_awaited_once_with("POST", f"/api/oauth-automation/jobs/{job_id}/code", b'{"code":"123456"}')

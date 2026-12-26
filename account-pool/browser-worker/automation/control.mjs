@@ -32,8 +32,8 @@ export class BrowserControl {
     this.commands = Promise.resolve();
   }
 
-  command(action) {
-    const result = this.commands.then(() => this.execute(action));
+  command(action, payload = null) {
+    const result = this.commands.then(() => this.execute(action, payload));
     this.commands = result.catch(() => {});
     return result;
   }
@@ -54,7 +54,7 @@ export class BrowserControl {
     }
   }
 
-  async execute(action) {
+  async execute(action, payload = null) {
     if (!["prepared", "cancelled", "expired", "failed", "callback_received"].includes(this.status) &&
         this.now() >= Math.min(this.totalDeadline, this.humanDeadline ?? Infinity)) {
       await this.stop("expired");
@@ -67,7 +67,18 @@ export class BrowserControl {
     }
     if (action === "cancel") await this.stop("cancelled");
     else if (action === "start" && this.status === "prepared") await this.run();
-    else if (action === "takeover" && ["running", "waiting", "manual"].includes(this.status)) {
+    else if (action === "code") {
+      if (
+        this.status !== "waiting" ||
+        this.diagnosticView()?.step !== "email_verification" ||
+        typeof payload?.code !== "string" ||
+        !/^[0-9]{6}$/.test(payload.code)
+      ) {
+        throw new Error("unexpected_code");
+      }
+      this.humanDeadline = null;
+      await this.run({ emailCode: payload.code });
+    } else if (action === "takeover" && ["running", "waiting", "manual"].includes(this.status)) {
       this.abort?.abort();
       await this.pending;
       if (["callback_received", "failed"].includes(this.status)) return this.view();
@@ -92,13 +103,13 @@ export class BrowserControl {
     this.humanDeadline ??= Math.min(this.totalDeadline, this.now() + this.humanMs);
   }
 
-  async run() {
+  async run(options = {}) {
     await this.enableInput(false);
     this.status = "running";
     this.reason = null;
     this.waitDiagnostic = null;
     this.abort = new AbortController();
-    this.pending = this.login(this.abort.signal).then(async (result) => {
+    this.pending = this.login(this.abort.signal, options).then(async (result) => {
       if (result.status === "stopped") return;
       if (result.status === "callback_received") this.status = "callback_received";
       else if (result.status === "abnormal_abort") {
@@ -168,9 +179,11 @@ export function createControlServer({ token, createController, loginScriptDigest
       }
       if (!body || Array.isArray(body) || typeof body !== "object" ||
           !(purpose === "email_rebind" ? ["start", "status", "takeover", "resume", "cancel", "commit", "code"]
-            : ["start", "status", "takeover", "resume", "cancel"]).includes(body.action) ||
+            : ["start", "status", "takeover", "resume", "cancel", "code"]).includes(body.action) ||
           Object.keys(body).some((key) => key !== "action" && !(key === "credentials" && body.action === "start") &&
-            !(purpose === "email_rebind" && ((key === "target" && body.action === "start") || (key === "code" && body.action === "code"))))) {
+            !(key === "code" && body.action === "code") &&
+            !(purpose === "email_rebind" && key === "target" && body.action === "start")) ||
+          (body.action === "code" && (typeof body.code !== "string" || !/^[0-9]{6}$/.test(body.code)))) {
         reply(400, { error: "invalid_command" });
         return;
       }

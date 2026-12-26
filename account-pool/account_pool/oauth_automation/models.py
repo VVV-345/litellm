@@ -128,6 +128,7 @@ class JobView(BaseModel):
     credentials_saved: bool = False
     draft_pending: bool = False
     cleanup_pending: bool = False
+    awaiting_email_code: bool = False
     model: str | None = None
     chat_verified: bool = False
     responses_verified: bool = False
@@ -153,6 +154,9 @@ class StoredJob(BaseModel):
     verification_started: bool = False
     model_check_deferred: bool = False
     email_rebinding_job_id: UUID | None = None
+    email_code_requested_at: datetime | None = None
+    email_code_submitted: bool = False
+    email_code_poll_failed: bool = False
 
 
 class SessionSecrets(BaseModel):
@@ -230,6 +234,11 @@ class JobAction(BaseModel):
         if self.model is not None and self.action != "retry":
             raise ValueError("a model can only be selected when retrying verification")
         return self
+
+
+class EmailVerificationCode(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    code: str = Field(pattern=r"^[0-9]{6}$", repr=False)
 
 
 class AutomationScreen(BaseModel):

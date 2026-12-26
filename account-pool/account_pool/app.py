@@ -185,14 +185,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ownership,
         fenced_operations=_fenced_automation_operations,
     )
-    automation: Final = AutomationRunner(
-        AutomationRegistry(
-            automation_repository, environments, automation_worker, secrets, ownership, profiles,
-            login_scripts=LoginScriptStore(
-                resolved.data_root / ".oauth-login-package.json", resolved.oauth_login_script_publish_key,
-            ),
+    automation_registry: Final = AutomationRegistry(
+        automation_repository, environments, automation_worker, secrets, ownership, profiles,
+        login_scripts=LoginScriptStore(
+            resolved.data_root / ".oauth-login-package.json", resolved.oauth_login_script_publish_key,
         ),
-        browser_controller, automation_worker, record_diagnostic=manager_logs.record,
+    )
+    binding_repository: Final = PostgresBindingRepository(resolved.database_url)
+    binding_service: Final = BindingService(binding_repository, automation_registry)
+    binding_reader: Final = MailboxReader(automation_http)
+    automation: Final = AutomationRunner(
+        automation_registry,
+        browser_controller,
+        automation_worker,
+        record_diagnostic=manager_logs.record,
+        bound_mailboxes=binding_service,
+        mailbox_reader=binding_reader,
     )
     onboarding_repository: Final = PostgresOnboardingRepository(resolved.database_url)
     onboarding_service: Final = OnboardingService(
@@ -203,10 +211,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         automation=automation.registry,
         retry_automation_job=lambda job_id: automation.act(job_id, "retry"),
     )
-    binding_repository: Final = PostgresBindingRepository(resolved.database_url)
-    binding_reader: Final = MailboxReader(automation_http)
     email_rebinding: Final = EmailBindingRunner(
-        BindingService(binding_repository, automation.registry), automation, binding_reader,
+        binding_service, automation, binding_reader,
         LoginScriptStore(resolved.data_root / ".email-rebinding-package.json", resolved.oauth_login_script_publish_key),
     )
     quota_scheduler: Final = QuotaRefreshScheduler(

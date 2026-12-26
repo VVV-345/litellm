@@ -66,8 +66,15 @@ async function main() {
             }
             const submitted = new Set();
             controller = new BrowserControl({
-              login: async (signal) => {
-                const result = await loginScript.automateLogin(page, credential, { signal, callback: callback.href, locale, submitted, timeoutMs: Math.max(0, deadline - Date.now()) });
+              login: async (signal, options = {}) => {
+                const emailCode = typeof options?.emailCode === "string" && /^[0-9]{6}$/.test(options.emailCode)
+                  ? options.emailCode : null;
+                if (emailCode) submitted.delete("email_verification");
+                const result = await loginScript.automateLogin(page, credential, {
+                  signal, callback: callback.href, locale, submitted,
+                  ...(emailCode ? { emailCode } : {}),
+                  timeoutMs: Math.max(0, deadline - Date.now()),
+                });
                 if (result.status === "verification_required") {
                   const status = await loginDiagnostics.inspect().catch(() => ({
                     step: "login", reason: "page_observation_failed", httpStatus: null,

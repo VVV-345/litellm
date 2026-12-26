@@ -594,6 +594,17 @@ class BindingService:
             )
             return Success(updated)
 
+    async def bound_mailbox_for_environment(self, environment_id: UUID, email: str) -> MailboxView | None:
+        normalized: Final = email.casefold()
+        for row in (await self.repository.read()).mailboxes:
+            if (
+                row.item.status == "bound"
+                and row.item.environment_id == environment_id
+                and row.item.email.casefold() == normalized
+            ):
+                return row.item
+        return None
+
     async def mail_secret(self, mailbox_id: UUID) -> MailboxSecret:
         row: Final = next(m for m in (await self.repository.read()).mailboxes if m.item.id == mailbox_id)
         return MailboxSecret.model_validate_json(self.cipher.open(mailbox_id, row.ciphertext))

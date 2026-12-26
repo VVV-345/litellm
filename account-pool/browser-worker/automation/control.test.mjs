@@ -147,3 +147,70 @@ test("onManualResume runs only when resuming from manual takeover after verifica
   assert.equal(manualResumes, 1);
   await controller.command("cancel");
 });
+
+test("oauth control server accepts 6-digit code only during email verification wait", async () => {
+  const seenCodes = [];
+  let diagnosticStep = "password";
+  const server = createControlServer({
+    token: "job-token-not-manager-token-12345678",
+    createController: async () => fixture(async (_signal, options = {}) => {
+      if (options.emailCode) {
+        seenCodes.push(options.emailCode);
+        return { status: "callback_received" };
+      }
+      return {
+        status: "verification_required",
+        diagnostic: { step: diagnosticStep, reason: diagnosticStep, http_status: 200 },
+      };
+    }).controller,
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}/control`;
+  const send = (body) => fetch(url, {
+    method: "POST", body: JSON.stringify(body),
+    headers: { Authorization: "Bearer job-token-not-manager-token-12345678" },
+  });
+  try {
+    await send({ action: "start", credentials: "private-credential-input" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal((await send({ action: "code", code: "abc" })).status, 400);
+    assert.equal((await send({ action: "code", code: "123456" })).status, 400);
+    diagnosticStep = "email_verification";
+    await send({ action: "cancel" });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  assert.deepEqual(seenCodes, []);
+
+  const okServer = createControlServer({
+    token: "job-token-not-manager-token-12345678",
+    createController: async () => fixture(async (_signal, options = {}) => {
+      if (options.emailCode) {
+        seenCodes.push(options.emailCode);
+        return { status: "callback_received" };
+      }
+      return {
+        status: "verification_required",
+        diagnostic: { step: "email_verification", reason: "email_verification", http_status: 200 },
+      };
+    }).controller,
+  });
+  await new Promise((resolve) => okServer.listen(0, "127.0.0.1", resolve));
+  const okUrl = `http://127.0.0.1:${okServer.address().port}/control`;
+  const okSend = (body) => fetch(okUrl, {
+    method: "POST", body: JSON.stringify(body),
+    headers: { Authorization: "Bearer job-token-not-manager-token-12345678" },
+  });
+  try {
+    await okSend({ action: "start", credentials: "private-credential-input" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const response = await okSend({ action: "code", code: "482910" });
+    assert.equal(response.status, 200);
+    assert.equal((await response.text()).includes("482910"), false);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal((await (await okSend({ action: "status" })).json()).status, "callback_received");
+    assert.deepEqual(seenCodes, ["482910"]);
+  } finally {
+    await new Promise((resolve) => okServer.close(resolve));
+  }
+});

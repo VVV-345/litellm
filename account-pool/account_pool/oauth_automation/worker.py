@@ -112,12 +112,19 @@ class AutomationWorker:
         self,
         session_id: UUID,
         token: str,
-        action: Literal["start", "status", "takeover", "resume", "cancel"],
+        action: Literal["start", "status", "takeover", "resume", "cancel", "code"],
         *,
         credentials: str | None = None,
+        code: str | None = None,
     ) -> WorkerView:
-        payload: Final = {"action": action, **({"credentials": credentials} if action == "start" else {})}
-        # status 是只读查询；登录、接管等命令的未知结果不得重放。
+        payload: Final = (
+            {"action": action, "credentials": credentials}
+            if action == "start"
+            else {"action": action, "code": code}
+            if action == "code"
+            else {"action": action}
+        )
+        # status 是只读查询；登录、接管、填码等命令的未知结果不得重放。
         attempts: Final = 3 if action == "status" else 1
         for attempt in range(attempts):
             try:

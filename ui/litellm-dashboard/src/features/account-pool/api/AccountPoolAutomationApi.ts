@@ -6,7 +6,7 @@ import type { components } from "@/lib/http/schema";
 import { attachAccountPoolOAuthBrowserSession } from "./AccountPoolManagementApi";
 
 export type AutomationView = components["schemas"]["AutomationView"];
-export type AutomationJob = components["schemas"]["JobView"];
+export type AutomationJob = components["schemas"]["JobView"] & { awaiting_email_code?: boolean };
 export type AutomationProfile = components["schemas"]["ProfileView"];
 export type AutomationSettings = components["schemas"]["AutomationSettings"];
 type JobInput = components["schemas"]["JobInput"];
@@ -50,6 +50,11 @@ export const actOnAutomation = (accessToken: string, id: string, action: JobActi
   apiClient.post<AutomationJob>(`${root}/jobs/${encodeURIComponent(id)}/action`, {
     accessToken,
     body: { action, ...(model ? { model } : {}) },
+  });
+export const submitAutomationEmailCode = (accessToken: string, id: string, code: string) =>
+  apiClient.post<AutomationJob>(`${root}/jobs/${encodeURIComponent(id)}/code`, {
+    accessToken,
+    body: { code },
   });
 export const openAutomationScreen = async (accessToken: string, id: string) => {
   const grant = await apiClient.post<components["schemas"]["AutomationScreen"]>(

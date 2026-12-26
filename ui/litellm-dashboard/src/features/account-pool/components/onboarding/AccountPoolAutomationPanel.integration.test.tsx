@@ -539,3 +539,34 @@ it("refreshes stale cards cache when a non-draft job references a newly created 
   expect(screen.queryByText(/原卡片已删除，请使用新卡提交新任务/)).not.toBeVisible();
   expect(cardListCalls).toBe(2);
 });
+
+it("shows the 6-digit email verification input only when awaiting_email_code is set and submits it", async () => {
+  const user = userEvent.setup();
+  const waitingJob: AutomationJob = {
+    ...job,
+    id: "job-email-otp",
+    stage: "waiting",
+    awaiting_email_code: true,
+    browser_session_id: "session-001",
+    message: "上游要求邮箱验证，正在自动读取已绑定邮箱验证码…（也可直接输入 6 位验证码）",
+  };
+  get.mockImplementation(async (path: string) => (path.endsWith("/oauth-automation") ? { ...view, jobs: [waitingJob] } : []));
+  post.mockResolvedValue({ ...waitingJob, stage: "running", awaiting_email_code: false });
+  mount();
+
+  const input = await screen.findByLabelText("6 位邮箱验证码");
+  const submit = screen.getByRole("button", { name: "提交验证码" });
+  expect(submit).toBeDisabled();
+  fireEvent.change(input, { target: { value: "12345" } });
+  expect(submit).toBeDisabled();
+  fireEvent.change(input, { target: { value: "654321" } });
+  expect(submit).toBeEnabled();
+  await user.click(submit);
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith("/account_pool/oauth-automation/jobs/job-email-otp/code", {
+      accessToken: "test-admin",
+      body: { code: "654321" },
+    }),
+  );
+  await waitFor(() => expect(input).toHaveValue(""));
+});
