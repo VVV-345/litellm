@@ -371,3 +371,43 @@ def test_rollout_cleanup_rechecks_active_after_quarantine_and_restores(tmp_path:
     assert raced_file.read_bytes() == b"z" * 256
     leftovers: Final = tuple(p.name for p in (data_dir / "runtime-rollouts").iterdir() if p.name.startswith(".cleanup-"))
     assert leftovers == ()
+
+
+async def test_read_active_rollout_release_ids_fails_closed_on_undefined_table(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import os
+    from contextlib import asynccontextmanager
+
+    import account_pool.storage_usage as storage_mod
+    from psycopg.errors import UndefinedTable
+
+    class MissingTableConnection:
+        async def execute(self, _sql: str):
+            raise UndefinedTable("account_pool_runtime_rollouts does not exist")
+
+    @asynccontextmanager
+    async def fake_db_conn(_database_url: str):
+        yield MissingTableConnection()
+
+    monkeypatch.setattr(storage_mod, "database_connection", fake_db_conn)
+    assert await storage_mod.read_active_rollout_release_ids("postgresql://unused") is None
+
+    now_epoch: Final = 1_800_000_000.0
+    data_dir: Final = tmp_path / "manager-data"
+    stale_dir: Final = data_dir / "runtime-rollouts" / "rel-old"
+    stale_dir.mkdir(parents=True)
+    stale_file: Final = stale_dir / "backup.bin"
+    stale_file.write_bytes(b"s" * 200)
+    os.utime(stale_file, (now_epoch - 100_000, now_epoch - 100_000))
+    os.utime(stale_dir, (now_epoch - 100_000, now_epoch - 100_000))
+
+    collector: Final = ManagerStorageCollector(
+        data_dir,
+        active_rollout_release_ids_reader=lambda: storage_mod.read_active_rollout_release_ids("postgresql://unused"),
+        wall_clock=lambda: now_epoch,
+    )
+    cleaned: Final = await collector.cleanup("runtime_rollouts", ("rel-old",))
+    assert cleaned.removed_count == 0
+    assert cleaned.freed_bytes == 0
+    assert stale_dir.exists()

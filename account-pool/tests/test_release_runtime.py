@@ -151,25 +151,43 @@ def test_contract_fingerprint_ignores_file_moves_but_preserves_fields_and_aliase
 
 def test_docker_dangling_images_summary_and_prune_never_use_volumes_or_all(tmp_path: Path) -> None:
     calls: list[tuple[str, ...]] = []
-    dangling_unused: Final = "sha256:" + "1" * 64
-    dangling_used: Final = "sha256:" + "2" * 64
-    state = {"pruned": False}
+    dangling_project_unused: Final = "sha256:" + "1" * 64
+    dangling_project_used: Final = "sha256:" + "2" * 64
+    dangling_foreign_unused: Final = "sha256:" + "3" * 64
+    state = {"removed": False}
+
+    project_unused_doc: Final = {
+        "Id": dangling_project_unused,
+        "Size": 4096,
+        "RepoTags": ["<none>:<none>"],
+        "RepoDigests": ["ghcr.io/vvv-345/litellm-cliproxyapi@sha256:" + "a" * 64],
+        "Config": {"Labels": {"ai.zlia.component": "litellm"}},
+    }
+    foreign_unused_doc: Final = {
+        "Id": dangling_foreign_unused,
+        "Size": 9999,
+        "RepoTags": ["<none>:<none>"],
+        "RepoDigests": ["other-org/app@sha256:" + "b" * 64],
+        "Config": {"Labels": {"org.opencontainers.image.title": "other-app"}},
+    }
 
     def fake_command(*args: str, timeout: int = 120) -> bytes:
         calls.append(args)
         if args == ("image", "ls", "--filter", "dangling=true", "--quiet", "--no-trunc"):
-            if state["pruned"]:
-                return (dangling_used + "\n").encode()
-            return f"{dangling_unused}\n{dangling_used}\n{dangling_unused}\n".encode()
+            if state["removed"]:
+                return f"{dangling_project_used}\n{dangling_foreign_unused}\n".encode()
+            return f"{dangling_project_unused}\n{dangling_project_used}\n{dangling_foreign_unused}\n{dangling_project_unused}\n".encode()
         if args == ("ps", "-aq"):
             return b"abcdef123456\n"
         if args == ("inspect", "abcdef123456"):
-            return json.dumps([{"Image": dangling_used, "Name": "/busy", "Config": {}}]).encode()
-        if args == ("image", "inspect", dangling_unused):
-            return json.dumps([{"Id": dangling_unused, "Size": 4096, "Config": {}}]).encode()
-        if args == ("image", "prune", "-f"):
-            state["pruned"] = True
-            return b"Total reclaimed space: 4.096kB\n"
+            return json.dumps([{"Image": dangling_project_used, "Name": "/busy", "Config": {}}]).encode()
+        if args == ("image", "inspect", dangling_project_unused, dangling_foreign_unused):
+            return json.dumps([project_unused_doc, foreign_unused_doc]).encode()
+        if args == ("image", "inspect", dangling_project_unused):
+            return json.dumps([project_unused_doc]).encode()
+        if args == ("image", "rm", dangling_project_unused):
+            state["removed"] = True
+            return b"Untagged\nDeleted\n"
         raise AssertionError(f"unexpected docker command: {args}")
 
     settings: Final = ReleaseSettings.model_validate(
@@ -183,11 +201,15 @@ def test_docker_dangling_images_summary_and_prune_never_use_volumes_or_all(tmp_p
     runtime: Final = DockerReleaseRuntime(settings, command=fake_command)
     assert runtime.dangling_images_summary() == (1, 4096)
     assert runtime.prune_dangling_images() == (1, 4096)
-    assert ("image", "prune", "-f") in calls
+    assert ("image", "rm", dangling_project_unused) in calls
     for args in calls:
+        assert "prune" not in args
         assert "-a" not in args
         assert "--all" not in args
         assert "--volumes" not in args
+        assert dangling_foreign_unused not in args or args[0:2] == ("image", "inspect")
+    assert ("image", "rm", dangling_foreign_unused) not in calls
+    assert ("image", "rm", dangling_project_used) not in calls
 
 
 def test_forward_compatible_policy_upgrade_requires_omitting_default_optional_field() -> None:

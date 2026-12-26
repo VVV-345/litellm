@@ -45,7 +45,28 @@ from account_pool.runtime_rollout_repository import CHECKPOINT, RuntimeCheckpoin
 REPOSITORIES: Final = {"litellm": "ghcr.io/vvv-345/litellm", "account-pool": "ghcr.io/vvv-345/account-pool-manager"}
 PRODUCT_REPOSITORY: Final = "ghcr.io/vvv-345/litellm-cliproxyapi"
 COMPONENTS: Final = {"litellm": "litellm", "account-pool": "manager"}
+_PROJECT_COMPONENTS: Final = frozenset(("litellm", "manager", "cliproxyapi", "browser-worker"))
+_PROJECT_DIGEST_PREFIXES: Final = (
+    PRODUCT_REPOSITORY + "@sha256:",
+    *(repository + "@sha256:" for repository in REPOSITORIES.values()),
+    "ghcr.io/vvv-345/cliproxyapi@sha256:",
+    "ghcr.io/vvv-345/account-pool-browser-worker@sha256:",
+    "litellm-backup/litellm@sha256:",
+    "litellm-backup/account-pool@sha256:",
+)
 logger: Final = logging.getLogger(__name__)
+
+
+def _is_project_dangling_image(image: ImageInspection) -> bool:
+    if image.tags and any(tag != "<none>:<none>" for tag in image.tags):
+        return False
+    digests: Final = tuple(digest for digest in (image.digests or ()) if digest)
+    if any(not digest.startswith(_PROJECT_DIGEST_PREFIXES) for digest in digests):
+        return False
+    labels: Final = image.config.get("Labels")
+    component: Final = labels.get("ai.zlia.component") if isinstance(labels, dict) else None
+    has_component: Final = isinstance(component, str) and component in _PROJECT_COMPONENTS
+    return has_component or bool(digests)
 
 
 class DockerOperationError(ReleaseError):
@@ -400,7 +421,18 @@ class DockerReleaseRuntime:
             if image.image_id in self.run("image", "ls", "--quiet", "--no-trunc").decode().split():
                 raise ReleaseError("镜像仍有引用，未完全删除，请重新扫描")
 
-    def dangling_images_summary(self) -> tuple[int, int]:
+    def _used_image_ids(self) -> frozenset[str]:
+        container_ids: Final = self.run("ps", "-aq").decode().split()
+        if not container_ids:
+            return frozenset()
+        return frozenset(
+            container.image
+            for container in TypeAdapter(tuple[ContainerInspection, ...]).validate_json(
+                self.run("inspect", *container_ids)
+            )
+        )
+
+    def _reclaimable_project_dangling_images(self) -> tuple[ImageInspection, ...]:
         raw_ids: Final = tuple(
             dict.fromkeys(
                 line.strip()
@@ -411,32 +443,42 @@ class DockerReleaseRuntime:
             )
         )
         if not raw_ids:
-            return (0, 0)
-        container_ids: Final = self.run("ps", "-aq").decode().split()
-        used_image_ids: Final[frozenset[str]] = (
-            frozenset(
-                container.image
-                for container in TypeAdapter(tuple[ContainerInspection, ...]).validate_json(
-                    self.run("inspect", *container_ids)
-                )
-            )
-            if container_ids
-            else frozenset()
-        )
-        reclaimable_ids: Final = tuple(image_id for image_id in raw_ids if image_id not in used_image_ids)
-        if not reclaimable_ids:
-            return (0, 0)
+            return ()
+        used_image_ids: Final = self._used_image_ids()
+        candidate_ids: Final = tuple(image_id for image_id in raw_ids if image_id not in used_image_ids)
+        if not candidate_ids:
+            return ()
         inspected: Final = TypeAdapter(tuple[ImageInspection, ...]).validate_json(
-            self.run("image", "inspect", *reclaimable_ids)
+            self.run("image", "inspect", *candidate_ids)
         )
-        return (len(inspected), sum(max(0, image.size) for image in inspected))
+        return tuple(image for image in inspected if _is_project_dangling_image(image))
+
+    def dangling_images_summary(self) -> tuple[int, int]:
+        reclaimable: Final = self._reclaimable_project_dangling_images()
+        return (len(reclaimable), sum(max(0, image.size) for image in reclaimable))
 
     def prune_dangling_images(self) -> tuple[int, int]:
-        before_count, before_bytes = self.dangling_images_summary()
-        # 仅清理无标签且未被容器引用的悬空镜像，严禁传入 -a 或 --volumes。
-        self.run("image", "prune", "-f", timeout=300)
-        after_count, after_bytes = self.dangling_images_summary()
-        return (max(0, before_count - after_count), max(0, before_bytes - after_bytes))
+        reclaimable: Final = self._reclaimable_project_dangling_images()
+        if not reclaimable:
+            return (0, 0)
+        removed_count = 0
+        freed_bytes = 0
+        # 仅逐个移除本项目白名单内且未被容器引用的无标签悬空镜像，禁止执行宿主机全局 prune。
+        for image in reclaimable:
+            if image.id in self._used_image_ids():
+                continue
+            latest: Final = TypeAdapter(tuple[ImageInspection, ...]).validate_json(
+                self.run("image", "inspect", image.id)
+            )[0]
+            if not _is_project_dangling_image(latest):
+                continue
+            try:
+                self.run("image", "rm", image.id, timeout=120)
+            except DockerOperationError:
+                continue
+            removed_count += 1
+            freed_bytes += max(0, latest.size)
+        return (removed_count, freed_bytes)
 
     def compose(self) -> bytes:
         raw: Final = self.run(

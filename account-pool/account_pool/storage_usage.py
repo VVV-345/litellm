@@ -202,7 +202,8 @@ async def read_active_rollout_release_ids(database_url: str) -> frozenset[str] |
             )
             rows: Final = await cursor.fetchall()
     except UndefinedTable:
-        return frozenset()
+        # 旧库未建 rollout 状态表时 fail-closed，避免误删可能仍需恢复的历史回滚目录。
+        return None
     except (OSError, PsycopgError, RuntimeError, ValueError):
         return None
     return frozenset(
@@ -211,6 +212,7 @@ async def read_active_rollout_release_ids(database_url: str) -> frozenset[str] |
 
 
 def _read_local_active_rollout_marker(data_root: Path) -> frozenset[str] | None:
+    # 跨容器部署时 release-worker 将标记写入其独立卷，权威门禁依赖 PostgreSQL 状态表；此处仅作同目录部署兜底。
     marker: Final = data_root / "card-rollout-active.json"
     if not marker.exists():
         return frozenset()
